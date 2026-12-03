@@ -13,11 +13,17 @@ namespace EjoyFramework.Core.Unity
     public abstract class GameFrameworkComponent : MonoBehaviour
     {
         /// <summary>
+        /// 当前组件实例是否成功注册为全局主实例（重复实例为 false）。
+        /// </summary>
+        protected bool IsRegistered { get; private set; }
+
+        /// <summary>
         /// 游戏框架组件初始化。
         /// </summary>
         protected virtual void Awake()
         {
-            if (!ComponentRegistry.RegisterComponent(this))
+            IsRegistered = ComponentRegistry.RegisterComponent(this);
+            if (!IsRegistered)
             {
                 // 重复注册：避免后续依赖此 Component 的代码访问到错误实例
                 Log.Error("Failed to register {0} (duplicate or invalid).", GetType().FullName);

@@ -34,7 +34,7 @@ namespace EjoyFramework.Core.Unity
 
         public void StopCoroutine(object cookie)
         {
-            if (cookie is UnityEngine.Coroutine c) m_Host.StopCoroutine(c);
+            if (m_Host != null && cookie is UnityEngine.Coroutine c) m_Host.StopCoroutine(c);
         }
     }
 }

@@ -56,6 +56,8 @@ namespace EjoyFramework.Core.Unity
             RebuildAll();
         }
 
+        protected override bool SupportsSourceWrites { get { return false; } }
+
         protected override Type GetSourceType() { return typeof(IObservableList); }
 
         private void AttachList()
@@ -119,10 +121,32 @@ namespace EjoyFramework.Core.Unity
 
             if (entry.ItemBinder == null)
             {
-                entry.SubBinders = viewGo.GetComponentsInChildren<BinderBase>(includeInactive: true);
+                var all = viewGo.GetComponentsInChildren<BinderBase>(includeInactive: true);
+                var filtered = new List<BinderBase>(all.Length);
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i] != null && !IsOwnedByNestedContextOrList(viewGo.transform, all[i]))
+                    {
+                        filtered.Add(all[i]);
+                    }
+                }
+                entry.SubBinders = filtered.ToArray();
             }
 
             return entry;
+        }
+
+        private static bool IsOwnedByNestedContextOrList(Transform root, BinderBase binder)
+        {
+            Transform current = binder.transform;
+            while (current != null && current != root)
+            {
+                if (current.TryGetComponent<MvvmContext>(out _)) return true;
+                Transform parent = current.parent;
+                if (parent != null && parent != root && parent.TryGetComponent<ListBinder>(out _)) return true;
+                current = parent;
+            }
+            return false;
         }
 
         private void ApplyItemData(ref ViewEntry entry, object data)
@@ -166,8 +190,17 @@ namespace EjoyFramework.Core.Unity
         {
             UnbindSubBinders(entry.SubBinders);
             if (entry.Go == null) return;
-            if (Application.isPlaying) Destroy(entry.Go);
-            else DestroyImmediate(entry.Go);
+            if (Application.isPlaying)
+            {
+                // Destroy 延迟到帧末执行；先失活并脱离容器，确保同帧后续 Insert/Move 的 SetSiblingIndex 与布局计算立即准确。
+                entry.Go.SetActive(false);
+                entry.Go.transform.SetParent(null, false);
+                Destroy(entry.Go);
+            }
+            else
+            {
+                DestroyImmediate(entry.Go);
+            }
         }
 
         // ===== 事件 =====

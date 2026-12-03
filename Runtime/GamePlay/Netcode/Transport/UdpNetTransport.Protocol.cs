@@ -15,19 +15,58 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         { Write32(bytes, offset, (uint)value); Write32(bytes, offset + 4, (uint)(value >> 32)); }
         private void Packet(Peer peer, Kind kind, NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered,
             uint sequence = 0, byte[] data = null, int fragment = 0, int fragments = 0)
+            => PacketTo(peer.Endpoint, kind, peer.Nonce, peer.Token, method, sequence, data, fragment, fragments);
+        private void PacketTo(IPEndPoint endpoint, Kind kind, ulong nonce, ulong token,
+            NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered,
+            uint sequence = 0, byte[] data = null, int fragment = 0, int fragments = 0)
         {
             if (m_Socket == null) return;
             Array.Clear(m_Send, 0, HeaderBytes);
             Write32(m_Send, 0, Magic); m_Send[4] = 1; m_Send[5] = (byte)kind; m_Send[6] = (byte)method;
-            Write64(m_Send, 8, peer.Nonce); Write64(m_Send, 16, peer.Token); Write32(m_Send, 24, sequence);
+            Write64(m_Send, 8, nonce); Write64(m_Send, 16, token); Write32(m_Send, 24, sequence);
             int length = data?.Length ?? 0, offset = fragment * FragmentBytes;
             int size = data == null ? 0 : Math.Min(FragmentBytes, length - offset);
             Write32(m_Send, 28, (uint)length);
             m_Send[32] = (byte)fragment; m_Send[34] = (byte)fragments;
             m_Send[36] = (byte)size; m_Send[37] = (byte)(size >> 8);
             if (size > 0) Buffer.BlockCopy(data, offset, m_Send, HeaderBytes, size);
-            try { m_Socket.SendTo(m_Send, 0, HeaderBytes + size, SocketFlags.None, peer.Endpoint); }
+            try { m_Socket.SendTo(m_Send, 0, HeaderBytes + size, SocketFlags.None, endpoint); }
             catch (SocketException e) when (e.SocketErrorCode == SocketError.WouldBlock || e.SocketErrorCode == SocketError.NoBufferSpaceAvailable || e.SocketErrorCode == SocketError.ConnectionRefused || e.SocketErrorCode == SocketError.ConnectionReset) { }
+        }
+        private long CookieBucket() => (long)(Now / Math.Max(0.25, m_Timeout * 0.5));
+        private uint GetEndpointEpoch(IPEndPoint endpoint) => m_EndpointEpochs.TryGetValue(endpoint, out uint epoch) ? epoch : 0u;
+        private void AdvanceEndpointEpoch(IPEndPoint endpoint)
+        {
+            if (!m_EndpointEpochs.TryGetValue(endpoint, out uint epoch) && m_EndpointEpochs.Count >= 1024)
+                m_EndpointEpochs.Clear();
+            m_EndpointEpochs[endpoint] = unchecked(epoch + 1u);
+        }
+        private ulong ComputeCookie(IPEndPoint endpoint, ulong nonce, int activePeerId, uint endpointEpoch, long bucket)
+        {
+            Span<byte> input = stackalloc byte[32];
+            Span<byte> hash = stackalloc byte[32];
+            input.Clear();
+            endpoint.Address.TryWriteBytes(input.Slice(0, 4), out _);
+            input[4] = (byte)endpoint.Port;
+            input[5] = (byte)(endpoint.Port >> 8);
+            for (int i = 0; i < 8; i++) input[8 + i] = (byte)(nonce >> (8 * i));
+            uint session = (uint)activePeerId;
+            for (int i = 0; i < 4; i++) input[16 + i] = (byte)(session >> (8 * i));
+            for (int i = 0; i < 4; i++) input[20 + i] = (byte)(endpointEpoch >> (8 * i));
+            ulong bucketBits = (ulong)bucket;
+            for (int i = 0; i < 8; i++) input[24 + i] = (byte)(bucketBits >> (8 * i));
+            m_CookieHmac.TryComputeHash(input, hash, out _);
+            ulong value = 0;
+            for (int i = 0; i < 8; i++) value |= (ulong)hash[i] << (8 * i);
+            return value == 0 ? 1UL : value;
+        }
+        private bool IsValidCookie(IPEndPoint endpoint, ulong nonce, int activePeerId, ulong token)
+        {
+            if (token == 0) return false;
+            uint epoch = GetEndpointEpoch(endpoint);
+            long bucket = CookieBucket();
+            return token == ComputeCookie(endpoint, nonce, activePeerId, epoch, bucket)
+                || (bucket > 0 && token == ComputeCookie(endpoint, nonce, activePeerId, epoch, bucket - 1));
         }
         private void Control(Peer peer, Kind kind) { Packet(peer, kind); peer.ControlSent = Now; }
         private void Transmit(Peer peer, Pending pending, NetDeliveryMethod method)
@@ -66,17 +105,44 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
             if (kind == Kind.Hello && IsServer && token == 0)
             {
-                if (peer == null)
+                // Stateless pre-authentication challenge: never allocate Peer state or occupy m_Peers
+                // slots on unverified Hello datagrams, preventing spoofed-source slot exhaustion and
+                // retry/Bye amplification.
+                if (peer != null)
                 {
-                    // One unconfirmed replacement per endpoint. An unauthenticated Hello must
-                    // neither evict a live peer nor refresh its timeout.
-                    if (endpointPeer != null && !endpointPeer.Connected) return;
-                    if ((endpointPeer == null && m_Peers.Count >= m_MaxPeers) ||
-                        m_Peers.Count >= m_MaxPeers * 2 || m_Events.Count + m_Peers.Count >= 256) return;
-                    peer = new Peer { Id = NextId(), Endpoint = endpoint, Nonce = nonce, Token = RandomId(), Seen = Now };
-                    m_Peers.Add(peer.Id, peer);
+                    Control(peer, Kind.Challenge);
+                    return;
                 }
-                Control(peer, Kind.Challenge); return;
+                if ((endpointPeer == null && m_Peers.Count >= m_MaxPeers) || m_Events.Count >= 256) return;
+                ulong cookie = ComputeCookie(endpoint, nonce, endpointPeer?.Id ?? 0, GetEndpointEpoch(endpoint), CookieBucket());
+                PacketTo(endpoint, Kind.Challenge, nonce, cookie);
+                return;
+            }
+            if (kind == Kind.Confirm && IsServer && peer == null)
+            {
+                if (!IsValidCookie(endpoint, nonce, endpointPeer?.Id ?? 0, token))
+                {
+                    RejectedDatagrams++;
+                    return;
+                }
+                if ((endpointPeer == null && m_Peers.Count >= m_MaxPeers) || m_Events.Count >= 256) return;
+                if (endpointPeer != null)
+                {
+                    // Only a round trip with a valid stateless cookie can replace the previous session.
+                    // Queue its disconnect before the new connect.
+                    SnapshotPeers();
+                    foreach (var previous in m_Scratch)
+                        if (previous.Endpoint.Equals(endpoint)) Drop(previous, true);
+                }
+                else
+                {
+                    AdvanceEndpointEpoch(endpoint);
+                }
+                peer = new Peer { Id = NextId(), Endpoint = endpoint, Nonce = nonce, Token = token, Seen = Now };
+                m_Peers.Add(peer.Id, peer);
+                Connected(peer);
+                if (peer.Connected) Control(peer, Kind.Ready);
+                return;
             }
             if (peer == null || peer.Nonce != nonce) { RejectedDatagrams++; return; }
             if (kind == Kind.Challenge && IsClient && !peer.Connected && token != 0 && (peer.Token == 0 || peer.Token == token))
@@ -84,15 +150,10 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (token == 0 || peer.Token != token) { RejectedDatagrams++; return; }
             if (kind == Kind.Confirm && IsServer)
             {
-                if (!peer.Connected)
-                {
-                    // Only a round trip with this candidate's fresh token can replace
-                    // the previous session. Queue its disconnect before the new connect.
-                    SnapshotPeers();
-                    foreach (var previous in m_Scratch)
-                        if (previous != peer && previous.Endpoint.Equals(endpoint)) Drop(previous, true);
-                }
-                peer.Seen = Now; Connected(peer); Control(peer, Kind.Ready); return;
+                peer.Seen = Now;
+                Connected(peer);
+                if (peer.Connected) Control(peer, Kind.Ready);
+                return;
             }
             if (kind == Kind.Ready && IsClient) { peer.Seen = Now; Connected(peer); return; }
             if (kind == Kind.Bye) { Drop(peer, false); return; }

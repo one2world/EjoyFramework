@@ -14,7 +14,7 @@ namespace EjoyFramework.Core.Unity
     /// 默认声音 helper：每组维护 N 个 AudioSource SoundAgent，按 serialId → agent 反查。
     /// 业务可注入自定义 helper 替换。
     /// </summary>
-    public sealed class DefaultSoundHelper : ISoundHelper
+    public sealed class DefaultSoundHelper : ISoundHelper, ISoundPlaybackInspector
     {
         private readonly Transform m_AgentRoot;
         private readonly AudioMixer m_AudioMixer;
@@ -128,6 +128,12 @@ namespace EjoyFramework.Core.Unity
         {
             var agent = FindAgent(serialId);
             if (agent != null) agent.Resume(fadeInSeconds);
+        }
+
+        public bool IsSoundActive(int serialId)
+        {
+            var agent = FindAgent(serialId);
+            return agent != null && agent.IsBusy;
         }
 
         public void OnGroupVolumeChanged(string groupName, float volume)

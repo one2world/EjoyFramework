@@ -50,21 +50,41 @@ namespace EjoyFramework.Core.Jobs.Unity
         {
             if (m_Disposed) throw new ObjectDisposedException(nameof(JobScope));
             var array = new NativeArray<T>(length, m_Allocator, options);
-            Track(array);
+            try
+            {
+                Track(array);
+            }
+            catch
+            {
+                array.Dispose();
+                throw;
+            }
             return array;
         }
 
         /// <summary>跟踪一个已存在的可释放原生容器（外部创建的 NativeArray/NativeList 等），随作用域一并释放。</summary>
         public T Adopt<T>(T disposable) where T : IDisposable
         {
-            Track(disposable);
+            if ((object)disposable == null) throw new ArgumentNullException(nameof(disposable));
+            try
+            {
+                Track(disposable);
+            }
+            catch
+            {
+                disposable.Dispose();
+                throw;
+            }
             return disposable;
         }
 
-        /// <summary>登记一个句柄：<see cref="Dispose"/> 时先 <c>Complete()</c> 它，再释放跟踪的容器。链式返回。</summary>
+        /// <summary>登记一个句柄：<see cref="Dispose"/> 时先 <c>Complete()</c> 它，再释放跟踪的容器。多次调用自动合并依赖。链式返回。</summary>
         public JobScope CompleteOnDispose(JobHandle handle)
         {
-            m_CompleteOnDispose = handle;
+            if (m_Disposed) throw new ObjectDisposedException(nameof(JobScope));
+            m_CompleteOnDispose = m_HasCompleteHandle
+                ? JobHandle.CombineDependencies(m_CompleteOnDispose, handle)
+                : handle;
             m_HasCompleteHandle = true;
             return this;
         }

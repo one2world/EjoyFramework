@@ -100,9 +100,10 @@ namespace EjoyFramework.Core.Unity
         public void Connect(string ipAddress, int port, object userData)
         {
             if (m_Channel == null) throw new InvalidOperationException("Helper not initialized.");
-            // 一次显式 Connect 视为全新会话：清理旧 socket、取消挂起重连、复位显式关闭标志。
+            // 一次显式 Connect 视为全新会话：清理旧 socket、清空残留发送队列、取消挂起重连、复位显式关闭标志。
             CancelReconnect();
             CleanupSocket();
+            DrainSendQueue();
             m_ShuttingDown = false;
             m_ExplicitClose = false;
             lock (m_ReconnectLock) { m_LastIp = ipAddress; m_LastPort = port; m_LastUserData = userData; }
@@ -131,10 +132,11 @@ namespace EjoyFramework.Core.Unity
                         NetworkStream stream = client.GetStream();
                         lock (m_StateLock)
                         {
-                            // 连接成功前已被 Close/重新连接取消：弃用该 stream。
+                            // 连接成功前已被 Close/重新连接取消：弃用该 stream 与底层 socket。
                             if (m_ShuttingDown || m_Client != client)
                             {
                                 try { stream.Close(); } catch (Exception ex) { FrameworkLog.Warning("Discard stream after cancel threw: {0}", ex); }
+                                try { client.Close(); } catch (Exception ex) { FrameworkLog.Warning("Discard client after cancel threw: {0}", ex); }
                                 return;
                             }
                             m_Stream = stream;
@@ -143,22 +145,29 @@ namespace EjoyFramework.Core.Unity
                         StartSendThread();
                         // 唤醒发送循环：重连期间排队的帧应立即随新 stream 上线刷出，而非等下一个 500ms 超时。
                         try { m_SendSignal.Release(); } catch (Exception ex) { FrameworkLog.Warning("SendSignal.Release on dial threw: {0}", ex); }
-                        m_OnDialSucceeded?.Invoke();
+                        try { m_OnDialSucceeded?.Invoke(); } catch (Exception ex) { FrameworkLog.Warning("OnDialSucceeded callback threw: {0}", ex); }
                         EnqueueMainThread(() => m_Channel.NotifyConnected(userData));
                     }
                     catch (Exception ex)
                     {
-                        FrameworkLog.Error("TcpNetworkChannelHelper connect failed: {0}", ex);
-                        if (isReconnect)
+                        try
                         {
-                            // 重连期间的连接失败交由重连循环按退避继续重试。
-                            m_OnDialFailed?.Invoke();
+                            FrameworkLog.Error("TcpNetworkChannelHelper connect failed: {0}", ex);
+                            if (isReconnect)
+                            {
+                                // 重连期间的连接失败交由重连循环按退避继续重试。
+                                m_OnDialFailed?.Invoke();
+                            }
+                            else
+                            {
+                                // 首次连接失败：m_Connected 从未置 true，NotifyClosed 会被 NetworkChannel 提前 return 吞掉，
+                                // 因此用 NotifyError 通知消费者本次连接失败。
+                                EnqueueMainThread(() => m_Channel.NotifyError(-100, "Connect failed: " + ex.Message));
+                            }
                         }
-                        else
+                        catch (Exception callbackEx)
                         {
-                            // 首次连接失败：m_Connected 从未置 true，NotifyClosed 会被 NetworkChannel 提前 return 吞掉，
-                            // 因此用 NotifyError 通知消费者本次连接失败。
-                            EnqueueMainThread(() => m_Channel.NotifyError(-100, "Connect failed: " + ex.Message));
+                            FrameworkLog.Warning("TcpNetworkChannelHelper dial failure callback threw: {0}", callbackEx);
                         }
                     }
                 });
@@ -177,11 +186,13 @@ namespace EjoyFramework.Core.Unity
 
         public void Close()
         {
-            // 显式关闭：禁止并取消任何重连，停止收发线程，最终通知关闭。
+            // 显式关闭：禁止并取消任何重连，停止收发线程，归还待发缓冲，最终通知关闭。
             m_ExplicitClose = true;
             m_ShuttingDown = true;
             CancelReconnect();
             CleanupSocket();
+            DrainSendQueue();
+            try { m_SendSignal.Release(); } catch (Exception ex) { FrameworkLog.Warning("SendSignal.Release on close threw: {0}", ex); }
             EnqueueMainThread(() => m_Channel?.NotifyClosed());
         }
 
@@ -253,7 +264,20 @@ namespace EjoyFramework.Core.Unity
             m_ShuttingDown = true;
             CancelReconnect();
             CleanupSocket();
+            DrainSendQueue();
             try { m_SendSignal.Release(); } catch (Exception ex) { FrameworkLog.Warning("SendSignal.Release on dispose threw: {0}", ex); }
+        }
+
+        private void DrainSendQueue()
+        {
+            while (m_SendQueue.TryDequeue(out SendFrame frame))
+            {
+                Interlocked.Decrement(ref m_SendQueueCount);
+                if (frame.Buffer != null && frame.Buffer.Length > 0)
+                {
+                    BufferPool<byte>.Return(frame.Buffer);
+                }
+            }
         }
 
         private void StartReceiveThread()
@@ -355,11 +379,13 @@ namespace EjoyFramework.Core.Unity
             }
             finally
             {
-                // 意外断线（非显式 Close / 非 Shutdown）：若启用重连则进入重连状态机，否则通知关闭。
+                // 意外断线（非显式 Close / 非 Shutdown）：若启用重连则进入重连状态机，否则清理失效流并通知关闭。
                 if (!m_ShuttingDown && !m_ExplicitClose)
                 {
                     if (!TryStartReconnect())
                     {
+                        CleanupSocket();
+                        DrainSendQueue();
                         EnqueueMainThread(() => m_Channel?.NotifyClosed());
                     }
                 }
@@ -407,6 +433,8 @@ namespace EjoyFramework.Core.Unity
                 {
                     if (policy.MaxAttempts > 0 && attempt >= policy.MaxAttempts)
                     {
+                        CleanupSocket();
+                        DrainSendQueue();
                         EnqueueMainThread(() => m_Channel?.NotifyReconnect(NetworkReconnectPhase.Failed, attempt, 0f));
                         EnqueueMainThread(() => m_Channel?.NotifyClosed());
                         break;
@@ -421,19 +449,27 @@ namespace EjoyFramework.Core.Unity
                     if (m_ExplicitClose || m_ShuttingDown) break;
 
                     // 一次拨号：用回调驱动成功/失败的握手（DialInternal 内的连接在 ThreadPool 完成）。
+                    // 关键：必须在释放 dialDone 之前于 finally 清空回调，且对 Set() 捕获 ObjectDisposedException，
+                    // 避免取消时 ThreadPool 晚到回调在已释放 ManualResetEventSlim 上抛出未捕获异常导致进程崩溃。
                     using (var dialDone = new ManualResetEventSlim(false))
                     {
                         bool succeeded = false;
-                        m_OnDialSucceeded = () => { succeeded = true; dialDone.Set(); };
-                        m_OnDialFailed = () => { succeeded = false; dialDone.Set(); };
+                        m_OnDialSucceeded = () => { succeeded = true; try { dialDone.Set(); } catch (ObjectDisposedException) { } };
+                        m_OnDialFailed = () => { succeeded = false; try { dialDone.Set(); } catch (ObjectDisposedException) { } };
 
-                        CleanupSocketForRedial();
-                        DialInternal(ip, port, userData, isReconnect: true);
+                        try
+                        {
+                            CleanupSocketForRedial();
+                            DialInternal(ip, port, userData, isReconnect: true);
 
-                        // 等待拨号结束（带超时与取消）。
-                        dialDone.Wait(token);
-                        m_OnDialSucceeded = null;
-                        m_OnDialFailed = null;
+                            // 等待拨号结束（带取消）。
+                            dialDone.Wait(token);
+                        }
+                        finally
+                        {
+                            m_OnDialSucceeded = null;
+                            m_OnDialFailed = null;
+                        }
 
                         if (succeeded)
                         {

@@ -59,6 +59,8 @@ namespace EjoyFramework.Core.UI
                 try { m_ResourceManager.UnloadAsset(m_UIFormAsset); }
                 catch (System.Exception ex) { FrameworkLog.Error("ResourceManager.UnloadAsset threw: {0}", ex); }
             }
+
+            ReferencePool.Release(this);
         }
     }
 }

@@ -44,9 +44,11 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         private readonly int m_MaxPeers;
         private readonly Stopwatch m_Time = Stopwatch.StartNew();
         private readonly Dictionary<int, Peer> m_Peers = new Dictionary<int, Peer>();
+        private readonly Dictionary<IPEndPoint, uint> m_EndpointEpochs = new Dictionary<IPEndPoint, uint>();
         private readonly Queue<Event> m_Events = new Queue<Event>();
         private readonly List<Peer> m_Scratch = new List<Peer>();
         private readonly byte[] m_Receive = new byte[65536], m_Send = new byte[HeaderBytes + FragmentBytes];
+        private readonly HMACSHA256 m_CookieHmac;
         private Socket m_Socket;
         private Peer m_Client;
         private int m_NextId, m_QueuedBytes, m_Epoch;
@@ -70,6 +72,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (double.IsNaN(retrySeconds) || double.IsInfinity(retrySeconds) || retrySeconds < 0.01 || retrySeconds > 2) throw new ArgumentOutOfRangeException(nameof(retrySeconds));
             if (double.IsNaN(timeoutSeconds) || double.IsInfinity(timeoutSeconds) || timeoutSeconds < retrySeconds * 4 || timeoutSeconds > 120) throw new ArgumentOutOfRangeException(nameof(timeoutSeconds));
             m_MaxPeers = maxPeers; m_Retry = retrySeconds; m_Timeout = timeoutSeconds;
+            var cookieKey = new byte[32];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(cookieKey);
+            m_CookieHmac = new HMACSHA256(cookieKey);
         }
         private double Now => m_Time.Elapsed.TotalSeconds;
         private void Owner() { if (Environment.CurrentManagedThreadId != m_Owner) throw new InvalidOperationException("Use the transport on its owner thread."); }
@@ -144,18 +149,20 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         {
             Owner(); if (!IsServer) return;
             SnapshotPeers(); foreach (var peer in m_Scratch) Drop(peer, true);
+            m_EndpointEpochs.Clear();
             CloseSocket();
         }
-        public void Shutdown() { Owner(); StopServer(); Disconnect(); m_Events.Clear(); m_QueuedBytes = 0; m_Epoch++; }
+        public void Shutdown() { Owner(); StopServer(); Disconnect(); m_EndpointEpochs.Clear(); m_Events.Clear(); m_QueuedBytes = 0; m_Epoch++; }
         public void Dispose() => Shutdown();
         private void CloseSocket() { m_Socket?.Dispose(); m_Socket = null; IsServer = IsClient = false; ClientState = NetConnectionState.Disconnected; }
         private void Drop(Peer peer, bool notifyRemote)
         {
             if (!m_Peers.Remove(peer.Id)) return;
-            if (notifyRemote && peer.Token != 0) Control(peer, Kind.Bye);
             bool connected = peer.Connected; peer.Connected = false;
-            if (connected || peer == m_Client) Enqueue(new Event { Kind = Kind.Bye, Id = peer.Id });
-            if (peer == m_Client) { m_Client = null; ClientState = NetConnectionState.Disconnected; }
+            if (IsServer && connected) AdvanceEndpointEpoch(peer.Endpoint);
+            if (notifyRemote && (connected || (peer == m_Client && peer.Token != 0))) Control(peer, Kind.Bye);
+            if (connected || peer == m_Client) Enqueue(new Event { Kind = Kind.Bye, Id = peer.Id }, allowReserve: true);
+            if (peer == m_Client) { m_Client = null; CloseSocket(); }
         }
         private void SnapshotPeers() { m_Scratch.Clear(); foreach (var peer in m_Peers.Values) m_Scratch.Add(peer); }
         public void Poll() => Poll(256, 4 * 1024 * 1024);
@@ -176,7 +183,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 }
                 // Incoming events wait until the next Poll; callbacks cannot expand the captured queue.
                 if (m_Socket == null) return;
-                for (int i = 0; i < 256; i++)
+                for (int i = 0; i < 256 && m_Socket != null; i++)
                 {
                     EndPoint remote = new IPEndPoint(IPAddress.Any, 0); int length;
                     try { length = m_Socket.ReceiveFrom(m_Receive, ref remote); }
@@ -184,12 +191,16 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset || e.SocketErrorCode == SocketError.ConnectionRefused || e.SocketErrorCode == SocketError.MessageSize) { continue; }
                     Receive((IPEndPoint)remote, length);
                 }
+                if (m_Socket == null) return;
                 SnapshotPeers(); double now = Now;
                 foreach (var peer in m_Scratch)
                 {
                     if (now - peer.Seen > m_Timeout) { Drop(peer, true); continue; }
                     if (now - peer.ControlSent >= (peer.Connected ? Math.Min(0.25, m_Timeout / 4) : m_Retry))
-                        Control(peer, peer.Connected ? Kind.Ping : IsServer ? Kind.Challenge : peer.Token == 0 ? Kind.Hello : Kind.Confirm);
+                    {
+                        if (peer.Connected) Control(peer, Kind.Ping);
+                        else if (IsClient) Control(peer, peer.Token == 0 ? Kind.Hello : Kind.Confirm);
+                    }
                     if (peer.Outgoing.Count > 0 && peer.Outgoing.Peek().FirstSent >= 0 && now - peer.Outgoing.Peek().FirstSent > m_Timeout)
                     { Drop(peer, true); continue; }
                     if (peer.Connected && peer.Outgoing.Count > 0 && now - peer.Outgoing.Peek().Sent >= m_Retry)
@@ -198,10 +209,11 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
             finally { m_Polling = false; }
         }
-        private bool Enqueue(Event evt)
+        private bool Enqueue(Event evt, bool allowReserve = false)
         {
             int size = evt.Data?.Length ?? 0;
-            if (m_Events.Count >= 512 || size > 4 * 1024 * 1024 - m_QueuedBytes) return false;
+            int maxQueue = allowReserve ? 512 + m_MaxPeers * 2 + 4 : 512;
+            if (m_Events.Count >= maxQueue || size > 4 * 1024 * 1024 - m_QueuedBytes) return false;
             m_Events.Enqueue(evt); m_QueuedBytes += size; return true;
         }
         private void Dispatch(Event evt)

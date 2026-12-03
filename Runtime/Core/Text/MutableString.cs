@@ -614,7 +614,6 @@ namespace EjoyFramework.Core
 
         private void CheckUsable()
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
             if (m_State == null)
             {
                 throw new FrameworkException("MutableString is not initialized, use MutableString.Rent to create one.");
@@ -624,7 +623,6 @@ namespace EjoyFramework.Core
             {
                 throw new FrameworkException("MutableString has already been disposed.");
             }
-#endif
         }
 
 #if EJOY_UNSAFE_STRING_ACTIVE

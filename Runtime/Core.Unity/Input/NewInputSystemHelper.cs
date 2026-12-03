@@ -192,6 +192,8 @@ namespace EjoyFramework.Core.Unity
         /// 把 KeyCode 风格名映射到 InputSystem 的 <see cref="Key"/> 枚举。
         /// 先处理需要别名的特例，再回退到大小写不敏感的枚举解析。
         /// </summary>
+        internal static Key? MapKeyName(string name) => MapName(name);
+
         private static Key? MapName(string name)
         {
             switch (name.ToLowerInvariant())

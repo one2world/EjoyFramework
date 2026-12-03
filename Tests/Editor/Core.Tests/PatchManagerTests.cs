@@ -149,6 +149,41 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void DownloadAsync_RequireIntegrity_MissingTempFile_TriggersOnErrorAndSkipsManifestCommit()
+        {
+            var pm = new PatchManager(requireIntegrity: true);
+            pm.SetDownloadHelper(m_Dl); // MockDownloadHelper 不写 .tmp 文件
+            pm.SetReadWritePath(m_TmpDir);
+            var remote = NewManifest(2, ("a.bundle", "h2", 100));
+            remote.Bundles[0].Md5 = "d41d8cd98f00b204e9800998ecf8427e";
+            var check = pm.CheckUpdate(local: null, remote);
+
+            string err = null;
+            pm.DownloadAsync("https://cdn/", check.PendingBundles,
+                null,
+                () => Assert.Fail("缺失 .tmp 文件时生产完整性模式绝不能误判成功"),
+                e => err = e);
+
+            Assert.IsNotNull(err);
+            StringAssert.Contains("missing", err);
+            Assert.IsFalse(File.Exists(Path.Combine(m_TmpDir, "manifest.json")),
+                "校验失败时绝不能把远程 manifest 固化到本地。");
+        }
+
+        [Test]
+        public void Compare_EmptyHash_ChangedMd5_DetectsUpdate()
+        {
+            var local = NewManifest(1, ("raw.bin", "", 100));
+            local.Bundles[0].Md5 = "11111111111111111111111111111111";
+            var remote = NewManifest(1, ("raw.bin", "", 100));
+            remote.Bundles[0].Md5 = "22222222222222222222222222222222";
+
+            var result = ManifestComparer.Compare(local, remote);
+            Assert.IsTrue(result.HasUpdate);
+            Assert.AreEqual(1, result.PendingBundles.Length);
+        }
+
+        [Test]
         public void DownloadAsync_InsecureHttpBaseUrl_RejectedBeforeDownload()
         {
             string err = null;

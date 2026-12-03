@@ -84,6 +84,13 @@ namespace EjoyFramework.Core.Unity
             //     （所有平台均可写，避免 PC player 在 Application.dataPath 下写入失败）。
             //   - 移动端首包资源同样以 StreamingAssets 为安装源，在初始化时展开到 persistentDataPath。
             // EditorSimulationLoader 忽略这些路径 —— Editor 行为不变。
+            if (m_ResourceManager.IsInitialized)
+            {
+                // 跨场景保留 Framework（DontDestroyOnLoad 关闭）时复用已初始化的 ResourceManager，避免重复 SetMode 抛异常。
+                m_InitTriggered = true;
+                return;
+            }
+
             string platform = GetPlatformDirName();
             m_PackageBundleRoot = CombinePathOrUri(Application.streamingAssetsPath, "AssetBundles/" + platform);
             m_ReadOnlyBundleRoot = Path.Combine(Application.streamingAssetsPath, "AssetBundles", platform);

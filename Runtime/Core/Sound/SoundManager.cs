@@ -47,19 +47,45 @@ namespace EjoyFramework.Core.Sound
         public override bool IsModuleConfigured { get { return m_SoundHelper != null; } }
         public override string ConfigurationHint { get { return "Call SetSoundHelper(...) before use."; } }
 
+        private readonly List<int> m_CompletedScratch = new List<int>();
+
         public int SoundGroupCount { get { return m_SoundGroups.Count; } }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float a, float b)
+        {
+            if (m_PlayingSounds.Count == 0 || !(m_SoundHelper is ISoundPlaybackInspector inspector))
+            {
+                return;
+            }
+
+            m_CompletedScratch.Clear();
+            foreach (var kv in m_PlayingSounds)
+            {
+                if (!inspector.IsSoundActive(kv.Key))
+                {
+                    m_CompletedScratch.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < m_CompletedScratch.Count; i++)
+            {
+                int serialId = m_CompletedScratch[i];
+                if (m_PlayingSounds.TryGetValue(serialId, out var playing))
+                {
+                    m_PlayingSounds.Remove(serialId);
+                    UnloadClipAsset(playing.ClipAsset);
+                }
+            }
+            m_CompletedScratch.Clear();
+        }
 
         public override void Shutdown()
         {
+            StopAllLoadedSoundsInternal(0f, isShutdown: true);
             if (m_SoundHelper != null)
             {
-                try { m_SoundHelper.StopAllLoadedSounds(0f); } catch (Exception e) { FrameworkLog.Error("SoundHelper.StopAllLoadedSounds on shutdown: {0}", e); }
                 try { m_SoundHelper.Shutdown(); } catch (Exception e) { FrameworkLog.Error("SoundHelper.Shutdown: {0}", e); }
             }
-            m_PlayingSounds.Clear();
-            m_LoadingSounds.Clear();
             m_SoundGroups.Clear();
         }
 
@@ -158,28 +184,66 @@ namespace EjoyFramework.Core.Sound
                 FrameworkLog.Debug("Cancelled loading sound serial={0}", serialId);
                 return true;
             }
-            if (!m_PlayingSounds.ContainsKey(serialId)) return false;
+            if (!m_PlayingSounds.TryGetValue(serialId, out var playing)) return false;
             m_PlayingSounds.Remove(serialId);
-            try { return m_SoundHelper.StopSound(serialId, fadeOutSeconds); }
-            catch (Exception ex) { FrameworkLog.Error("SoundHelper.StopSound threw: {0}", ex); return false; }
+            bool stopped = false;
+            try
+            {
+                stopped = m_SoundHelper.StopSound(serialId, fadeOutSeconds);
+            }
+            catch (Exception ex)
+            {
+                FrameworkLog.Error("SoundHelper.StopSound threw: {0}", ex);
+            }
+            UnloadClipAsset(playing.ClipAsset);
+            return stopped;
         }
 
         public void StopAllLoadedSounds(float fadeOutSeconds)
         {
             Framework.EnsureMainThread(nameof(StopAllLoadedSounds));
+            StopAllLoadedSoundsInternal(fadeOutSeconds, isShutdown: false);
+        }
+
+        private void StopAllLoadedSoundsInternal(float fadeOutSeconds, bool isShutdown)
+        {
             // 取消所有在加载的句柄
             foreach (var kv in m_LoadingSounds)
             {
-                if (kv.Value.LoadHandle != null && !kv.Value.LoadHandle.IsDone) kv.Value.LoadHandle.Cancel();
+                if (kv.Value.LoadHandle != null && !kv.Value.LoadHandle.IsDone)
+                {
+                    try { kv.Value.LoadHandle.Cancel(); }
+                    catch (Exception ex) { FrameworkLog.Error("Sound LoadHandle.Cancel threw: {0}", ex); }
+                }
                 if (kv.Value.Params != null) ReferencePool.Release(kv.Value.Params);
             }
             m_LoadingSounds.Clear();
-            m_PlayingSounds.Clear();
+
             if (m_SoundHelper != null)
             {
                 try { m_SoundHelper.StopAllLoadedSounds(fadeOutSeconds); }
-                catch (Exception ex) { FrameworkLog.Error("SoundHelper.StopAllLoadedSounds threw: {0}", ex); }
+                catch (Exception ex)
+                {
+                    FrameworkLog.Error(isShutdown
+                        ? "SoundHelper.StopAllLoadedSounds on shutdown: {0}"
+                        : "SoundHelper.StopAllLoadedSounds threw: {0}", ex);
+                }
             }
+
+            foreach (var kv in m_PlayingSounds)
+            {
+                UnloadClipAsset(kv.Value.ClipAsset);
+            }
+            m_PlayingSounds.Clear();
+        }
+
+        private void UnloadClipAsset(object clipAsset)
+        {
+            if (clipAsset == null) return;
+            var res = m_ResourceManager ?? (Framework.HasModule<IResourceManager>() ? Framework.GetModule<IResourceManager>() : null);
+            if (res == null) return;
+            try { res.UnloadAsset(clipAsset); }
+            catch (Exception ex) { FrameworkLog.Error("SoundManager UnloadAsset threw: {0}", ex); }
         }
 
         public void PauseSound(int serialId, float fadeOutSeconds)
@@ -211,7 +275,11 @@ namespace EjoyFramework.Core.Sound
             }
             if (!m_LoadingSounds.TryGetValue(serial, out var info))
             {
-                // 已被 StopSound 取消并移出字典；handle 也会处于 Cancelled 状态
+                // 已被 StopSound / Shutdown 取消并移出字典；若底层仍成功返回资产，兜底释放引用避免泄漏。
+                if (handle.Status == LoadAssetStatus.Done && handle.Asset != null)
+                {
+                    UnloadClipAsset(handle.Asset);
+                }
                 return;
             }
             m_LoadingSounds.Remove(serial);

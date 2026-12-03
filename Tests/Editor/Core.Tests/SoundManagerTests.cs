@@ -15,7 +15,7 @@ namespace EjoyFramework.Tests
 {
     public class SoundManagerTests
     {
-        private sealed class FakeSoundHelper : ISoundHelper
+        private sealed class FakeSoundHelper : ISoundHelper, ISoundPlaybackInspector
         {
             public readonly HashSet<string> Groups = new HashSet<string>();
             public readonly Dictionary<int, string> Playing = new Dictionary<int, string>();
@@ -37,6 +37,7 @@ namespace EjoyFramework.Tests
             public void StopAllLoadedSounds(float fade) { Playing.Clear(); }
             public void PauseSound(int serialId, float fade) { }
             public void ResumeSound(int serialId, float fade) { }
+            public bool IsSoundActive(int serialId) { return Playing.ContainsKey(serialId); }
             public void OnGroupVolumeChanged(string g, float v) { VolumeChangedCalls++; }
             public void OnGroupMuteChanged(string g, bool m) { MuteChangedCalls++; }
             public void Shutdown() { Groups.Clear(); Playing.Clear(); }
@@ -157,6 +158,28 @@ namespace EjoyFramework.Tests
             Assert.AreEqual(0f, g.Volume);
             g.Volume = 5f;
             Assert.AreEqual(1f, g.Volume);
+        }
+
+        [Test]
+        public void StopCompletionAndShutdown_UnloadAllPlayedClipAssets()
+        {
+            int s1 = m_SM.PlaySound("Audio/sfx1.wav", "Effect", 0, null, null);
+            int s2 = m_SM.PlaySound("Audio/sfx2.wav", "Effect", 0, null, null);
+            int s3 = m_SM.PlaySound("Audio/bgm.wav", "Music", 0, null, null);
+            Assert.AreEqual(0, m_Res.UnloadCalls);
+
+            // 1) 主动停止释放一次
+            Assert.IsTrue(m_SM.StopSound(s1, 0f));
+            Assert.AreEqual(1, m_Res.UnloadCalls);
+
+            // 2) 自然播完（helper 不再处于 Active）经 Update 回收一次
+            m_Helper.Playing.Remove(s2);
+            ((SoundManager)m_SM).Update(0.016f, 0.016f);
+            Assert.AreEqual(2, m_Res.UnloadCalls);
+
+            // 3) Shutdown 兜底释放剩余在播音频资产
+            ((SoundManager)m_SM).Shutdown();
+            Assert.AreEqual(3, m_Res.UnloadCalls);
         }
     }
 }

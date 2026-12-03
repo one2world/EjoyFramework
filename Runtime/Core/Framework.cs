@@ -562,6 +562,18 @@ namespace EjoyFramework.Core
         /// </summary>
         public static void ResetForEnterPlayMode()
         {
+            bool hasLiveModules;
+            lock (s_Lock)
+            {
+                hasLiveModules = s_Modules.Count > 0;
+            }
+
+            if (hasLiveModules)
+            {
+                // 若上一轮会话因关闭 Scene Reload 或异常中止而未能执行 Shutdown，先安全关闭存活模块以释放线程/文件/Bundle。
+                Shutdown();
+            }
+
             lock (s_Lock)
             {
                 s_Modules.Clear();

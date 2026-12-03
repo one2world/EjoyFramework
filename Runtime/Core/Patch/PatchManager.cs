@@ -62,8 +62,8 @@ namespace EjoyFramework.Core.Patch
 
         // 必需配置自检：依赖外部注入的 IDownloadHelper 才能执行任何下载（与 ResourceManager 对 IResourceLoader 的处理一致）。
         public override bool RequiresConfiguration { get { return true; } }
-        public override bool IsModuleConfigured { get { return m_DownloadHelper != null; } }
-        public override string ConfigurationHint { get { return "Call SetDownloadHelper(...) before use."; } }
+        public override bool IsModuleConfigured { get { return m_DownloadHelper != null && !string.IsNullOrEmpty(m_ReadWritePath); } }
+        public override string ConfigurationHint { get { return "Call SetDownloadHelper(...) and SetReadWritePath(...) before use."; } }
 
         public PatchProgress CurrentProgress { get { return m_Progress; } }
 
@@ -127,6 +127,7 @@ namespace EjoyFramework.Core.Patch
             if (baseUrlError != null) { onError?.Invoke(baseUrlError); return; }
 
             if (bundles == null || bundles.Length == 0) { onComplete?.Invoke(); return; }
+            if (string.IsNullOrEmpty(m_ReadWritePath)) { onError?.Invoke("PatchManager: ReadWritePath is not set."); return; }
 
             m_Progress = new PatchProgress
             {
@@ -249,9 +250,18 @@ namespace EjoyFramework.Core.Patch
                     bundle.BundleName);
             }
 
-            // 测试 / 直写场景：helper 未生成 tmp 文件（或直接写入目标）。
-            // 此时无可校验文件，且没有显式校验诉求，则跳过校验与替换，交由 helper 负责落地。
-            if (!File.Exists(tempPath)) return null;
+            // 测试 / 直写场景（仅当 RequireIntegrity == false 时放行）：helper 未生成 tmp 文件（或直接写入目标）。
+            // 生产默认（RequireIntegrity == true）下缺失临时文件必须硬失败，绝不允许跳过校验并固化本地 manifest。
+            if (!File.Exists(tempPath))
+            {
+                if (m_RequireIntegrity)
+                {
+                    return string.Format(
+                        "downloaded temporary file '{0}' is missing; rejecting per RequireIntegrity.",
+                        tempPath);
+                }
+                return null;
+            }
 
             try
             {

@@ -15,6 +15,9 @@ using EjoyFramework.Core.Streaming;
 using EjoyFramework.Core.Resource;
 using EjoyFramework.Core.Sound;
 using UnityEngine;
+#if EJOY_INPUTSYSTEM
+using UnityEngine.InputSystem;
+#endif
 
 namespace EjoyFramework.Core.Unity
 {
@@ -35,6 +38,10 @@ namespace EjoyFramework.Core.Unity
         private int m_HiddenSampleEveryNFrames = 30;
 
         private int m_FramesSinceSample;
+#if EJOY_INPUTSYSTEM
+        private KeyCode m_CachedKeyCode;
+        private Key? m_CachedInputKey;
+#endif
 
         // Static GUIContent / 常量文案：内容不变，避免每帧 OnGUI 重新分配字符串。
         private static readonly GUIContent s_TitleFull = new GUIContent("EJOY DEBUGGER (F1 to hide)");
@@ -87,18 +94,18 @@ namespace EjoyFramework.Core.Unity
             m_DebuggerManager = Framework.GetModule<IDebuggerManager>();
             if (m_DebuggerManager != null) m_DebuggerManager.ActiveWindow = m_ActiveWindow;
             RegisterBuiltInWindows();
-            Application.logMessageReceived += OnUnityLog;
+            Application.logMessageReceivedThreaded += OnUnityLog;
         }
 
         protected override void OnDestroy()
         {
-            Application.logMessageReceived -= OnUnityLog;
+            Application.logMessageReceivedThreaded -= OnUnityLog;
             base.OnDestroy();
         }
 
         private void Update()
         {
-            if (UnityEngine.Input.GetKeyDown(m_ToggleKey)) ActiveWindow = !m_ActiveWindow;
+            if (IsTogglePressed()) ActiveWindow = !m_ActiveWindow;
 
             // Phase 16: 采样性能数据。GC.GetTotalMemory + Sample 有成本，窗口隐藏时不必每帧执行。
             //   - 窗口打开：每帧采样，折线图/统计实时。
@@ -117,6 +124,25 @@ namespace EjoyFramework.Core.Unity
                     m_FramesSinceSample = 0;
                 }
             }
+        }
+
+        private bool IsTogglePressed()
+        {
+            if (m_ToggleKey == KeyCode.None) return false;
+#if EJOY_INPUTSYSTEM
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard == null) return false;
+            if (m_CachedKeyCode != m_ToggleKey)
+            {
+                m_CachedKeyCode = m_ToggleKey;
+                m_CachedInputKey = NewInputSystemHelper.MapKeyName(m_ToggleKey.ToString());
+            }
+            return m_CachedInputKey.HasValue && keyboard[m_CachedInputKey.Value].wasPressedThisFrame;
+#elif ENABLE_LEGACY_INPUT_MANAGER
+            return UnityEngine.Input.GetKeyDown(m_ToggleKey);
+#else
+            return false;
+#endif
         }
 
         private void OnGUI()

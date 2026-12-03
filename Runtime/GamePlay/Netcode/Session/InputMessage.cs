@@ -69,7 +69,13 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             float[] input = new float[count];
             for (int i = 0; i < count; i++)
             {
-                input[i] = reader.ReadFloat();
+                float v = reader.ReadFloat();
+                if (!float.IsFinite(v))
+                {
+                    throw new System.IO.InvalidDataException(
+                        "InputMessage 输入向量包含非有限浮点数（index=" + i + "）。");
+                }
+                input[i] = v;
             }
 
             Input = input;

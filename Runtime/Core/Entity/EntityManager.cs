@@ -88,7 +88,12 @@ namespace EjoyFramework.Core.Entity
             HideAllLoadedEntitiesInternal(true);
             // 加载中实体必须 Cancel handle，否则晚到资产没人 UnloadAsset → 内存泄漏。
             HideAllLoadingEntities();
-            foreach (var kv in m_Groups) kv.Value.Shutdown();
+            var poolMgr = m_ObjectPoolManager ?? (Framework.HasModule<IObjectPoolManager>() ? Framework.GetModule<IObjectPoolManager>() : null);
+            foreach (var kv in m_Groups)
+            {
+                kv.Value.Shutdown();
+                poolMgr?.DestroyObjectPool<EntityInstanceObject>(EntityPoolPrefix + kv.Key);
+            }
             m_Groups.Clear();
             // HideAllLoadedEntitiesInternal 已逐个 IndexRemove，此处兜底清空保持与 m_Entities 同步。
             m_EntityIdsByAssetName.Clear();

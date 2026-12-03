@@ -156,5 +156,73 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
             for (int i = 0; i < 64; i++) client.Send(0, default);
             Assert.Throws<InvalidOperationException>(() => client.Send(0, default));
         }
+        [Test] public void SpoofedHellosNeitherExhaustSlotsNorAmplifyAndKickedClientCanReconnect()
+        {
+            using (var target = new UdpNetTransport(maxPeers: 2, retrySeconds: 0.02, timeoutSeconds: 1))
+            {
+                int joined = 0;
+                target.OnClientConnected += id => joined = id;
+                target.StartServer(0);
+                var endpoint = new IPEndPoint(IPAddress.Loopback, target.LocalPort);
+
+                // Flood 12 unconfirmed Hello datagrams (> maxPeers * 2) and verify zero retry amplification.
+                var attackers = new UdpClient[12];
+                try
+                {
+                    for (int i = 0; i < attackers.Length; i++)
+                    {
+                        attackers[i] = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                        var hello = ControlPacket(1, (ulong)(1000 + i));
+                        attackers[i].Send(hello, hello.Length, endpoint);
+                    }
+                    for (int tick = 0; tick < 6; tick++) { target.Poll(); Thread.Sleep(10); }
+
+                    int totalReplies = 0;
+                    for (int i = 0; i < attackers.Length; i++)
+                    {
+                        while (attackers[i].Available > 0)
+                        {
+                            IPEndPoint src = null;
+                            attackers[i].Receive(ref src);
+                            totalReplies++;
+                        }
+                    }
+                    Assert.That(totalReplies, Is.EqualTo(attackers.Length), "Unconfirmed Hello must never trigger Challenge retries.");
+
+                    // A legitimate client can still connect immediately despite the Hello flood, and reconnect after Kick.
+                    using (var legit = new UdpNetTransport(retrySeconds: 0.02, timeoutSeconds: 1))
+                    {
+                        legit.Connect("127.0.0.1", target.LocalPort);
+                        var sw = Stopwatch.StartNew();
+                        while ((joined == 0 || legit.ClientState != NetConnectionState.Connected) && sw.Elapsed.TotalSeconds < 2)
+                        {
+                            target.Poll(); legit.Poll(); Thread.Sleep(1);
+                        }
+                        Assert.That(legit.ClientState, Is.EqualTo(NetConnectionState.Connected));
+
+                        target.Kick(joined);
+                        joined = 0;
+                        sw.Restart();
+                        while (legit.ClientState != NetConnectionState.Disconnected && sw.Elapsed.TotalSeconds < 2)
+                        {
+                            target.Poll(); legit.Poll(); Thread.Sleep(1);
+                        }
+                        Assert.That(legit.ClientState, Is.EqualTo(NetConnectionState.Disconnected));
+
+                        legit.Connect("127.0.0.1", target.LocalPort);
+                        sw.Restart();
+                        while ((joined == 0 || legit.ClientState != NetConnectionState.Connected) && sw.Elapsed.TotalSeconds < 2)
+                        {
+                            target.Poll(); legit.Poll(); Thread.Sleep(1);
+                        }
+                        Assert.That(legit.ClientState, Is.EqualTo(NetConnectionState.Connected));
+                    }
+                }
+                finally
+                {
+                    for (int i = 0; i < attackers.Length; i++) attackers[i]?.Dispose();
+                }
+            }
+        }
     }
 }

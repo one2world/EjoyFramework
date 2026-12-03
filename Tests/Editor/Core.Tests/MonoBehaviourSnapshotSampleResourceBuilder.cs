@@ -19,7 +19,7 @@ namespace EjoyFramework.Tests
 {
     public static class MonoBehaviourSnapshotSampleResourceBuilder
     {
-        public const string ResourceDir = "Packages/com.ejoy.framework/Tests/Runtime/Core.Tests.PlayMode/CodeGenSamples/MonoBehaviourSnapshots/Resources";
+        public const string ResourceDir = "Packages/com.ejoy.framework/Tests/Editor/Core.Tests/SnapshotSampleAssets";
         public const string PrefabName = "SnapshotSampleArena";
         public const string PrefabPath = ResourceDir + "/" + PrefabName + ".prefab";
         public const string GoldenPath = ResourceDir + "/" + PrefabName + ".golden.json";
@@ -707,9 +707,25 @@ namespace EjoyFramework.Tests
 
         public sealed class SnapshotSampleObjectMap : IUnityObjectReferenceResolver
         {
+            private sealed class ReferenceEqualityComparer : IEqualityComparer<UnityEngine.Object>
+            {
+                public static readonly ReferenceEqualityComparer Instance = new ReferenceEqualityComparer();
+
+                public bool Equals(UnityEngine.Object x, UnityEngine.Object y)
+                {
+                    return ReferenceEquals(x, y);
+                }
+
+                public int GetHashCode(UnityEngine.Object obj)
+                {
+                    return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+                }
+            }
+
             private readonly Dictionary<string, UnityEngine.Object> m_ObjectByReference
                 = new Dictionary<string, UnityEngine.Object>(StringComparer.Ordinal);
-            private readonly Dictionary<int, string> m_ReferenceByObject = new Dictionary<int, string>();
+            private readonly Dictionary<UnityEngine.Object, string> m_ReferenceByObject
+                = new Dictionary<UnityEngine.Object, string>(ReferenceEqualityComparer.Instance);
 
             private SnapshotSampleObjectMap()
             {
@@ -743,8 +759,7 @@ namespace EjoyFramework.Tests
             public string ToReference(UnityEngine.Object value)
             {
                 if (value == null) return null;
-                int key = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
-                if (m_ReferenceByObject.TryGetValue(key, out string reference)) return reference;
+                if (m_ReferenceByObject.TryGetValue(value, out string reference)) return reference;
                 throw new InvalidOperationException("Object is not registered in snapshot sample resource map: " + value.name);
             }
 
@@ -778,7 +793,7 @@ namespace EjoyFramework.Tests
             {
                 if (value == null) throw new ArgumentNullException(nameof(value), reference);
                 m_ObjectByReference[reference] = value;
-                m_ReferenceByObject[System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value)] = reference;
+                m_ReferenceByObject[value] = reference;
             }
         }
 

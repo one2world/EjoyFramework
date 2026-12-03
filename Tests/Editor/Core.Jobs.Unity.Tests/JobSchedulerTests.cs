@@ -150,5 +150,47 @@ namespace EjoyFramework.Core.Jobs.Unity.Tests
             // 离开 using：data 已被作用域释放（重复 Complete 安全）。
             Assert.Pass();
         }
+
+        [Test]
+        public void JobScope_CompleteOnDispose_MultipleHandles_CombinesAllDependencies()
+        {
+            using (var scope = new JobScope(Allocator.TempJob))
+            {
+                var a = scope.Alloc<int>(512);
+                var b = scope.Alloc<int>(512);
+                JobHandle ha = JobUtility.Fill(a, 21);
+                JobHandle hb = JobUtility.Fill(b, 42);
+                scope.CompleteOnDispose(ha).CompleteOnDispose(hb);
+            }
+        }
+
+        [Test]
+        public void CompleteAll_CalledOffMainThread_ThrowsAndPreservesPendingHandles()
+        {
+            var arr = new NativeArray<int>(128, Allocator.Persistent);
+            try
+            {
+                var mgr = new JobSchedulerManager();
+                mgr.CompleteInLateUpdate(JobUtility.Fill(arr, 77));
+                Assert.AreEqual(1, mgr.PendingCount);
+
+                System.Exception workerEx = null;
+                var thread = new System.Threading.Thread(() =>
+                {
+                    try { mgr.CompleteAll(); }
+                    catch (System.Exception ex) { workerEx = ex; }
+                });
+                thread.Start();
+                thread.Join();
+
+                Assert.IsInstanceOf<FrameworkException>(workerEx);
+                Assert.AreEqual(1, mgr.PendingCount, "后台线程误调 CompleteAll 绝不能清空尚未完成的句柄队列。");
+
+                mgr.CompleteAll();
+                Assert.AreEqual(0, mgr.PendingCount);
+                Assert.AreEqual(77, arr[64]);
+            }
+            finally { arr.Dispose(); }
+        }
     }
 }

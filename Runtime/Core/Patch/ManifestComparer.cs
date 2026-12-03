@@ -50,7 +50,11 @@ namespace EjoyFramework.Core.Patch
                 }
                 else
                 {
-                    needDownload = !string.Equals(lb.Hash, rb.Hash, System.StringComparison.OrdinalIgnoreCase);
+                    bool hashChanged = !string.Equals(lb.Hash ?? string.Empty, rb.Hash ?? string.Empty, System.StringComparison.OrdinalIgnoreCase);
+                    bool md5Changed = (!string.IsNullOrEmpty(rb.Md5) || !string.IsNullOrEmpty(lb.Md5))
+                        && !string.Equals(lb.Md5 ?? string.Empty, rb.Md5 ?? string.Empty, System.StringComparison.OrdinalIgnoreCase);
+                    bool sizeChanged = rb.Size > 0 && lb.Size > 0 && lb.Size != rb.Size;
+                    needDownload = hashChanged || md5Changed || sizeChanged;
                 }
                 if (needDownload)
                 {

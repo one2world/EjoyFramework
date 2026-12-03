@@ -17,7 +17,7 @@ namespace EjoyFramework.Core.Unity
         public int SerialId { get; private set; }
         public string GroupName { get; private set; }
         public int Priority { get; private set; }   // 当前在播声音的优先级（用于满组时的抢占决策）
-        public bool IsBusy { get { return m_AudioSource != null && (m_AudioSource.isPlaying || m_FadeRoutine != null); } }
+        public bool IsBusy { get { return m_AudioSource != null && (m_AudioSource.isPlaying || m_Paused || m_FadeRoutine != null); } }
 
         private AudioSource m_AudioSource;
         private Coroutine m_FadeRoutine;
@@ -25,6 +25,7 @@ namespace EjoyFramework.Core.Unity
         private float m_GroupVolume = 1f;
         private bool m_GroupMute;
         private bool m_InstanceMute;
+        private bool m_Paused;
 
         public void Init(AudioMixerGroup mixerGroup)
         {
@@ -43,6 +44,7 @@ namespace EjoyFramework.Core.Unity
         public bool Play(int serialId, string groupName, AudioClip clip, EjoyFramework.Core.Sound.PlaySoundParams p)
         {
             if (clip == null) return false;
+            m_Paused = false;
             SerialId = serialId;
             GroupName = groupName;
             Priority = p != null ? p.Priority : 0;
@@ -90,15 +92,26 @@ namespace EjoyFramework.Core.Unity
 
         public void Pause(float fadeOutSeconds)
         {
+            m_Paused = true;
             if (fadeOutSeconds <= 0f) { m_AudioSource.Pause(); return; }
-            StartFade(fadeOutSeconds, 0f, () => m_AudioSource.Pause());
+            StartFade(fadeOutSeconds, 0f, () => { if (m_Paused && m_AudioSource != null) m_AudioSource.Pause(); });
         }
 
         public void Resume(float fadeInSeconds)
         {
+            m_Paused = false;
             m_AudioSource.UnPause();
             if (fadeInSeconds <= 0f) { UpdateEffectiveVolume(); return; }
             StartFade(fadeInSeconds, ComputeEffectiveVolume(), null);
+        }
+
+        private void Update()
+        {
+            // 非循环音效自然播放结束时及时清空 clip 与 SerialId 并失活，使 SoundManager 回收底层资源引用。
+            if (SerialId != 0 && !IsBusy)
+            {
+                ClearAndDeactivate();
+            }
         }
 
         private void StartFade(float duration, float target, System.Action onComplete)
@@ -150,6 +163,7 @@ namespace EjoyFramework.Core.Unity
                 m_AudioSource.Stop();
                 m_AudioSource.clip = null;
             }
+            m_Paused = false;
             SerialId = 0;
             gameObject.SetActive(false);
         }

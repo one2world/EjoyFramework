@@ -190,5 +190,21 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
             Assert.AreEqual(1u, cmd.Sequence);
             Assert.AreEqual(100f, p.PredictedState, Delta);
         }
+
+        [Test]
+        public void Reconcile_StaleOutOfOrderAck_IsIgnored()
+        {
+            var p = NewMover(0f);
+            for (int i = 0; i < 5; i++) p.AddInput(1f, 1f); // seq 1..5 => state 5
+
+            p.Reconcile(4f, 4u); // 确认到 seq4，剩 seq5(+1) => state 5
+            Assert.AreEqual(1, p.PendingCount);
+            Assert.AreEqual(5f, p.PredictedState, Delta);
+
+            // 乱序迟到的旧快照 ack=2（此时 seq3、seq4 已被出队）：必须忽略，不能回退成 2 + seq5 = 3。
+            p.Reconcile(2f, 2u);
+            Assert.AreEqual(1, p.PendingCount);
+            Assert.AreEqual(5f, p.PredictedState, Delta);
+        }
     }
 }

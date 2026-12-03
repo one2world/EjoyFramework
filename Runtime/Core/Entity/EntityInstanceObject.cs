@@ -57,6 +57,8 @@ namespace EjoyFramework.Core.Entity
                 try { m_ResourceManager.UnloadAsset(m_EntityAsset); }
                 catch (System.Exception ex) { FrameworkLog.Error("ResourceManager.UnloadAsset threw: {0}", ex); }
             }
+
+            ReferencePool.Release(this);
         }
     }
 }

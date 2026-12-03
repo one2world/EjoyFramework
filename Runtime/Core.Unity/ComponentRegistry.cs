@@ -157,7 +157,7 @@ namespace EjoyFramework.Core.Unity
             // 与 RegisterComponent 对称：注销同样是主线程操作（由 OnDestroy 触发），断言以匹配锁定线程契约。
             Framework.EnsureMainThread(nameof(UnregisterComponent));
 
-            if (gameFrameworkComponent == null)
+            if (ReferenceEquals(gameFrameworkComponent, null))
             {
                 return;
             }

@@ -161,6 +161,18 @@ namespace EjoyFramework.Core.Sound
     }
 
     /// <summary>
+    /// 可选的声音播放状态探针接口。实现此接口的 <see cref="ISoundHelper"/> 可使 <see cref="ISoundManager"/>
+    /// 在单次音效自然播完或被抢占时自动回收底层音频资产引用，避免长跑泄漏。
+    /// </summary>
+    public interface ISoundPlaybackInspector
+    {
+        /// <summary>
+        /// 指定播放序号当前是否仍在活跃播放、暂停或淡入淡出中。
+        /// </summary>
+        bool IsSoundActive(int serialId);
+    }
+
+    /// <summary>
     /// 播放声音参数。
     /// </summary>
     public sealed class PlaySoundParams : IReference

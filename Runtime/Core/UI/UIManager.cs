@@ -96,6 +96,12 @@ namespace EjoyFramework.Core.UI
             // 取消所有在途加载：标记 Cancelled 后清空。后续到达的 success 回调凭 serial 找不到条目（已清空），
             // 且 m_ShuttingDown / helper 置空保证其为安全 no-op，不会 NRE，也不会把 asset 当成 form 打开。
             CancelAllLoadingRequests();
+            if (m_InstancePool != null)
+            {
+                var poolMgr = m_ObjectPoolManager ?? (Framework.HasModule<IObjectPoolManager>() ? Framework.GetModule<IObjectPoolManager>() : null);
+                poolMgr?.DestroyObjectPool<UIFormInstanceObject>(UIFormPoolName);
+                m_InstancePool = null;
+            }
             foreach (var kv in m_UIGroups) kv.Value.Shutdown();
             m_UIGroups.Clear();
             m_FormsByAssetName.Clear();

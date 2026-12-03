@@ -31,6 +31,8 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
 
         private TState m_PredictedState;
         private uint m_LastInputSequence;
+        private uint m_LastAckedSequence;
+        private bool m_HasAck;
 
         /// <summary>
         /// 构造客户端预测器。
@@ -108,6 +110,14 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         /// <param name="ackedSequence">服务器已处理到的最后一个输入序号。</param>
         public void Reconcile(TState authoritativeState, uint ackedSequence)
         {
+            // 忽略网络乱序晚到的旧快照（ackedSequence 严格早于已确认基线时，其中间输入已被出队丢弃，重放会失真）。
+            if (m_HasAck && ackedSequence < m_LastAckedSequence)
+            {
+                return;
+            }
+            m_HasAck = true;
+            m_LastAckedSequence = ackedSequence;
+
             // 1) 丢弃已被服务器确认的输入（队列按序号单调递增入队，队首即最小序号）。
             while (m_Pending.Count > 0 && m_Pending.Peek().Sequence <= ackedSequence)
             {
@@ -149,6 +159,8 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         {
             m_Pending.Clear();
             m_LastInputSequence = 0u;
+            m_LastAckedSequence = 0u;
+            m_HasAck = false;
             m_PredictedState = state;
         }
     }

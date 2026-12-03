@@ -61,8 +61,9 @@ namespace EjoyFramework.Core.Resource
         /// <summary>已派发给 loader、尚未完成的请求数。</summary>
         public int InFlightRequestCount { get { return m_InFlightRequests; } }
 
-        // Priority 20：IO keystone；所有上层 Manager (Sound/Entity/Scene/Config/Loc/DataTable) 依赖。
-        public override int Priority { get { return 20; } }
+        // Priority 60：IO keystone；高于 ObjectPool (50) 与所有上层业务 Manager (0)，
+        // 确保 Framework.Shutdown 升序关闭时所有持有资源引用的模块与对象池先完成 UnloadAsset，最后再关闭底层 Loader。
+        public override int Priority { get { return 60; } }
 
         // 必需配置自检：依赖外部注入的 IResourceLoader 才能执行任何 IO。
         public override bool RequiresConfiguration { get { return true; } }

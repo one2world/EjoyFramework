@@ -40,7 +40,12 @@ namespace EjoyFramework.Core.Unity
         public string PropertyPath
         {
             get { return m_PropertyPath; }
-            set { m_PropertyPath = value; m_CompiledPath = null; if (m_DataContext != null) RefreshFromSource(); }
+            set
+            {
+                m_PropertyPath = value;
+                m_CompiledPath = m_DataContext != null ? new BindingPath(m_PropertyPath ?? string.Empty) : null;
+                if (m_DataContext != null) RefreshFromSource();
+            }
         }
         public BindingMode Mode { get { return m_Mode; } set { m_Mode = value; } }
 

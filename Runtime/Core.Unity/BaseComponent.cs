@@ -22,6 +22,7 @@ namespace EjoyFramework.Core.Unity
         private const int DefaultDpi = 96;
 
         private float m_GameSpeedBeforePause = 1f;
+        private bool m_AppliedDontDestroyOnLoad;
 
         [SerializeField]
         private bool m_EditorResourceMode = true;
@@ -152,12 +153,19 @@ namespace EjoyFramework.Core.Unity
         protected override void Awake()
         {
             base.Awake();
+            if (!IsRegistered)
+            {
+                // 重复 BaseComponent：立即停用，避免覆盖全局 Helper、重复驱动 Framework.Update 或在销毁时误调 Framework.Shutdown。
+                enabled = false;
+                return;
+            }
 
             // 标记当前线程为主线程，供 Layer 1 EnsureMainThread 自检使用（BeforeSceneLoad 已提前标记，此处冗余兜底）。
             Framework.MarkMainThread();
 
             // 场景切换时保持 framework 容器存活：业务把所有 *Component 挂在此 GameObject 或其子节点。
             // 仅对 scene-root GameObject 有意义；嵌套在父对象下的子 GameObject 调用此 API 会被忽略。
+            m_AppliedDontDestroyOnLoad = false;
             if (m_DontDestroyOnLoad)
             {
                 if (transform.parent != null)
@@ -168,6 +176,7 @@ namespace EjoyFramework.Core.Unity
                 else
                 {
                     UnityEngine.Object.DontDestroyOnLoad(gameObject);
+                    m_AppliedDontDestroyOnLoad = true;
                 }
             }
 
@@ -249,19 +258,23 @@ namespace EjoyFramework.Core.Unity
 
         protected override void OnDestroy()
         {
+            Application.lowMemory -= OnLowMemory;
+
             // 注销自身：DontDestroyOnLoad 关闭时场景卸载会销毁本组件，必须从 ComponentRegistry 移除，
             // 以免残留失效实例。BaseComponent override 基类模板，经 base.OnDestroy() 完成注销。
             // 契约：注销先于下方 Framework.Shutdown()，故任何框架模块的 Shutdown() 不得依赖
             // ComponentRegistry 取回本组件（已核实 Framework.Shutdown 仅遍历模块、不回查注册表）。
             base.OnDestroy();
 
-            // Only shut the framework down when the app is genuinely quitting. On a scene unload
-            // with DontDestroyOnLoad disabled, this MonoBehaviour is destroyed but the framework
-            // must stay alive — calling Shutdown() here would wipe every module mid-run.
-            // The DontDestroyOnLoad owning root survives scene changes, so its OnDestroy only ever
-            // fires at quit time anyway; the s_Quitting gate makes that explicit and also protects
-            // non-DDoL hosts from the same hazard.
-            if (s_Quitting || m_DontDestroyOnLoad)
+            if (!IsRegistered)
+            {
+                return;
+            }
+
+            // Only shut the framework down when the app is genuinely quitting or when the genuine
+            // DontDestroyOnLoad root is being torn down. A non-DDoL (or parented) BaseComponent
+            // destroyed during a normal scene unload must not wipe live framework modules mid-run.
+            if (s_Quitting || m_AppliedDontDestroyOnLoad)
             {
                 Framework.Shutdown();
 

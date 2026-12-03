@@ -107,6 +107,10 @@ namespace EjoyFramework.Core.Diagnostics
         private void SetupCrashCapture()
         {
             m_Crash = Framework.GetModule<ICrashManager>();
+            if (m_Crash.InSession)
+            {
+                m_Crash.EndSession();
+            }
             bool hangAllowed = !UnityEngine.Application.isEditor || m_HangDetectionInEditor;
             m_Crash.HangThresholdSeconds = hangAllowed ? m_HangThresholdSeconds : 0f;
             m_Crash.MaxStoredReports = m_MaxStoredCrashReports;

@@ -7,8 +7,7 @@
         "EjoyFramework.Core.Unity",
         "EjoyFramework.GamePlay.Core",
         "EjoyFramework.GamePlay.Unity",
-        "UnityEngine.TestRunner",
-        "UnityEditor.TestRunner"
+        "UnityEngine.TestRunner"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

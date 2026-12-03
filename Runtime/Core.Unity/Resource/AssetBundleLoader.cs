@@ -280,6 +280,11 @@ namespace EjoyFramework.Core.Unity.Resource
         // 调用方负责后续要么把 refdBundles 交给 AssetRecord 长期持有，要么 ReleaseBundleRefs 全部回收。
         private IEnumerator EnsureBundleLoadedRoutine(BundleInfo info, List<BundleHandle> refdBundles)
         {
+            return EnsureBundleLoadedRoutine(info, refdBundles, new HashSet<string>(StringComparer.Ordinal));
+        }
+
+        private IEnumerator EnsureBundleLoadedRoutine(BundleInfo info, List<BundleHandle> refdBundles, HashSet<string> activeStack)
+        {
             // 去重：同一次加载里依赖闭包可能多次到达同一 bundle，只 ref 一次。
             for (int i = 0; i < refdBundles.Count; i++)
             {
@@ -290,104 +295,124 @@ namespace EjoyFramework.Core.Unity.Resource
                 }
             }
 
-            // 依赖优先：无论自身是否已加载，都必须先把依赖闭包 ref 齐，
-            // 这样“parent 已加载”的快路径也会带上依赖的 ref（修复依赖 +0 的漏计）。
-            if (info.Dependencies != null)
+            if (!activeStack.Add(info.Name))
             {
-                for (int i = 0; i < info.Dependencies.Count; i++)
+                // 当前递归栈已包含该 bundle（循环依赖 A -> B -> A），直接跳过避免无限递归。
+                yield break;
+            }
+
+            try
+            {
+                // 依赖优先：无论自身是否已加载，都必须先把依赖闭包 ref 齐，
+                // 这样“parent 已加载”的快路径也会带上依赖的 ref（修复依赖 +0 的漏计）。
+                if (info.Dependencies != null)
                 {
-                    BundleInfo depInfo;
-                    if (!m_BundleByName.TryGetValue(info.Dependencies[i], out depInfo))
+                    for (int i = 0; i < info.Dependencies.Count; i++)
                     {
-                        // 清单声明了一个不存在的依赖 → 该 bundle 无法正确加载，向上传播失败（owner 将以 DependencyError 失败）。
-                        FrameworkLog.Error("Missing dependency bundle '{0}' for '{1}' — aborting load.", info.Dependencies[i], info.Name);
-                        yield break;
-                    }
-                    yield return EnsureBundleLoadedRoutine(depInfo, refdBundles);
-                    // 依赖加载完未就绪 → 失败,不再加载 info 自身,使其不进 m_LoadedBundles,由上层检测为 DependencyError。
-                    if (!m_LoadedBundles.ContainsKey(depInfo.Name))
-                    {
-                        FrameworkLog.Error("Dependency '{0}' of '{1}' failed to load — aborting load.", depInfo.Name, info.Name);
-                        yield break;
+                        string depName = info.Dependencies[i];
+                        if (activeStack.Contains(depName))
+                        {
+                            // 祖先节点正在当前调用链等待本节点加载完后再完成自身加载，跳过环边。
+                            continue;
+                        }
+
+                        BundleInfo depInfo;
+                        if (!m_BundleByName.TryGetValue(depName, out depInfo))
+                        {
+                            // 清单声明了一个不存在的依赖 → 该 bundle 无法正确加载，向上传播失败（owner 将以 DependencyError 失败）。
+                            FrameworkLog.Error("Missing dependency bundle '{0}' for '{1}' — aborting load.", depName, info.Name);
+                            yield break;
+                        }
+                        yield return EnsureBundleLoadedRoutine(depInfo, refdBundles, activeStack);
+                        // 依赖加载完未就绪 → 失败,不再加载 info 自身,使其不进 m_LoadedBundles,由上层检测为 DependencyError。
+                        if (!m_LoadedBundles.ContainsKey(depInfo.Name))
+                        {
+                            FrameworkLog.Error("Dependency '{0}' of '{1}' failed to load — aborting load.", depInfo.Name, info.Name);
+                            yield break;
+                        }
                     }
                 }
-            }
 
-            // 已加载：直接 +ref
-            BundleHandle existing;
-            if (m_LoadedBundles.TryGetValue(info.Name, out existing))
-            {
-                existing.AddRef();
-                refdBundles.Add(existing);
-                yield break;
-            }
+                // 已加载：直接 +ref
+                BundleHandle existing;
+                if (m_LoadedBundles.TryGetValue(info.Name, out existing))
+                {
+                    existing.AddRef();
+                    refdBundles.Add(existing);
+                    yield break;
+                }
 
-            // 加载中：等
-            BundleLoadingTask loading;
-            if (m_LoadingBundles.TryGetValue(info.Name, out loading))
-            {
-                while (!loading.IsDone) yield return null;
-                // 并发加载失败 → 不 ref，直接 yield break；上层据 m_LoadedBundles 缺失判定 DependencyError。
-                if (loading.Failed || loading.Result == null) yield break;
-                loading.Result.AddRef();
-                refdBundles.Add(loading.Result);
-                yield break;
-            }
+                // 加载中：等
+                BundleLoadingTask loading;
+                if (m_LoadingBundles.TryGetValue(info.Name, out loading))
+                {
+                    while (!loading.IsDone) yield return null;
+                    // 并发加载失败 → 不 ref，直接 yield break；上层据 m_LoadedBundles 缺失判定 DependencyError。
+                    if (loading.Failed || loading.Result == null) yield break;
+                    loading.Result.AddRef();
+                    refdBundles.Add(loading.Result);
+                    yield break;
+                }
 
-            // 启动新 bundle 加载
-            var newTask = new BundleLoadingTask { Name = info.Name };
-            m_LoadingBundles.Add(info.Name, newTask);
+                // 启动新 bundle 加载
+                var newTask = new BundleLoadingTask { Name = info.Name };
+                m_LoadingBundles.Add(info.Name, newTask);
 
-            // 并发限流
-            while (m_ActiveBundleLoads >= m_MaxConcurrentLoads) yield return null;
-            m_ActiveBundleLoads++;
+                // 并发限流
+                while (m_ActiveBundleLoads >= m_MaxConcurrentLoads) yield return null;
+                m_ActiveBundleLoads++;
 
-            // 解析运行时路径（先 ReadWrite 后 ReadOnly）。
-            // 移动端首包资源会在 ResourceComponent 初始化时先展开到 persistentDataPath，
-            // 因此 Loader 始终走本地文件 API，避免业务加载阶段混用 jar/URI 语义。
-            string filePath = ResolveBundleFilePath(info);
-            if (string.IsNullOrEmpty(filePath))
-            {
+                // 解析运行时路径（先 ReadWrite 后 ReadOnly）。
+                // 移动端首包资源会在 ResourceComponent 初始化时先展开到 persistentDataPath，
+                // 因此 Loader 始终走本地文件 API，避免业务加载阶段混用 jar/URI 语义。
+                string filePath = ResolveBundleFilePath(info);
+                if (string.IsNullOrEmpty(filePath))
+                {
+                    m_ActiveBundleLoads--;
+                    m_LoadingBundles.Remove(info.Name);
+                    newTask.Failed = true;
+                    newTask.IsDone = true;
+                    FrameworkLog.Error("Bundle file not found: {0}", info.RelativePath ?? info.Name);
+                    yield break;
+                }
+
+                AssetBundleCreateRequest req;
+                try { req = AssetBundle.LoadFromFileAsync(filePath); }
+                catch (Exception ex)
+                {
+                    m_ActiveBundleLoads--;
+                    m_LoadingBundles.Remove(info.Name);
+                    newTask.Failed = true;
+                    newTask.IsDone = true;
+                    FrameworkLog.Error("AssetBundle.LoadFromFileAsync threw for '{0}': {1}", filePath, ex);
+                    yield break;
+                }
+
+                while (!req.isDone) yield return null;
+
                 m_ActiveBundleLoads--;
                 m_LoadingBundles.Remove(info.Name);
-                newTask.Failed = true;
-                newTask.IsDone = true;
-                FrameworkLog.Error("Bundle file not found: {0}", info.RelativePath ?? info.Name);
-                yield break;
-            }
 
-            AssetBundleCreateRequest req;
-            try { req = AssetBundle.LoadFromFileAsync(filePath); }
-            catch (Exception ex)
+                if (req.assetBundle == null)
+                {
+                    newTask.Failed = true;
+                    newTask.IsDone = true;
+                    FrameworkLog.Error("AssetBundle.LoadFromFileAsync returned null: {0}", filePath);
+                    yield break;
+                }
+
+                var handle = new BundleHandle(info, req.assetBundle, this);
+                handle.AddRef();
+                m_LoadedBundles.Add(info.Name, handle);
+                m_Budget.OnLoaded(info.Name, info.Size, true);
+                refdBundles.Add(handle);
+                newTask.Result = handle;
+                newTask.IsDone = true;
+            }
+            finally
             {
-                m_ActiveBundleLoads--;
-                m_LoadingBundles.Remove(info.Name);
-                newTask.Failed = true;
-                newTask.IsDone = true;
-                FrameworkLog.Error("AssetBundle.LoadFromFileAsync threw for '{0}': {1}", filePath, ex);
-                yield break;
+                activeStack.Remove(info.Name);
             }
-
-            while (!req.isDone) yield return null;
-
-            m_ActiveBundleLoads--;
-            m_LoadingBundles.Remove(info.Name);
-
-            if (req.assetBundle == null)
-            {
-                newTask.Failed = true;
-                newTask.IsDone = true;
-                FrameworkLog.Error("AssetBundle.LoadFromFileAsync returned null: {0}", filePath);
-                yield break;
-            }
-
-            var handle = new BundleHandle(info, req.assetBundle, this);
-            handle.AddRef();
-            m_LoadedBundles.Add(info.Name, handle);
-            m_Budget.OnLoaded(info.Name, info.Size, true);
-            refdBundles.Add(handle);
-            newTask.Result = handle;
-            newTask.IsDone = true;
         }
 
         private string ResolveBundleFilePath(BundleInfo info)

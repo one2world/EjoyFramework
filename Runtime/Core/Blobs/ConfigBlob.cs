@@ -201,15 +201,18 @@ namespace EjoyFramework.Core.Blobs
                 throw new FrameworkException("ConfigBlob.Release：引用计数已为 0，存在重复释放。");
             }
 
-            if (m_Source != null)
-            {
-                m_Source.Dispose();
-                m_Source = null;
-            }
-
+            IConfigBlobSource source = m_Source;
             m_Pointer = null;
             m_Length = 0;
             m_TableCount = 0;
+            m_Source = null;
+            Thread.MemoryBarrier();
+
+            if (source != null)
+            {
+                source.Dispose();
+            }
+
             return true;
         }
 
@@ -249,25 +252,27 @@ namespace EjoyFramework.Core.Blobs
         /// <returns>找到返回 true。</returns>
         public bool TryGetTable(ulong nameHash, out ConfigTableView table)
         {
-            CheckAlive();
+            byte* ptr = CheckAlive(out int totalLength, out int tableCount);
 
             int low = 0;
-            int high = m_TableCount - 1;
+            int high = tableCount - 1;
             while (low <= high)
             {
                 int mid = low + ((high - low) >> 1);
                 int entry = HeaderSize + mid * TableDirectoryEntrySize;
-                ulong hash = (ulong)ReadInt64Unchecked(entry);
+                ulong hash = (ulong)ReadInt64Unchecked(ptr, entry);
                 if (hash == nameHash)
                 {
-                    int tableOffset = ReadInt32Unchecked(entry + 8);
-                    int tableSize = ReadInt32Unchecked(entry + 12);
-                    if (tableOffset < 0 || tableSize < 0 || (long)tableOffset + tableSize > m_Length)
+                    int tableOffset = ReadInt32Unchecked(ptr, entry + 8);
+                    int tableSize = ReadInt32Unchecked(ptr, entry + 12);
+                    if (tableOffset < 0 || tableSize < 0 || (long)tableOffset + tableSize > totalLength)
                     {
-                        throw new FrameworkException(Utility.Text.Format("ConfigBlob：表目录项越界（tableOffset={0}，tableSize={1}，总长度={2}），文件已损坏。", tableOffset, tableSize, m_Length));
+                        GC.KeepAlive(this);
+                        throw new FrameworkException(Utility.Text.Format("ConfigBlob：表目录项越界（tableOffset={0}，tableSize={1}，总长度={2}），文件已损坏。", tableOffset, tableSize, totalLength));
                     }
 
                     table = new ConfigTableView(this, tableOffset, tableSize);
+                    GC.KeepAlive(this);
                     return true;
                 }
 
@@ -282,6 +287,7 @@ namespace EjoyFramework.Core.Blobs
             }
 
             table = default(ConfigTableView);
+            GC.KeepAlive(this);
             return false;
         }
 
@@ -304,13 +310,15 @@ namespace EjoyFramework.Core.Blobs
         /// <returns>表名哈希。</returns>
         public ulong GetTableNameHash(int index)
         {
-            CheckAlive();
-            if (index < 0 || index >= m_TableCount)
+            byte* ptr = CheckAlive(out _, out int tableCount);
+            if (index < 0 || index >= tableCount)
             {
-                throw new FrameworkException(Utility.Text.Format("ConfigBlob.GetTableNameHash：表序号 {0} 越界，表数量为 {1}。", index, m_TableCount));
+                throw new FrameworkException(Utility.Text.Format("ConfigBlob.GetTableNameHash：表序号 {0} 越界，表数量为 {1}。", index, tableCount));
             }
 
-            return (ulong)ReadInt64Unchecked(HeaderSize + index * TableDirectoryEntrySize);
+            ulong result = (ulong)ReadInt64Unchecked(ptr, HeaderSize + index * TableDirectoryEntrySize);
+            GC.KeepAlive(this);
+            return result;
         }
 
         // ================================================================
@@ -320,78 +328,100 @@ namespace EjoyFramework.Core.Blobs
         /// <summary>读 1 字节。</summary>
         public byte ReadByte(int offset)
         {
-            CheckRange(offset, 1);
-            return m_Pointer[offset];
+            byte* ptr = CheckRangeAndGetPointer(offset, 1);
+            byte value = ptr[offset];
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读有符号 1 字节。</summary>
         public sbyte ReadSByte(int offset)
         {
-            CheckRange(offset, 1);
-            return (sbyte)m_Pointer[offset];
+            byte* ptr = CheckRangeAndGetPointer(offset, 1);
+            sbyte value = (sbyte)ptr[offset];
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读 1 字节布尔（0 为 false）。</summary>
         public bool ReadBoolean(int offset)
         {
-            CheckRange(offset, 1);
-            return m_Pointer[offset] != 0;
+            byte* ptr = CheckRangeAndGetPointer(offset, 1);
+            bool value = ptr[offset] != 0;
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读 16 位有符号整数。</summary>
         public short ReadInt16(int offset)
         {
-            CheckRange(offset, 2);
-            return (short)ReadUInt16Unchecked(offset);
+            byte* ptr = CheckRangeAndGetPointer(offset, 2);
+            short value = (short)ReadUInt16Unchecked(ptr, offset);
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读 16 位无符号整数。</summary>
         public ushort ReadUInt16(int offset)
         {
-            CheckRange(offset, 2);
-            return ReadUInt16Unchecked(offset);
+            byte* ptr = CheckRangeAndGetPointer(offset, 2);
+            ushort value = ReadUInt16Unchecked(ptr, offset);
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读 32 位有符号整数。</summary>
         public int ReadInt32(int offset)
         {
-            CheckRange(offset, 4);
-            return ReadInt32Unchecked(offset);
+            byte* ptr = CheckRangeAndGetPointer(offset, 4);
+            int value = ReadInt32Unchecked(ptr, offset);
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读 32 位无符号整数。</summary>
         public uint ReadUInt32(int offset)
         {
-            CheckRange(offset, 4);
-            return (uint)ReadInt32Unchecked(offset);
+            byte* ptr = CheckRangeAndGetPointer(offset, 4);
+            uint value = (uint)ReadInt32Unchecked(ptr, offset);
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读 64 位有符号整数。</summary>
         public long ReadInt64(int offset)
         {
-            CheckRange(offset, 8);
-            return ReadInt64Unchecked(offset);
+            byte* ptr = CheckRangeAndGetPointer(offset, 8);
+            long value = ReadInt64Unchecked(ptr, offset);
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读 64 位无符号整数。</summary>
         public ulong ReadUInt64(int offset)
         {
-            CheckRange(offset, 8);
-            return (ulong)ReadInt64Unchecked(offset);
+            byte* ptr = CheckRangeAndGetPointer(offset, 8);
+            ulong value = (ulong)ReadInt64Unchecked(ptr, offset);
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读单精度浮点。</summary>
         public float ReadSingle(int offset)
         {
-            CheckRange(offset, 4);
-            return BitConverter.Int32BitsToSingle(ReadInt32Unchecked(offset));
+            byte* ptr = CheckRangeAndGetPointer(offset, 4);
+            float value = BitConverter.Int32BitsToSingle(ReadInt32Unchecked(ptr, offset));
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>读双精度浮点。</summary>
         public double ReadDouble(int offset)
         {
-            CheckRange(offset, 8);
-            return BitConverter.Int64BitsToDouble(ReadInt64Unchecked(offset));
+            byte* ptr = CheckRangeAndGetPointer(offset, 8);
+            double value = BitConverter.Int64BitsToDouble(ReadInt64Unchecked(ptr, offset));
+            GC.KeepAlive(this);
+            return value;
         }
 
         /// <summary>
@@ -424,8 +454,10 @@ namespace EjoyFramework.Core.Blobs
         /// <returns>只读字节视图，生命周期严格短于本对象。</returns>
         public ReadOnlySpan<byte> Slice(int offset, int length)
         {
-            CheckRange(offset, length);
-            return new ReadOnlySpan<byte>(m_Pointer + offset, length);
+            byte* ptr = CheckRangeAndGetPointer(offset, length);
+            var span = new ReadOnlySpan<byte>(ptr + offset, length);
+            GC.KeepAlive(this);
+            return span;
         }
 
         // ================================================================
@@ -438,23 +470,37 @@ namespace EjoyFramework.Core.Blobs
         /// </summary>
         internal void CheckRange(int offset, int length)
         {
-            if (m_Pointer == null)
+            CheckRangeAndGetPointer(offset, length);
+        }
+
+        private byte* CheckRangeAndGetPointer(int offset, int length)
+        {
+            byte* ptr = m_Pointer;
+            int totalLength = m_Length;
+            if (ptr == null)
             {
                 throw new FrameworkException("ConfigBlob：对象已释放（引用计数归零），不能再读取数据。");
             }
 
-            if (offset < 0 || length < 0 || (long)offset + length > m_Length)
+            if (offset < 0 || length < 0 || (long)offset + length > totalLength)
             {
-                throw new FrameworkException(Utility.Text.Format("ConfigBlob：读取越界，offset={0}，length={1}，数据总长度={2}。可能是数据文件损坏或生成代码的字段偏移与数据不匹配。", offset, length, m_Length));
+                throw new FrameworkException(Utility.Text.Format("ConfigBlob：读取越界，offset={0}，length={1}，数据总长度={2}。可能是数据文件损坏或生成代码的字段偏移与数据不匹配。", offset, length, totalLength));
             }
+
+            return ptr;
         }
 
-        private void CheckAlive()
+        private byte* CheckAlive(out int totalLength, out int tableCount)
         {
-            if (m_Pointer == null)
+            byte* ptr = m_Pointer;
+            totalLength = m_Length;
+            tableCount = m_TableCount;
+            if (ptr == null)
             {
                 throw new FrameworkException("ConfigBlob：对象已释放（引用计数归零），不能再访问。");
             }
+
+            return ptr;
         }
 
         // 以下 Unchecked 系列只在已经确认过范围的位置使用（文件头校验、二分查表、以及公开原语的检查之后）。
@@ -464,19 +510,34 @@ namespace EjoyFramework.Core.Blobs
 
         private ushort ReadUInt16Unchecked(int offset)
         {
-            byte* p = m_Pointer + offset;
+            return ReadUInt16Unchecked(m_Pointer, offset);
+        }
+
+        private static ushort ReadUInt16Unchecked(byte* ptr, int offset)
+        {
+            byte* p = ptr + offset;
             return (ushort)(p[0] | (p[1] << 8));
         }
 
         private int ReadInt32Unchecked(int offset)
         {
-            byte* p = m_Pointer + offset;
+            return ReadInt32Unchecked(m_Pointer, offset);
+        }
+
+        private static int ReadInt32Unchecked(byte* ptr, int offset)
+        {
+            byte* p = ptr + offset;
             return p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24);
         }
 
         private long ReadInt64Unchecked(int offset)
         {
-            byte* p = m_Pointer + offset;
+            return ReadInt64Unchecked(m_Pointer, offset);
+        }
+
+        private static long ReadInt64Unchecked(byte* ptr, int offset)
+        {
+            byte* p = ptr + offset;
             uint low = (uint)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
             uint high = (uint)(p[4] | (p[5] << 8) | (p[6] << 16) | (p[7] << 24));
             return (long)(((ulong)high << 32) | low);

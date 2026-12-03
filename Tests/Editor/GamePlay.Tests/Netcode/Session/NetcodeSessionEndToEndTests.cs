@@ -372,5 +372,39 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
             clientTransport.Poll();
             Assert.AreEqual(1, receivedSnapshots);
         }
+
+        [Test]
+        public void MaliciousInput_NaNKicksPeer_AndBurstSpeedhackIsCappedPerTick()
+        {
+            var (serverTransport, clientTransport) = LoopbackTransport.CreatePair();
+            NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: 0.1);
+
+            int conn = -1;
+            server.OnClientJoined += c => conn = c;
+            server.Start(0);
+            client.Connect("loopback", 0);
+            Drain(server, client);
+
+            server.RegisterEntity(1, new[] { 0f, 0f });
+            server.AssignClientEntity(conn, 1);
+            Drain(server, client);
+
+            // 1) 单 Tick 连发 20 条 dt=0.25f 输入（企图单帧推进 5.0 秒位移），服务器模拟信用桶必须将其钳制在 1.0 秒以内。
+            for (int i = 0; i < 20; i++)
+            {
+                client.SendInput(new[] { 1f, 0f }, 0.25f);
+            }
+            Drain(server, client);
+            Assert.LessOrEqual(server.Entities[1][0], 1.0f + Delta, "单 Tick 突发输入位移不得突破模拟时间信用上限。");
+
+            // 2) 发送含 NaN 的输入向量应作为协议错误踢出连接，且绝不污染其他实体或崩溃。
+            server.RegisterEntity(2, new[] { 5f, 5f });
+            client.SendInput(new[] { float.NaN, 0f }, 0.1f);
+            Drain(server, client);
+
+            Assert.IsFalse(server.Entities.ContainsKey(1), "发送 NaN 输入的连接应被踢出并移除受控实体。");
+            Assert.IsTrue(float.IsFinite(server.Entities[2][0]));
+        }
     }
 }

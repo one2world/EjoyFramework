@@ -123,10 +123,14 @@ namespace EjoyFramework.Core.Serialization
             m_ReadPos = 0;
         }
 
-        /// <summary>包裹一段已有字节用于读取。不拷贝；本对象在 Clear 前不应再写入。</summary>
+        /// <summary>包裹一段已有字节用于读取。不拷贝；本对象在 Clear 前若写入将自动分离拷贝，不污染外部数组。</summary>
         public void Wrap(byte[] data)
         {
             if (data == null) throw new FrameworkException("ByteBuffer.Wrap data is null.");
+            if (m_Owned && m_Buffer != null && m_Buffer.Length > 0)
+            {
+                BufferPool<byte>.Return(m_Buffer);
+            }
             m_Buffer = data;
             m_WritePos = data.Length;
             m_ReadPos = 0;
@@ -399,17 +403,18 @@ namespace EjoyFramework.Core.Serialization
             if (count < 0) throw new FrameworkException("ByteBuffer write count is negative.");
             // 用 long 计算避免 m_WritePos + count 整型溢出转负后绕过容量检查。
             long required = (long)m_WritePos + count;
-            if (required <= m_Buffer.Length) return;
+            if (m_Owned && required <= m_Buffer.Length) return;
             if (required > MaxCapacity)
                 throw new FrameworkException("ByteBuffer required capacity exceeds max byte[] length: " + required);
 
             long newCapacity = m_Buffer.Length > 0 ? m_Buffer.Length : DefaultCapacity;
+            if (newCapacity < DefaultCapacity) newCapacity = DefaultCapacity;
             while (newCapacity < required) newCapacity <<= 1;   // long 累乘，不会溢出到负
             if (newCapacity > MaxCapacity) newCapacity = MaxCapacity;
-            // 扩容走 BufferPool：容量按 2 的幂增长，正好命中桶尺寸；旧的自有数组归还复用。
+            // 扩容（或从外部只读 Wrap 数组分离拷贝）走 BufferPool：旧的自有数组归还复用，外部数组保持原样不被污染。
             byte[] grown = BufferPool<byte>.Rent((int)newCapacity);
-            Array.Copy(m_Buffer, 0, grown, 0, m_WritePos);
-            if (m_Owned) BufferPool<byte>.Return(m_Buffer);
+            if (m_WritePos > 0) Array.Copy(m_Buffer, 0, grown, 0, m_WritePos);
+            if (m_Owned && m_Buffer.Length > 0) BufferPool<byte>.Return(m_Buffer);
             m_Buffer = grown;
             m_Owned = true;
         }

@@ -59,6 +59,13 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         // 连接 id -> 服务器已处理到的该连接最后一个输入序号（ack）。
         private readonly Dictionary<int, uint> m_LastProcessedInput = new Dictionary<int, uint>();
 
+        // 连接 id -> 当前服务器 Tick 窗口内剩余的模拟时间预算（秒）与输入包数，防止高频连发 InputMessage 加速外挂。
+        private const float MaxBurstSimulatedSeconds = 1.0f;
+        private const int MaxInputsPerServerTick = 32;
+        private readonly Dictionary<int, float> m_TimeCreditSec = new Dictionary<int, float>();
+        private readonly Dictionary<int, int> m_InputsThisTick = new Dictionary<int, int>();
+        private double m_LastTickServerTimeSec = double.NaN;
+
         // Tick 复用缓冲（避免每帧/每客户端分配）：实体条目列表 + 连接快照 + 共享 SnapshotMessage 实例。
         private readonly List<SnapshotMessage.EntityState> m_TickEntityStates = new List<SnapshotMessage.EntityState>();
         private readonly List<int> m_TickConnections = new List<int>();
@@ -345,7 +352,30 @@ namespace EjoyFramework.GamePlay.Netcode.Session
                 m_TickSnapshot.LastProcessedInputSequence = ack;
                 m_TickSnapshot.Entities = m_TickEntityStates;
 
-                SendTo(connectionId, m_TickSnapshot);
+                try
+                {
+                    SendTo(connectionId, m_TickSnapshot);
+                }
+                catch (Exception ex)
+                {
+                    FrameworkLog.Warning("NetcodeServer snapshot SendTo connId={0} failed: {1}", connectionId, ex.Message);
+                }
+            }
+
+            // 按本 Tick 推进的服务器时间补充各连接的模拟时间信用桶（上限 MaxBurstSimulatedSeconds），并清零单 Tick 包计数。
+            double stepSec = 1d / m_TickRateHz;
+            if (double.IsFinite(serverTimeSec) && double.IsFinite(m_LastTickServerTimeSec) && serverTimeSec > m_LastTickServerTimeSec)
+            {
+                stepSec = Math.Max(stepSec, serverTimeSec - m_LastTickServerTimeSec);
+            }
+            m_LastTickServerTimeSec = serverTimeSec;
+            float replenish = (float)Math.Min(MaxBurstSimulatedSeconds, stepSec);
+            for (int i = 0; i < m_TickConnections.Count; i++)
+            {
+                int connId = m_TickConnections[i];
+                float currentCredit = m_TimeCreditSec.TryGetValue(connId, out float c) ? c : MaxBurstSimulatedSeconds;
+                m_TimeCreditSec[connId] = Math.Min(MaxBurstSimulatedSeconds, currentCredit + replenish);
+                m_InputsThisTick[connId] = 0;
             }
 
             m_Tick++;
@@ -393,11 +423,14 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_Entities.Clear();
             m_ClientEntity.Clear();
             m_LastProcessedInput.Clear();
+            m_TimeCreditSec.Clear();
+            m_InputsThisTick.Clear();
             m_Connections.Clear();
 
             m_Tick = 0u;
             m_Now = 0d;
             m_TickAccumulator = 0d;
+            m_LastTickServerTimeSec = double.NaN;
             m_Started = false;
 
             OnClientJoined = null;
@@ -413,6 +446,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             {
                 m_LastProcessedInput[connectionId] = 0u;
             }
+            m_TimeCreditSec[connectionId] = MaxBurstSimulatedSeconds;
+            m_InputsThisTick[connectionId] = 0;
 
             OnClientJoined?.Invoke(connectionId);
         }
@@ -421,6 +456,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         {
             m_Connections.Remove(connectionId);
             m_LastProcessedInput.Remove(connectionId);
+            m_TimeCreditSec.Remove(connectionId);
+            m_InputsThisTick.Remove(connectionId);
 
             // 取回该连接的受控实体（若有），断开时一并从权威实体表移除：否则该实体无人驱动，仍会在后续
             // 每帧快照里作为“僵尸实体”持续广播给其余客户端，长会话下随连接更替累积泄漏。
@@ -493,10 +530,39 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             }
 
             float[] input = message.Input ?? Array.Empty<float>();
+            for (int i = 0; i < input.Length; i++)
+            {
+                if (!float.IsFinite(input[i]))
+                {
+                    return;
+                }
+            }
 
-            // 权威地推进：用确定性 step 计算下一状态并存回（使用钳制后的步长）。
-            float[] next = m_SimulateStep(current, input, deltaTime);
-            m_Entities[entityId] = next ?? Array.Empty<float>();
+            // —— 单 Tick 包数与累计模拟时长预算：阻止单 Tick 洪泛 InputMessage 实现百倍加速 ——
+            int countThisTick = m_InputsThisTick.TryGetValue(connectionId, out int c) ? c : 0;
+            if (countThisTick >= MaxInputsPerServerTick)
+            {
+                return;
+            }
+            m_InputsThisTick[connectionId] = countThisTick + 1;
+
+            float credit = m_TimeCreditSec.TryGetValue(connectionId, out float rem) ? rem : MaxBurstSimulatedSeconds;
+            if (deltaTime > credit)
+            {
+                deltaTime = credit > 0f ? credit : 0f;
+            }
+            m_TimeCreditSec[connectionId] = credit - deltaTime;
+
+            // 权威地推进：用确定性 step 计算下一状态并存回（使用钳制后的步长），并拦截非有限状态输出。
+            float[] next = m_SimulateStep(current, input, deltaTime) ?? Array.Empty<float>();
+            for (int i = 0; i < next.Length; i++)
+            {
+                if (!float.IsFinite(next[i]))
+                {
+                    return;
+                }
+            }
+            m_Entities[entityId] = next;
 
             // 仅在序号严格前进时更新该连接已处理到的输入序号（ack），供其和解。
             m_LastProcessedInput[connectionId] = message.Sequence;
