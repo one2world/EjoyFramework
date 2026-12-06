@@ -39,12 +39,17 @@ use unity_analysis::store::{
 };
 use unity_analysis::unity_views::{format_bytes, format_signed_bytes};
 use unity_analysis::AnalyzedSnapshot;
+use unity_asset_tracker::{
+    analyze_preloads, build_boss_battle_verification_session, export_diagnostics_csv,
+    query_asset_detail, query_assets, query_overview, run_diagnostics, run_simulator_verification,
+    simulate_release, Id64, LifetimeTraceStore, LoadedLifetimeSession, PortableLifetimeArchive,
+};
 use unity_snap_format::build_synthetic_unity_snapshot;
 use profiler_transport::{
     capture_object_memory_from_endpoint, capture_profiler_from_endpoint,
     capture_snapshot_from_endpoint, discover_unity_players, discover_usb_unity_targets,
-    CaptureOptions, CaptureProtocol, ObjectMemoryCaptureOptions, ProfilerCaptureOptions,
-    TargetEndpoint, DEFAULT_IOS_PROFILER_PORT,
+    CaptureOptions, ObjectMemoryCaptureOptions, ProfilerCaptureOptions, TargetEndpoint,
+    DEFAULT_IOS_PROFILER_PORT,
 };
 use profiler_server::{push_file_to_server, run_server_blocking, ServerConfig};
 
@@ -71,19 +76,6 @@ enum ExportFormat {
     DomDot,
     Csv,
     SummaryJson,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
-enum ProtocolChoice {
-    /// Smart default: zero-script NativeUnityPlayer (`GeneralConnection`), or DirectAgent on port 56500
-    Auto,
-    /// Zero-C#-script Unity Editor <-> Development Player native `GeneralConnection` protocol
-    Native,
-    /// Fallback `UMP1` TCP agent (`UnityProfilerAgent.cs` for Release builds)
-    #[value(name = "agent", alias = "direct")]
-    Agent,
-    /// Custom `PlayerConnection` `System.Guid` framing
-    PlayerConnection,
 }
 
 #[derive(Subcommand)]
@@ -211,8 +203,6 @@ enum Commands {
         serial: Option<String>,
         #[arg(short, long)]
         output: PathBuf,
-        #[arg(long, value_enum, default_value_t = ProtocolChoice::Auto)]
-        protocol: ProtocolChoice,
         #[arg(long)]
         no_gc: bool,
         /// Immediately run `advise` & `summary` diagnostics after saving the `.snap` file
@@ -507,6 +497,86 @@ enum Commands {
     GenerateSample {
         #[arg(short, long, default_value = "samples")]
         output_dir: PathBuf,
+    },
+    /// ★ Asset Lifetime Tracker (`.alt`) — causal asset ownership, release simulation, preload MiB·s cost & simulator
+    #[command(visible_alias = "alt")]
+    Lifetime {
+        #[command(subcommand)]
+        action: LifetimeCliAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum LifetimeCliAction {
+    /// Generate the Boss Battle causal verification session (`.alt.json`) and optionally save into `--data-dir`
+    Demo {
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long, default_value = ".unity-profiler")]
+        data_dir: PathBuf,
+    },
+    /// Print 3-scope memory overview (`ObjectEstimate` / `UniqueAllocation` / `ProcessFootprint`) & coverage at `--seq`
+    Overview {
+        /// Path to `.alt.json` file OR a stored `session_id` inside `--data-dir`
+        target: String,
+        #[arg(long)]
+        seq: Option<u64>,
+        #[arg(long, default_value = ".unity-profiler")]
+        data_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect causal `FirstLoadCause`, active root paths, and layered `WhyNotUnloaded` verdict for an asset
+    Detail {
+        target: String,
+        runtime_id: u64,
+        #[arg(long)]
+        seq: Option<u64>,
+        #[arg(long, default_value = ".unity-profiler")]
+        data_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Simulate dropping one or more business `Owner` IDs (`Reach(G,R) \ Reach(G-E',R)`) with `AllocationId` deduplication
+    Simulate {
+        target: String,
+        #[arg(long, required = true)]
+        drop_owner: Vec<u64>,
+        #[arg(long)]
+        seq: Option<u64>,
+        #[arg(long, default_value = ".unity-profiler")]
+        data_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Audit preload claim rate, lead time, and piecewise exclusive residency cost (`MiB·s`)
+    Preload {
+        target: String,
+        #[arg(long)]
+        seq: Option<u64>,
+        #[arg(long, default_value = ".unity-profiler")]
+        data_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run evidence-backed asset lifetime diagnostics and optionally export formula-safe CSV
+    Diagnose {
+        target: String,
+        #[arg(long)]
+        seq: Option<u64>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        #[arg(long, default_value = ".unity-profiler")]
+        data_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run deterministic `TraceSimulator` + randomized Acquire/Release/Transfer/Cycle property verification
+    VerifySim {
+        #[arg(long, default_value_t = 20261206)]
+        seed: u64,
+        #[arg(long, default_value_t = 1000)]
+        ops: usize,
     },
 }
 
@@ -873,8 +943,8 @@ fn main() -> Result<()> {
                     );
                     for p in &lan_players {
                         println!(
-                            "  - {} | {}:{} (AgentPort: {:?}) | Pkg: {:?} | Zero-script capture: `unity-profiler capture {}:{} -o live.snap --analyze`",
-                            p.id, p.ip, p.profiler_port, p.custom_agent_port, p.package_name, p.ip, p.profiler_port
+                            "  - {} | {}:{} | Pkg: {:?} | Zero-script capture: `unity-profiler capture {}:{} -o live.snap --analyze`",
+                            p.id, p.ip, p.profiler_port, p.package_name, p.ip, p.profiler_port
                         );
                     }
                 }
@@ -889,19 +959,12 @@ fn main() -> Result<()> {
             ios,
             serial,
             output,
-            protocol,
             no_gc,
             analyze,
         }) => {
             let endpoint = resolve_cli_endpoint(addr, usb, android, ios, serial)?;
             let opts = CaptureOptions {
                 force_gc_collect: !no_gc,
-                protocol: match protocol {
-                    ProtocolChoice::Auto => CaptureProtocol::Auto,
-                    ProtocolChoice::Native => CaptureProtocol::NativeUnityPlayer,
-                    ProtocolChoice::Agent => CaptureProtocol::DirectAgent,
-                    ProtocolChoice::PlayerConnection => CaptureProtocol::PlayerConnectionGuid,
-                },
                 ..Default::default()
             };
             let (desc, bytes) = capture_snapshot_from_endpoint(&endpoint, &opts, |rx, total, msg| {
@@ -1557,6 +1620,245 @@ fn main() -> Result<()> {
 
         Some(Commands::GenerateSample { output_dir }) => {
             write_sample_files(&output_dir)?;
+            Ok(())
+        }
+
+        Some(Commands::Lifetime { action }) => run_lifetime_cli(action),
+    }
+}
+
+fn load_cli_lifetime_session(target: &str, data_dir: &Path) -> Result<LoadedLifetimeSession> {
+    let p = Path::new(target);
+    if p.is_file() {
+        let arch: PortableLifetimeArchive = serde_json::from_slice(&fs::read(p)?)?;
+        Ok(arch.into_loaded())
+    } else {
+        let store = LifetimeTraceStore::open_or_init(data_dir)?;
+        store.load_session(target)
+    }
+}
+
+fn run_lifetime_cli(action: LifetimeCliAction) -> Result<()> {
+    match action {
+        LifetimeCliAction::Demo { output, data_dir } => {
+            let sid = "alt_boss_demo";
+            let sess = build_boss_battle_verification_session(sid);
+            let mut store = LifetimeTraceStore::open_or_init(&data_dir)?;
+            let m = store.save_loaded_session(&sess)?;
+            if let Some(out_p) = output {
+                ensure_parent_dir(&out_p)?;
+                let bytes = store.export_portable_archive_bytes(sid)?;
+                fs::write(&out_p, bytes)?;
+                println!("Exported portable Asset Lifetime archive to {}", out_p.display());
+            }
+            println!(
+                "Saved demo Asset Lifetime session '{}' ({} events, status={:?}) in {}",
+                m.session_id,
+                m.total_events,
+                m.status,
+                data_dir.display()
+            );
+            Ok(())
+        }
+        LifetimeCliAction::Overview {
+            target,
+            seq,
+            data_dir,
+            json,
+        } => {
+            let sess = load_cli_lifetime_session(&target, &data_dir)?;
+            let ov = query_overview(&sess, seq, 32);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&ov)?);
+            } else {
+                println!(
+                    "=== Asset Lifetime Overview: {} (seq {}/{}, sync={:?}) ===",
+                    ov.session_id, ov.as_of_seq, ov.max_seq, ov.sync_prerequisite
+                );
+                println!(
+                    "  1. Object Estimate   : {} (CPU {}, GPU {})",
+                    format_bytes(ov.object_estimate_total_bytes),
+                    format_bytes(ov.object_estimate_cpu_bytes),
+                    format_bytes(ov.object_estimate_gpu_bytes)
+                );
+                println!(
+                    "  2. Unique Allocation : {} (Peak {} at seq={})",
+                    format_bytes(ov.unique_allocation_total_bytes),
+                    format_bytes(ov.peak_unique_alloc_bytes),
+                    ov.peak_unique_alloc_seq
+                );
+                if let Some(fp) = ov.process_footprint_bytes {
+                    println!(
+                        "  3. Process Footprint : {} (Unattributed {})",
+                        format_bytes(fp),
+                        format_bytes(ov.unattributed_footprint_bytes.unwrap_or(0))
+                    );
+                }
+                println!(
+                    "  Live Assets: {} | Active Owners: {} | Ended Owners w/ Leases: {} | Active Holds: {}",
+                    ov.live_assets_count,
+                    ov.active_owners_count,
+                    ov.ended_owners_with_active_leases_count,
+                    ov.active_holding_edges_count
+                );
+                for a in query_assets(&sess, seq, None, false).iter().take(10) {
+                    println!(
+                        "    - [rt:{}] {} ({}) | Alloc={} | First={} | Mode={} | Why={}",
+                        a.runtime_id,
+                        a.name,
+                        a.asset_type,
+                        format_bytes(a.unique_alloc_bytes.max(a.estimated_bytes)),
+                        a.first_trigger_owner,
+                        a.ownership_mode,
+                        a.why_not_unloaded_layer
+                    );
+                }
+            }
+            Ok(())
+        }
+        LifetimeCliAction::Detail {
+            target,
+            runtime_id,
+            seq,
+            data_dir,
+            json,
+        } => {
+            let sess = load_cli_lifetime_session(&target, &data_dir)?;
+            let det = query_asset_detail(&sess, seq, Id64(runtime_id))
+                .ok_or_else(|| anyhow!("Asset runtime_id={runtime_id} not found"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&det)?);
+            } else {
+                println!(
+                    "=== Asset Detail: {} [{} #{}] at seq={} ===",
+                    det.object.name, det.object.asset_type, det.object.runtime_id, det.as_of_seq
+                );
+                if let Some(ref fc) = det.object.first_load_cause {
+                    println!(
+                        "  First Load Cause : {} ({:?}) at seq={} ({:.1}ms)",
+                        fc.root_owner_name, fc.root_intent, fc.first_seq, fc.first_time_ms
+                    );
+                }
+                println!("  Ownership Mode   : {}", det.ownership_mode);
+                println!(
+                    "  Why Not Unloaded : [{}] {}",
+                    det.why_not_unloaded.layer, det.why_not_unloaded.summary_zh
+                );
+                for p in &det.active_root_paths {
+                    println!("    Path: {}", p.join(" "));
+                }
+            }
+            Ok(())
+        }
+        LifetimeCliAction::Simulate {
+            target,
+            drop_owner,
+            seq,
+            data_dir,
+            json,
+        } => {
+            let sess = load_cli_lifetime_session(&target, &data_dir)?;
+            let owners: Vec<Id64> = drop_owner.into_iter().map(Id64).collect();
+            let rep = simulate_release(&sess, seq, &owners, &[]);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "=== Release Simulation at seq={} (Drop Owners: {:?}) ===",
+                    rep.as_of_seq, rep.dropped_owner_ids
+                );
+                println!(
+                    "  Logically Unheld Assets         : {} ({})",
+                    rep.logically_unheld_assets.len(),
+                    format_bytes(rep.logically_unheld_estimated_bytes)
+                );
+                println!(
+                    "  Estimated Reclaimable UniqueMem : {} ({} allocations)",
+                    format_bytes(rep.estimated_reclaimable_bytes),
+                    rep.estimated_reclaimable_allocations.len()
+                );
+                for (blocked, by) in &rep.still_blocked_assets {
+                    println!("  Still Blocked: {blocked} -> retained by {by:?}");
+                }
+            }
+            Ok(())
+        }
+        LifetimeCliAction::Preload {
+            target,
+            seq,
+            data_dir,
+            json,
+        } => {
+            let sess = load_cli_lifetime_session(&target, &data_dir)?;
+            let rep = analyze_preloads(&sess, seq);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!("⚠ {}", rep.experimental_sync_mode_warning_zh);
+                println!(
+                    "Preloaded: {} (Claimed {}, Unclaimed {}) | Total Exclusive Cost: {:.1} MiB·s",
+                    rep.total_preloaded_assets,
+                    rep.claimed_count,
+                    rep.unclaimed_count,
+                    rep.total_exclusive_preload_mib_seconds
+                );
+                for r in &rep.rows {
+                    println!(
+                        "  - {} [{}] | {} | Size={} | Lead={} | Cost={:.1} MiB·s",
+                        r.name,
+                        r.asset_type,
+                        r.claim_status,
+                        format_bytes(r.attributed_bytes),
+                        r.lead_time_ms
+                            .map(|m| format!("{:.1}s", m / 1000.0))
+                            .unwrap_or_else(|| "-".to_string()),
+                        r.exclusive_preload_mib_seconds
+                    );
+                }
+            }
+            Ok(())
+        }
+        LifetimeCliAction::Diagnose {
+            target,
+            seq,
+            csv,
+            data_dir,
+            json,
+        } => {
+            let sess = load_cli_lifetime_session(&target, &data_dir)?;
+            let diags = run_diagnostics(&sess, seq);
+            if let Some(cp) = csv {
+                ensure_parent_dir(&cp)?;
+                fs::write(
+                    &cp,
+                    export_diagnostics_csv(
+                        &sess.manifest.session_id,
+                        seq.unwrap_or_else(|| sess.max_seq()),
+                        &diags,
+                    ),
+                )?;
+                eprintln!("Exported diagnostics CSV to {}", cp.display());
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&diags)?);
+            } else {
+                println!("=== Asset Lifetime Diagnostics ({}) ===", diags.len());
+                for d in &diags {
+                    println!(
+                        "  [{}] {} ({}) -> {}\n    Evidence: {}",
+                        d.severity,
+                        d.rule_id,
+                        format_bytes(d.estimated_impact_bytes),
+                        d.title_zh,
+                        d.evidence
+                    );
+                }
+            }
+            Ok(())
+        }
+        LifetimeCliAction::VerifySim { seed, ops } => {
+            let sum = run_simulator_verification(seed, ops);
+            println!("{}", serde_json::to_string_pretty(&sum)?);
             Ok(())
         }
     }

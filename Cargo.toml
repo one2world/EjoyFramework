@@ -4,6 +4,7 @@ members = [
     "crates/transport",
     "crates/unity/snap-format",
     "crates/unity/analysis",
+    "crates/unity/asset-tracker",
     "crates/server",
     "crates/cli",
 ]
@@ -35,4 +36,5 @@ rustc-hash = "2.1"
 profiler-transport = { path = "crates/transport" }
 unity-snap-format = { path = "crates/unity/snap-format" }
 unity-analysis = { path = "crates/unity/analysis" }
+unity-asset-tracker = { path = "crates/unity/asset-tracker" }
 profiler-server = { path = "crates/server" }

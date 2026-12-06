@@ -8,6 +8,7 @@ description = "Deployable HTTP REST server and three-workspace embedded Web Work
 [dependencies]
 unity-snap-format.workspace = true
 unity-analysis.workspace = true
+unity-asset-tracker.workspace = true
 profiler-transport.workspace = true
 anyhow.workspace = true
 serde.workspace = true

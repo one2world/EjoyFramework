@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 unity-snap-format.workspace = true
 unity-analysis.workspace = true
+unity-asset-tracker.workspace = true
 profiler-transport.workspace = true
 profiler-server.workspace = true
 anyhow.workspace = true

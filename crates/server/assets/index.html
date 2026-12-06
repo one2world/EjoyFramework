@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Unity Profiler — CPU (.raw) · ObjectMemory (.omem) · Snapshot (.snap)</title>
+  <title>Unity Profiler — CPU (.raw) · ObjectMemory (.omem) · Snapshot (.snap) · AssetLifetime (.alt)</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body data-module="raw">
@@ -28,6 +28,11 @@
         <span class="mod-dot"></span>
         <span id="navSnapLbl">🔬 Memory Snapshot (.snap)</span>
         <span class="mod-cnt" id="cntSnap">0</span>
+      </button>
+      <button data-mod="alt" class="mod-btn mod-alt" onclick="switchModule('alt')">
+        <span class="mod-dot"></span>
+        <span id="navAltLbl">🔗 Asset Lifetime (.alt)</span>
+        <span class="mod-cnt" id="cntAlt">0</span>
       </button>
     </nav>
 

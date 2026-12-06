@@ -7,13 +7,11 @@ use std::time::{Duration, Instant};
 
 pub const UNITY_MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(225, 0, 0, 222);
 pub const UNITY_MULTICAST_PORTS: [u16; 4] = [54997, 34997, 57997, 58997];
-pub const DEFAULT_DIRECT_AGENT_PORT: u16 = 56500;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredPlayer {
     pub ip: String,
     pub profiler_port: u16,
-    pub custom_agent_port: Option<u16>,
     pub guid: u64,
     pub editor_id: u64,
     pub version: u32,
@@ -47,7 +45,6 @@ impl DiscoveredPlayer {
             .filter(|s| !s.is_empty() && s != "0.0.0.0")
             .or(fallback_ip)?;
         let profiler_port: u16 = fields.get("Port")?.parse().ok()?;
-        let custom_agent_port = fields.get("CustomPort").and_then(|p| p.parse::<u16>().ok());
         let guid = fields
             .get("Guid")
             .and_then(|g| g.parse::<u64>().ok())
@@ -76,7 +73,6 @@ impl DiscoveredPlayer {
         Some(Self {
             ip,
             profiler_port,
-            custom_agent_port,
             guid,
             editor_id,
             version,
@@ -102,9 +98,6 @@ impl DiscoveredPlayer {
         );
         if let Some(pkg) = &self.package_name {
             s.push_str(&format!(" [PackageName] {pkg}"));
-        }
-        if let Some(cp) = self.custom_agent_port {
-            s.push_str(&format!(" [CustomPort] {cp}"));
         }
         s
     }

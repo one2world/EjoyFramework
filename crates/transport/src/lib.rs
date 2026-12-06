@@ -14,10 +14,8 @@ pub use profiler::{
 };
 
 pub use capture::{
-    capture_snapshot_from_endpoint, capture_snapshot_from_player, capture_via_direct_agent,
-    capture_via_native_unity_player, capture_via_player_connection, spawn_mock_player_once,
-    CaptureOptions, CaptureProtocol, GUID_CAPTURE_CHUNK, GUID_CAPTURE_COMPLETE, GUID_CAPTURE_ERROR,
-    GUID_CAPTURE_REQUEST, UMP_MAGIC,
+    capture_snapshot_from_endpoint, capture_snapshot_from_player, capture_via_native_unity_player,
+    spawn_mock_player_once, CaptureOptions,
 };
 pub use connection::{
     connect_to_unity_target, dotnet_guid_bytes_to_uuid, read_general_connection_message,
@@ -34,8 +32,7 @@ pub use connection::{
     UNITY_GUID_SNAPSHOT_REQUEST, UNITY_GUID_SNAPSHOT_TERMINATE,
 };
 pub use discovery::{
-    discover_unity_players, DiscoveredPlayer, DEFAULT_DIRECT_AGENT_PORT, UNITY_MULTICAST_GROUP,
-    UNITY_MULTICAST_PORTS,
+    discover_unity_players, DiscoveredPlayer, UNITY_MULTICAST_GROUP, UNITY_MULTICAST_PORTS,
 };
 pub use native_stream::{deserialize_unity_snapshot_stream, encode_snap_to_unity_stream};
 pub use usb::{
@@ -195,10 +192,7 @@ mod tests {
             rx: Cursor::new(server_wire),
             tx: Vec::new(),
         };
-        let opts = CaptureOptions {
-            protocol: CaptureProtocol::NativeUnityPlayer,
-            ..Default::default()
-        };
+        let opts = CaptureOptions::default();
         let mut progress_events = 0usize;
         let captured_snap =
             capture_via_native_unity_player(&mut duplex, &opts, &mut |_rx, _tot, _msg| {
@@ -239,80 +233,17 @@ mod tests {
 
     #[test]
     fn parse_unity_multicast_beacon_and_guid_roundtrip() {
-        let raw = "[IP] 192.168.1.42 [Port] 55012 [Flags] 3 [Guid] 2575380029 [EditorId] 4264788666 [Version] 1048832 [Id] AndroidPlayer(Pixel_8):55012 [Debug] 1 [PackageName] com.studio.stararena [CustomPort] 56500";
+        let raw = "[IP] 192.168.1.42 [Port] 55012 [Flags] 3 [Guid] 2575380029 [EditorId] 4264788666 [Version] 1048832 [Id] AndroidPlayer(Pixel_8):55012 [Debug] 1 [PackageName] com.studio.stararena";
         let player = DiscoveredPlayer::parse_beacon(raw, None, 54997).expect("parse beacon");
         assert_eq!(player.ip, "192.168.1.42");
         assert_eq!(player.profiler_port, 55012);
-        assert_eq!(player.custom_agent_port, Some(56500));
         assert_eq!(player.guid, 2575380029);
         assert_eq!(player.package_name.as_deref(), Some("com.studio.stararena"));
         assert!(player.debug_enabled);
 
-        let id = Uuid::parse_str(GUID_CAPTURE_REQUEST).unwrap();
+        let id = Uuid::parse_str("d8a1c740-5b2e-4f91-9a3c-112233445566").unwrap();
         let dotnet_bytes = uuid_to_dotnet_guid_bytes(id);
         assert_eq!(dotnet_guid_bytes_to_uuid(&dotnet_bytes), id);
-    }
-
-    #[test]
-    fn framing_roundtrip_direct_agent_and_player_connection_guid() {
-        let snap = build_synthetic_unity_snapshot(false);
-
-        // 1. Direct UMP1 framing stream test
-        let mut server_resp = Vec::new();
-        let mut prog = Vec::new();
-        prog.write_u64::<LittleEndian>(snap.len() as u64).unwrap();
-        prog.extend_from_slice(b"Streaming...");
-        server_resp.extend_from_slice(UMP_MAGIC);
-        server_resp.push(0);
-        server_resp.write_u32::<LittleEndian>(prog.len() as u32).unwrap();
-        server_resp.extend_from_slice(&prog);
-        for chunk in snap.chunks(1024) {
-            server_resp.extend_from_slice(UMP_MAGIC);
-            server_resp.push(1);
-            server_resp.write_u32::<LittleEndian>(chunk.len() as u32).unwrap();
-            server_resp.extend_from_slice(chunk);
-        }
-        server_resp.extend_from_slice(UMP_MAGIC);
-        server_resp.push(2);
-        server_resp.write_u32::<LittleEndian>(0).unwrap();
-
-        let mut duplex = DuplexMock {
-            rx: Cursor::new(server_resp),
-            tx: Vec::new(),
-        };
-        let opts = CaptureOptions::default();
-        let mut cb_count = 0usize;
-        let out_bytes =
-            capture_via_direct_agent(&mut duplex, &opts, &mut |_rx, _tot, _m| cb_count += 1)
-                .expect("UMP1 decode");
-        assert_eq!(&duplex.tx[0..4], UMP_MAGIC);
-        assert!(cb_count >= 2);
-        assert_eq!(SnapshotReader::from_bytes(out_bytes).unwrap().format_version(), 17);
-
-        // 2. Unity PlayerConnection GUID framing stream test
-        let mut pc_resp = Vec::new();
-        let chunk_guid = uuid_to_dotnet_guid_bytes(Uuid::parse_str(GUID_CAPTURE_CHUNK).unwrap());
-        let done_guid = uuid_to_dotnet_guid_bytes(Uuid::parse_str(GUID_CAPTURE_COMPLETE).unwrap());
-        for chunk in snap.chunks(2048) {
-            let mut payload = Vec::new();
-            payload.write_u64::<LittleEndian>(snap.len() as u64).unwrap();
-            payload.extend_from_slice(chunk);
-            capture::write_player_connection_frame(&mut pc_resp, &chunk_guid, &payload).unwrap();
-        }
-        capture::write_player_connection_frame(&mut pc_resp, &done_guid, &[]).unwrap();
-
-        let mut pc_duplex = DuplexMock {
-            rx: Cursor::new(pc_resp),
-            tx: Vec::new(),
-        };
-        let pc_opts = CaptureOptions {
-            protocol: CaptureProtocol::PlayerConnectionGuid,
-            ..Default::default()
-        };
-        let pc_bytes =
-            capture_via_player_connection(&mut pc_duplex, &pc_opts, &mut |_r, _t, _m| {})
-                .expect("PlayerConnection GUID decode");
-        assert_eq!(SnapshotReader::from_bytes(pc_bytes).unwrap().format_version(), 17);
     }
 
     #[test]

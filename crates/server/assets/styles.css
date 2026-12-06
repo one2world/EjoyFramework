@@ -40,6 +40,14 @@ body[data-module="snap"] {
   --btn-hover: #6d28d9;
 }
 
+body[data-module="alt"] {
+  --accent: #fbbf24;
+  --accent-soft: rgba(251, 191, 36, 0.16);
+  --accent-border: rgba(251, 191, 36, 0.46);
+  --btn-bg: #d97706;
+  --btn-hover: #b45309;
+}
+
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -81,6 +89,7 @@ nav.modulenav {
 .mod-raw .mod-dot { background: #38bdf8; }
 .mod-omem .mod-dot { background: #34d399; }
 .mod-snap .mod-dot { background: #a78bfa; }
+.mod-alt .mod-dot { background: #fbbf24; }
 
 .mod-btn.active {
   color: #fff;

@@ -28,7 +28,7 @@ use unity_snap_format::build_synthetic_unity_snapshot;
 use profiler_transport::{
     capture_object_memory_from_endpoint, capture_profiler_from_endpoint,
     capture_snapshot_from_endpoint, discover_unity_players, discover_usb_unity_targets,
-    CaptureOptions, CaptureProtocol, ObjectMemoryCaptureOptions, ProfilerCaptureOptions,
+    CaptureOptions, ObjectMemoryCaptureOptions, ProfilerCaptureOptions,
     TargetEndpoint,
 };
 
@@ -726,14 +726,7 @@ impl ReplEngine {
             "capture" | "snap" => {
                 let replace = cmd.has_flag("replace");
                 let endpoint = resolve_repl_endpoint(&cmd, lang, "capture")?;
-                let opts = CaptureOptions {
-                    protocol: if cmd.has_flag("agent") {
-                        CaptureProtocol::DirectAgent
-                    } else {
-                        CaptureProtocol::Auto
-                    },
-                    ..Default::default()
-                };
+                let opts = CaptureOptions::default();
                 writeln!(
                     out,
                     "{}",

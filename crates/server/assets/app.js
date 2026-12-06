@@ -72,6 +72,21 @@ const STATE = {
     trendPickA: null,
     filterScene: "",
   },
+
+  alt: {
+    sessions: [],
+    agents: [],
+    activeId: "",
+    view: "overview", // "overview" | "assets" | "owners" | "bundles" | "preload" | "diagnostics" | "compare"
+    seq: null,
+    assetSearch: "",
+    includeDestroyed: false,
+    selectedRuntimeId: null,
+    detailTab: "holds", // "holds" | "history" | "deps" | "ops" | "mem"
+    simReport: null,
+    compLeft: "",
+    compRight: "",
+  },
 };
 
 function t(zh, en) { return STATE.lang === "zh" ? zh : en; }
@@ -123,9 +138,11 @@ function updateHeaderChrome() {
   document.getElementById("navRawLbl").textContent = t("⚡ CPU Profiler (.raw)", "⚡ CPU Profiler (.raw)");
   document.getElementById("navOmemLbl").textContent = t("🧩 Object Memory (.omem)", "🧩 Object Memory (.omem)");
   document.getElementById("navSnapLbl").textContent = t("🔬 Memory Snapshot (.snap)", "🔬 Memory Snapshot (.snap)");
+  document.getElementById("navAltLbl").textContent = t("🔗 Asset Lifetime (.alt)", "🔗 Asset Lifetime (.alt)");
   document.getElementById("cntRaw").textContent = String(STATE.raw.artifacts.length);
   document.getElementById("cntOmem").textContent = String(STATE.omem.artifacts.length);
   document.getElementById("cntSnap").textContent = String(STATE.snap.artifacts.length);
+  document.getElementById("cntAlt").textContent = String(STATE.alt.sessions.length);
 
   document.querySelectorAll("#moduleNav .mod-btn").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.mod === STATE.module);
@@ -134,7 +151,8 @@ function updateHeaderChrome() {
   const capBtn = document.getElementById("btnCaptureAction");
   if (STATE.module === "raw") capBtn.textContent = t("🎥 真机录制 / 导入 .raw", "🎥 Capture / Import .raw");
   else if (STATE.module === "omem") capBtn.textContent = t("📸 真机采样 / 导入 .omem", "📸 Sample / Import .omem");
-  else capBtn.textContent = t("💾 真机抓包 / 导入 .snap", "💾 Capture / Import .snap");
+  else if (STATE.module === "snap") capBtn.textContent = t("💾 真机抓包 / 导入 .snap", "💾 Capture / Import .snap");
+  else capBtn.textContent = t("🎛 远程控制 / 导入 .alt", "🎛 Control / Import .alt");
 
   document.getElementById("btnLang").textContent = STATE.lang === "zh" ? "切换英文 / EN" : "切换中文 / ZH";
 }
@@ -152,6 +170,7 @@ function syncHash() {
   if (ms.activeId && ms.view !== "compare" && ms.view !== "archive") {
     h += `/${encodeURIComponent(ms.activeId)}`;
     if (m === "raw" && STATE.raw.frameRange) h += `?frames=${encodeURIComponent(STATE.raw.frameRange)}`;
+    if (m === "alt" && STATE.alt.seq != null) h += `?seq=${STATE.alt.seq}`;
   }
   history.replaceState(null, "", h);
 }
@@ -168,11 +187,21 @@ async function refreshFormatArtifacts(fmt) {
   }
 }
 
+async function refreshLifetimeSessions() {
+  const res = await apiGet("/api/lifetime/sessions");
+  STATE.alt.sessions = res.sessions || [];
+  STATE.alt.agents = res.agents || [];
+  if (!STATE.alt.sessions.some(s => s.session_id === STATE.alt.activeId)) {
+    STATE.alt.activeId = STATE.alt.sessions[0] ? STATE.alt.sessions[0].session_id : "";
+  }
+}
+
 async function refreshAllCounts() {
   await Promise.all([
     refreshFormatArtifacts("raw"),
     refreshFormatArtifacts("omem"),
     refreshFormatArtifacts("snap"),
+    refreshLifetimeSessions(),
   ]);
   updateHeaderChrome();
 }
@@ -180,7 +209,8 @@ async function refreshAllCounts() {
 async function switchModule(mod, viewOverride, artifactIdOverride) {
   hideTip();
   STATE.module = mod;
-  await refreshFormatArtifacts(mod);
+  if (mod === "alt") await refreshLifetimeSessions();
+  else await refreshFormatArtifacts(mod);
   if (viewOverride) STATE[mod].view = viewOverride;
   if (artifactIdOverride) STATE[mod].activeId = artifactIdOverride;
   updateHeaderChrome();
@@ -210,7 +240,8 @@ async function renderApp() {
   try {
     if (STATE.module === "raw") await renderRawWorkspace(app);
     else if (STATE.module === "omem") await renderOmemWorkspace(app);
-    else await renderSnapWorkspace(app);
+    else if (STATE.module === "snap") await renderSnapWorkspace(app);
+    else await renderAltWorkspace(app);
   } catch (err) {
     app.innerHTML = `<div class="panel"><h3 class="panel-title" style="color:#ef4444">${t("加载出错", "Error")}</h3><p>${esc(err.message)}</p></div>`;
   }
@@ -1664,7 +1695,59 @@ function renderCaptureModalContent() {
     raw: t("⚡ CPU Profiler (.raw) — 真机帧流录制 / 导入 .raw", "⚡ CPU Profiler (.raw) — Live Capture / Import .raw"),
     omem: t("🧩 Object Memory (.omem) — 真机 Take Sample / 导入 .omem", "🧩 Object Memory (.omem) — Live Sample / Import .omem"),
     snap: t("🔬 Memory Snapshot (.snap) — 真机完整堆快照 / 导入 .snap", "🔬 Memory Snapshot (.snap) — Live Heap Capture / Import .snap"),
+    alt: t("🔗 Asset Lifetime (.alt) — 在线进程控制 / 导入或生成追踪会话", "🔗 Asset Lifetime (.alt) — Remote Control / Import Session"),
   };
+
+  if (fmt === "alt") {
+    const agents = STATE.alt.agents || [];
+    body.innerHTML = `
+      <div class="panel-hdr">
+        <h3 class="panel-title">${titles.alt}</h3>
+        <button class="btn" onclick="closeCaptureModal()">✕</button>
+      </div>
+      <div class="subtabs" style="margin-bottom:14px">
+        <button class="${STATE.captureModalTab === 'file' ? 'active' : ''}" onclick="STATE.captureModalTab='file';renderCaptureModalContent()">📂 ${t("导入 .alt.json / 生成示范会话", "Import .alt.json / Seed Demo")}</button>
+        <button class="${STATE.captureModalTab === 'live' ? 'active' : ''}" onclick="STATE.captureModalTab='live';refreshLifetimeSessions().then(renderCaptureModalContent)">📡 ${t("在线 SDK 进程远程控制", "Live SDK Process Control")} (${agents.length})</button>
+      </div>
+      ${STATE.captureModalTab === "file" ? `
+        <div class="panel" style="background:#090e1a;margin-bottom:12px">
+          <div style="font-weight:700;margin-bottom:4px">🧪 ${t("一键生成完整因果验证会话 (Boss 战斗 64MiB 全链路)", "Generate Full Boss Battle Causal Session")}</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px">${t("内含预加载提前驻留 (11,507.2 MiB·s)、战斗 ReadyHit 申领、对象池接管与 UI 共持、Bundle.Unload(false) 孤留、已关闭 Owner 句柄泄漏及 GPU 延迟释放全套因果事件。", "Includes Preload (11,507.2 MiB·s), Battle ReadyHit, ObjectPool + HUD co-retention, Bundle.Unload(false), Ended-Owner Lease leak, and GPU fence delay.")}</div>
+          <button class="btn btn-primary" onclick="seedAltDemoSession()">🧪 ${t("立即生成并进入调查工作台", "Generate & Open Demo Session")}</button>
+        </div>
+        <div class="form-row">
+          <label>${t("或导入离线归档的 .alt.json 会话包", "Or import an offline .alt.json session archive")}</label>
+          <input type="file" id="upAltFile" accept=".json,.alt.json" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+          <button class="btn" onclick="closeCaptureModal()">${t("取消", "Cancel")}</button>
+          <button class="btn btn-primary" onclick="submitAltFileImport()">${t("导入 .alt.json", "Import Archive")}</button>
+        </div>
+      ` : `
+        <div style="font-size:12px;color:var(--muted);margin-bottom:10px">${t("接入前提：游戏工程集成 sdk/unity/AssetLifetimeTracker 并在同步加载前提下上报心跳；StartTrace 仅校验前提并开启录制，不修改游戏加载策略。", "Prerequisite: Game integrates AssetLifetimeTracker SDK under synchronous cold-load boundaries.")}</div>
+        ${agents.length ? `<div class="scroll-box" style="max-height:240px;margin-bottom:10px"><table class="data"><thead><tr><th>Process</th><th>Sync Prereq</th><th>State / Seq</th><th>Control</th></tr></thead><tbody>
+          ${agents.map(ag => {
+            const canStart = (ag.sync_prerequisite === "VerifiedSync" || ag.sync_prerequisite === "PartialCoverage") && ag.agent_state === "Idle";
+            const canStop = ag.agent_state === "Recording" || ag.agent_state === "Starting";
+            return `<tr>
+              <td><code>${esc(ag.process_id)}</code><div style="font-size:11px;color:var(--muted)">${esc(ag.project)} · ${esc(ag.platform)}</div></td>
+              <td><span class="badge ${ag.sync_prerequisite === 'VerifiedSync' ? 'b-ok' : 'b-warn'}">${esc(ag.sync_prerequisite)}</span></td>
+              <td style="white-space:nowrap">${esc(ag.agent_state)} · seq ${ag.last_seq}</td>
+              <td style="white-space:nowrap">
+                <button class="btn btn-primary" ${canStart ? "" : "disabled"} onclick="rpcAltStart('${esc(ag.process_id)}')">Start</button>
+                <button class="btn" ${canStop ? "" : "disabled"} onclick="rpcAltStop('${esc(ag.process_id)}','${esc(ag.active_session_id || "")}')">Stop</button>
+              </td>
+            </tr>`;
+          }).join("")}
+        </tbody></table></div>` : `<div class="warn-banner">${t("当前暂无在线上报心跳的 Unity SDK 进程。启动集成了 AssetTrackerServerClient 的开发包后点击刷新即可远程启停录制。", "No live SDK processes registered yet.")}</div>`}
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="btn" onclick="refreshLifetimeSessions().then(renderCaptureModalContent)">↻ ${t("刷新进程列表", "Refresh Processes")}</button>
+          <button class="btn" onclick="closeCaptureModal()">${t("关闭", "Close")}</button>
+        </div>
+      `}
+      <div id="capModalStatus" style="margin-top:10px;font-size:12px;color:var(--accent)"></div>`;
+    return;
+  }
 
   let liveOptionsHtml = "";
   if (fmt === "raw") {
@@ -1684,18 +1767,8 @@ function renderCaptureModalContent() {
       </div>`;
   } else {
     liveOptionsHtml = `
-      <div class="grid-equal">
-        <div class="form-row">
-          <label>${t("连接协议 (Protocol)", "Capture Protocol")}</label>
-          <select id="capSnapProto">
-            <option value="auto">Auto (Native GeneralConnection / Agent)</option>
-            <option value="native">Native Unity Development Player (Zero-Script)</option>
-            <option value="agent">DirectAgent (Port 56500)</option>
-          </select>
-        </div>
-        <div class="form-row" style="justify-content:end">
-          <label><input type="checkbox" id="capSnapGc" checked /> ${t("抓取前触发 GC.Collect", "Force GC.Collect before capture")}</label>
-        </div>
+      <div class="form-row">
+        <label><input type="checkbox" id="capSnapGc" checked /> ${t("使用零脚本原生 GeneralConnection 协议抓取，并在抓取前触发 GC.Collect", "Capture over native GeneralConnection & force GC.Collect before capture")}</label>
       </div>`;
   }
 
@@ -1826,7 +1899,6 @@ async function submitLiveDeviceCapture(fmt) {
     } else if (fmt === "omem") {
       payload.include_references = !!document.getElementById("capOmemRefs")?.checked;
     } else {
-      payload.protocol = document.getElementById("capSnapProto")?.value || "auto";
       payload.force_gc = !!document.getElementById("capSnapGc")?.checked;
     }
 
@@ -1841,6 +1913,516 @@ async function submitLiveDeviceCapture(fmt) {
   } catch (e) {
     st.textContent = "⚠ " + e.message;
   }
+}
+
+// ============================================================================
+// WORKSPACE 4: 🔗 ASSET LIFETIME TRACKER (.alt) — Causal Ownership & Replay Workbench
+// ============================================================================
+
+async function seedAltDemoSession() {
+  const m = await apiPost("/api/lifetime/seed-demo", {});
+  closeCaptureModal();
+  await refreshLifetimeSessions();
+  STATE.alt.activeId = m.session_id;
+  STATE.alt.seq = null;
+  STATE.alt.simReport = null;
+  STATE.alt.view = "overview";
+  updateHeaderChrome();
+  syncHash();
+  await renderApp();
+}
+
+async function submitAltFileImport() {
+  const f = document.getElementById("upAltFile")?.files?.[0];
+  const st = document.getElementById("capModalStatus");
+  if (!f) {
+    if (st) st.textContent = t("请选择 .alt.json 归档文件", "Select an .alt.json file");
+    return;
+  }
+  try {
+    const buf = await f.arrayBuffer();
+    const res = await fetch("/api/lifetime/import", { method: "POST", body: buf });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Import failed");
+    closeCaptureModal();
+    await refreshLifetimeSessions();
+    STATE.alt.activeId = data.session_id;
+    STATE.alt.seq = null;
+    STATE.alt.view = "overview";
+    updateHeaderChrome();
+    syncHash();
+    await renderApp();
+  } catch (e) {
+    if (st) st.textContent = "⚠ " + e.message;
+  }
+}
+
+async function rpcAltStart(processId) {
+  const sid = "alt_" + Date.now();
+  await apiPost("/api/lifetime/start", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sid, scene_label: "RemoteSession" });
+  await refreshLifetimeSessions();
+  STATE.alt.activeId = sid;
+  renderCaptureModalContent();
+}
+
+async function rpcAltStop(processId, sessionId) {
+  await apiPost("/api/lifetime/stop", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sessionId });
+  await refreshLifetimeSessions();
+  renderCaptureModalContent();
+}
+
+async function renderAltWorkspace(app) {
+  const as = STATE.alt;
+  const sessions = as.sessions;
+  const activeManifest = sessions.find(s => s.session_id === as.activeId);
+
+  const pickerHtml = sessions.length ? `
+    <div class="chip-row">
+      <span style="color:var(--muted);font-size:12px">${t("当前会话:", "Session:")}</span>
+      <select onchange="STATE.alt.activeId=this.value;STATE.alt.seq=null;STATE.alt.selectedRuntimeId=null;STATE.alt.simReport=null;syncHash();renderApp()" style="font-weight:600;min-width:240px">
+        ${sessions.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.activeId ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)} · ${s.total_events} ev)</option>`).join("")}
+      </select>
+      ${activeManifest ? `
+        <a class="btn" href="/api/lifetime/export?id=${encodeURIComponent(activeManifest.session_id)}&kind=alt" download="${esc(activeManifest.session_id)}.alt.json">⬇ .alt.json</a>
+        <a class="btn" href="/api/lifetime/export?id=${encodeURIComponent(activeManifest.session_id)}&kind=csv${as.seq != null ? '&seq=' + as.seq : ''}" download="${esc(activeManifest.session_id)}_diagnostics.csv">⬇ CSV</a>
+      ` : ""}
+    </div>` : `<div></div>`;
+
+  app.innerHTML = `
+    <div class="ws-bar">
+      <div class="subtabs">
+        <button class="${as.view === 'overview' ? 'active' : ''}" onclick="switchModuleView('overview')">📊 ${t("总览与三口径内存", "Overview")}</button>
+        <button class="${as.view === 'assets' ? 'active' : ''}" onclick="switchModuleView('assets')">🗂 ${t("资源因果检视", "Assets & Detail")}</button>
+        <button class="${as.view === 'owners' ? 'active' : ''}" onclick="switchModuleView('owners')">🏛 ${t("业务域与释放模拟", "Owners & Sim")}</button>
+        <button class="${as.view === 'bundles' ? 'active' : ''}" onclick="switchModuleView('bundles')">📦 Bundles</button>
+        <button class="${as.view === 'preload' ? 'active' : ''}" onclick="switchModuleView('preload')">⏱ ${t("预加载 MiB·s", "Preload")}</button>
+        <button class="${as.view === 'diagnostics' ? 'active' : ''}" onclick="switchModuleView('diagnostics')">🩺 ${t("证据诊断", "Diagnostics")}</button>
+        <button class="${as.view === 'compare' ? 'active' : ''}" onclick="switchModuleView('compare')">⚖ ${t("会话对比", "Compare")}</button>
+      </div>
+      ${pickerHtml}
+    </div>
+    <div id="altBody"></div>`;
+
+  const body = document.getElementById("altBody");
+  if (!sessions.length) {
+    body.innerHTML = `<div class="empty-hero">
+      <div style="font-size:34px;margin-bottom:8px">🔗</div>
+      <h3>${t("暂无资源生命周期因果追踪会话 (.alt)", "No Asset Lifetime Trace Sessions Yet")}</h3>
+      <p>${t("追踪资源「谁触发首次加载」「当前由谁继续持有」「为什么没有卸载」「移除某个业务域可真实回收多少唯一分配内存」以及「预加载提前驻留成本 (MiB·s)」。", "Track why assets were loaded, who currently retains them, why they have not unloaded, deduplicated release simulation, and preload MiB·s cost.")}</p>
+      <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="seedAltDemoSession()">🧪 ${t("一键生成 Boss 战斗全链路示范会话", "Generate Boss Battle Demo Session")}</button>
+        <button class="btn" onclick="openCaptureModal('alt')">🎛 ${t("在线进程控制 / 导入 .alt.json", "Remote Control / Import .alt.json")}</button>
+      </div>
+    </div>`;
+    return;
+  }
+
+  if (as.view === "compare") {
+    await renderAltCompareView(body);
+    return;
+  }
+
+  // Unified global `asOfSeq` timeline scrubber bar across Overview / Assets / Owners / Bundles / Preload / Diagnostics!
+  const ov = await apiGet(`/api/lifetime/overview?id=${encodeURIComponent(as.activeId)}${as.seq != null ? '&seq=' + as.seq : ''}`);
+  const curSeq = ov.as_of_seq;
+
+  body.innerHTML = `
+    <div class="panel" style="padding:11px 15px">
+      <div class="panel-hdr" style="margin-bottom:7px">
+        <div class="chip-row">
+          <span class="badge ${ov.sync_prerequisite === 'VerifiedSync' ? 'b-ok' : 'b-warn'}">Sync: ${esc(ov.sync_prerequisite)}</span>
+          <span><strong>asOfSeq = ${curSeq} / ${ov.max_seq}</strong> (${(ov.as_of_time_ms / 1000).toFixed(2)}s · rev ${ov.data_revision})</span>
+          ${ov.graph_tainted_by_gap ? `<span class="badge b-crit">⚠ Gap (${ov.gap_count})</span>` : `<span class="badge b-ok">0 Gaps</span>`}
+          ${(ov.markers || []).map(mk => `<span class="chip" onclick="setAltSeq(${mk.seq})" title="seq=${mk.seq}">🚩 ${esc(mk.label)}</span>`).join("")}
+        </div>
+        <div class="chip-row">
+          <button class="chip" onclick="setAltSeq(${ov.peak_unique_alloc_seq})">⚡ ${t("定位内存峰值", "Jump Peak")} (seq ${ov.peak_unique_alloc_seq}: ${fmtBytes(ov.peak_unique_alloc_bytes)})</button>
+          ${as.seq != null ? `<button class="chip active" onclick="setAltSeq(null)">↺ ${t("回到末尾最新状态", "Latest End Seq")}</button>` : ""}
+        </div>
+      </div>
+      <canvas id="cvAltTimeline" class="viz" height="92"></canvas>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
+        <span style="font-size:11px;color:var(--muted);white-space:nowrap">${t("时间游标 (Scrub seq):", "Scrub seq:")}</span>
+        <input type="range" min="1" max="${Math.max(1, ov.max_seq)}" value="${curSeq}" style="flex:1;padding:0" onchange="setAltSeq(Number(this.value))" />
+      </div>
+    </div>
+    <div id="altSubView"></div>`;
+
+  drawAltTimelineCanvas(document.getElementById("cvAltTimeline"), ov);
+  const sub = document.getElementById("altSubView");
+
+  if (as.view === "overview") await renderAltOverviewSub(sub, ov);
+  else if (as.view === "assets") await renderAltAssetsSub(sub, curSeq);
+  else if (as.view === "owners") await renderAltOwnersSub(sub, curSeq);
+  else if (as.view === "bundles") await renderAltBundlesSub(sub, curSeq);
+  else if (as.view === "preload") await renderAltPreloadSub(sub, curSeq);
+  else if (as.view === "diagnostics") await renderAltDiagnosticsSub(sub, curSeq);
+}
+
+function setAltSeq(seqVal) {
+  STATE.alt.seq = seqVal;
+  STATE.alt.simReport = null;
+  syncHash();
+  renderApp();
+}
+
+function drawAltTimelineCanvas(cv, ov) {
+  if (!cv || !ov.timeline_buckets || !ov.timeline_buckets.length) return;
+  const { ctx, w, h } = setupHiDpiCanvas(cv, 92);
+  const bks = ov.timeline_buckets;
+  const padL = 44, padR = 12, padT = 10, padB = 18;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const maxBytes = Math.max(1024 * 1024, ...bks.map(b => b.max_unique_alloc_bytes));
+  const bw = pw / bks.length;
+
+  ctx.fillStyle = "#94a3b8"; ctx.font = "10px sans-serif";
+  ctx.fillText(fmtBytes(maxBytes), 2, padT + 8);
+  ctx.fillText("0 B", 2, padT + ph);
+
+  bks.forEach((b, i) => {
+    const x = padL + i * bw;
+    const hMax = (b.max_unique_alloc_bytes / maxBytes) * ph;
+    const hMin = (b.min_unique_alloc_bytes / maxBytes) * ph;
+    // Min..Max spike band
+    ctx.fillStyle = "rgba(251, 191, 36, 0.28)";
+    ctx.fillRect(x + 1, padT + ph - hMax, Math.max(2, bw - 2), Math.max(2, hMax));
+    ctx.fillStyle = "#fbbf24";
+    ctx.fillRect(x + 1, padT + ph - hMax, Math.max(2, bw - 2), Math.max(2, hMax - hMin + 2));
+    if (b.markers && b.markers.length) {
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath(); ctx.arc(x + bw / 2, padT + 4, 3, 0, Math.PI * 2); ctx.fill();
+    }
+  });
+
+  // Draw active `as_of_seq` red vertical cursor
+  const curRatio = Math.max(0, Math.min(1, ov.as_of_seq / Math.max(1, ov.max_seq)));
+  const cx = padL + curRatio * pw;
+  ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(cx, 2); ctx.lineTo(cx, h - 2); ctx.stroke();
+
+  const bucketFromEv = ev => {
+    const r = cv.getBoundingClientRect();
+    const idx = Math.floor(((ev.clientX - r.left - padL) / pw) * bks.length);
+    return bks[Math.max(0, Math.min(bks.length - 1, idx))];
+  };
+  cv.onmousemove = ev => {
+    const b = bucketFromEv(ev);
+    if (!b) return hideTip();
+    showTip(ev, `Seq ${b.start_seq}..${b.end_seq} (${(b.start_ms / 1000).toFixed(1)}s ~ ${(b.end_ms / 1000).toFixed(1)}s)\nUnique Alloc Min~Max: ${fmtBytes(b.min_unique_alloc_bytes)} ~ ${fmtBytes(b.max_unique_alloc_bytes)}\nLoads: ${b.load_events} · Releases: ${b.release_events}${b.markers.length ? "\n🚩 " + b.markers.join(", ") : ""}\n(Click to jump asOfSeq here)`);
+  };
+  cv.onmouseleave = hideTip;
+  cv.onclick = ev => {
+    hideTip();
+    const b = bucketFromEv(ev);
+    if (b) setAltSeq(b.end_seq);
+  };
+}
+
+async function renderAltOverviewSub(container, ov) {
+  const topAssets = await apiGet(`/api/lifetime/assets?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${ov.as_of_seq}`);
+  container.innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">1. Object Estimate (${t("对象估算口径", "Object Est.")})</div><div class="val">${fmtBytes(ov.object_estimate_total_bytes)}</div><div class="sub">CPU ${fmtBytes(ov.object_estimate_cpu_bytes)} · GPU ${fmtBytes(ov.object_estimate_gpu_bytes)}</div></div>
+      <div class="kpi"><div class="lbl">2. Unique Allocation (${t("唯一分配去重", "Deduplicated")})</div><div class="val" style="color:#fbbf24">${fmtBytes(ov.unique_allocation_total_bytes)}</div><div class="sub">Peak: ${fmtBytes(ov.peak_unique_alloc_bytes)} @ seq ${ov.peak_unique_alloc_seq}</div></div>
+      <div class="kpi"><div class="lbl">3. Process Footprint (${t("进程总账", "OS Footprint")})</div><div class="val">${ov.process_footprint_bytes != null ? fmtBytes(ov.process_footprint_bytes) : "N/A"}</div><div class="sub">Unattributed: ${ov.unattributed_footprint_bytes != null ? fmtBytes(ov.unattributed_footprint_bytes) : "N/A"}</div></div>
+      <div class="kpi"><div class="lbl">${t("存活资源 / 活跃持有边", "Live Assets / Holds")}</div><div class="val">${ov.live_assets_count} / ${ov.active_holding_edges_count}</div><div class="sub">Destroyed: ${ov.destroyed_assets_count} · Bundles: ${ov.open_bundles_count}</div></div>
+      <div class="kpi"><div class="lbl">${t("活跃 Owner / 已关闭遗留", "Owners / Ended Leak")}</div><div class="val" style="color:${ov.ended_owners_with_active_leases_count > 0 ? '#ef4444' : '#22c55e'}">${ov.active_owners_count} / ${ov.ended_owners_with_active_leases_count}</div><div class="sub">AsyncBypass: ${ov.async_bypass_count}</div></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hdr">
+        <h3 class="panel-title">🗂 ${t("当前时点存活资源驻留榜单 (点击任意行进入「资源因果检视」查看首次加载者、根持有链与未卸载原因)", "Live Resident Assets at asOfSeq (Click any row for Causal Detail)")} (${topAssets.length})</h3>
+      </div>
+      <div class="scroll-box" style="max-height:380px">
+        <table class="data">
+          <thead><tr><th>Runtime / Content</th><th>Asset Name &amp; Type</th><th>Unique Alloc</th><th>First Trigger (History)</th><th>Current Root Owners</th><th>Mode</th><th>Why Not Unloaded</th></tr></thead>
+          <tbody>
+            ${topAssets.slice(0, 50).map(a => `<tr class="clickable" onclick="STATE.alt.selectedRuntimeId='${esc(a.runtime_id)}';switchModuleView('assets')">
+              <td style="white-space:nowrap"><code>rt:${esc(a.runtime_id)}</code><div style="font-size:10px;color:var(--muted)">cid:${esc(a.content_id)}${a.duplicate_instance_count > 1 ? ` · <span style="color:#ef4444">×${a.duplicate_instance_count} dup</span>` : ""}</div></td>
+              <td><strong>${esc(a.name)}</strong> <span style="color:var(--muted)">[${esc(a.asset_type)}]</span></td>
+              <td style="white-space:nowrap"><strong style="color:#fbbf24">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</strong></td>
+              <td><span class="cell-trunc" style="max-width:165px">${esc(a.first_trigger_owner)}</span> ${a.first_trigger_intent ? `<span class="badge b-snap" style="font-size:10px">${esc(a.first_trigger_intent)}</span>` : ""}</td>
+              <td><span class="cell-trunc" style="max-width:200px" title="${esc(a.current_roots.join(', '))}">${esc(a.current_roots.join(", ") || "<None>")}</span></td>
+              <td><span class="badge ${a.ownership_mode === 'Exclusive' ? 'b-ok' : (a.ownership_mode === 'Shared' ? 'b-warn' : 'b-crit')}">${esc(a.ownership_mode)}</span></td>
+              <td><code>${esc(a.why_not_unloaded_layer)}</code></td>
+            </tr>`).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px">No live assets at seq=${ov.as_of_seq}</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function renderAltAssetsSub(container, curSeq) {
+  const as = STATE.alt;
+  const qs = new URLSearchParams({ id: as.activeId, seq: String(curSeq), destroyed: as.includeDestroyed ? "1" : "0" });
+  if (as.assetSearch) qs.set("q", as.assetSearch);
+  const rows = await apiGet(`/api/lifetime/assets?${qs.toString()}`);
+  if (!as.selectedRuntimeId && rows.length) as.selectedRuntimeId = rows[0].runtime_id;
+
+  container.innerHTML = `
+    <div class="split-omem">
+      <div class="panel">
+        <div class="panel-hdr">
+          <h3 class="panel-title">🗂 Asset Explorer (${rows.length})</h3>
+          <div class="chip-row">
+            <input id="altAssetQ" placeholder="${t("搜索资源名/路径/类型...", "Filter assets...")}" value="${esc(as.assetSearch)}" onkeydown="if(event.key==='Enter'){STATE.alt.assetSearch=this.value;renderApp();}" style="width:185px" />
+            <label style="font-size:11.5px"><input type="checkbox" ${as.includeDestroyed ? "checked" : ""} onchange="STATE.alt.includeDestroyed=this.checked;renderApp()" /> ${t("含已销毁", "Include Destroyed")}</label>
+          </div>
+        </div>
+        <div class="scroll-box" style="max-height:540px">
+          <table class="data">
+            <thead><tr><th>RT / CID</th><th>Asset</th><th>Alloc</th><th>Mode</th><th>Why Not Unloaded</th></tr></thead>
+            <tbody>
+              ${rows.map(r => `<tr class="clickable ${String(as.selectedRuntimeId) === String(r.runtime_id) ? 'selected-row' : ''}" onclick="inspectAltAsset('${esc(r.runtime_id)}',${curSeq})">
+                <td style="white-space:nowrap"><code>#${esc(r.runtime_id)}</code><div style="font-size:10px;color:var(--muted)">c:${esc(r.content_id)}${r.duplicate_instance_count > 1 ? ` ×${r.duplicate_instance_count}` : ""}</div></td>
+                <td><strong class="cell-trunc" style="max-width:165px" title="${esc(r.asset_key)}">${esc(r.name)}</strong><div style="font-size:10.5px;color:var(--muted)">${esc(r.asset_type)}</div></td>
+                <td style="white-space:nowrap"><strong>${fmtBytes(r.unique_alloc_bytes || r.estimated_bytes)}</strong></td>
+                <td>${esc(r.ownership_mode)}</td>
+                <td><code class="cell-trunc" style="max-width:145px" title="${esc(r.why_not_unloaded_layer)}">${esc(r.why_not_unloaded_layer)}</code></td>
+              </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel sticky-pane" id="altAssetDetailBox">
+        <h3 class="panel-title">🔍 Asset Causal Detail</h3>
+      </div>
+    </div>`;
+
+  if (as.selectedRuntimeId) {
+    await inspectAltAsset(as.selectedRuntimeId, curSeq);
+  }
+}
+
+async function inspectAltAsset(runtimeIdStr, curSeq) {
+  STATE.alt.selectedRuntimeId = String(runtimeIdStr);
+  const box = document.getElementById("altAssetDetailBox");
+  if (!box) return;
+  const d = await apiGet(`/api/lifetime/asset-detail?id=${encodeURIComponent(STATE.alt.activeId)}&runtime_id=${encodeURIComponent(runtimeIdStr)}&seq=${curSeq}`);
+  const o = d.object, fc = o.first_load_cause, w = d.why_not_unloaded;
+  const tab = STATE.alt.detailTab;
+
+  let subHtml = "";
+  if (tab === "holds") {
+    subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Edge</th><th>Source</th><th>Semantic / Reason</th><th>From Seq</th></tr></thead><tbody>
+      ${d.current_incoming_holds.map(e => `<tr><td><code>#${esc(e.edge_id)}</code></td><td>${esc(e.source_kind)}#${esc(e.source_id)}</td><td><span class="badge b-raw">${esc(e.semantic)}</span> ${esc(e.reason)}</td><td style="white-space:nowrap">seq ${e.valid_from_seq}</td></tr>`).join("") || `<tr><td colspan="4" style="color:var(--muted)">No active incoming holds at seq=${curSeq}</td></tr>`}
+    </tbody></table></div>`;
+  } else if (tab === "history") {
+    subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Edge</th><th>Holder</th><th>State</th><th>[From, To)</th></tr></thead><tbody>
+      ${d.historical_holds.map(e => `<tr><td><code>#${esc(e.edge_id)}</code></td><td>${esc(e.source_kind)}#${esc(e.source_id)}</td><td>${esc(e.state)}</td><td style="white-space:nowrap">[${e.valid_from_seq}, ${e.valid_to_seq ?? "∞"})</td></tr>`).join("")}
+    </tbody></table></div>`;
+  } else if (tab === "deps") {
+    subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Target</th><th>Semantic</th><th>Slot / Evidence</th></tr></thead><tbody>
+      ${d.outgoing_dependencies.concat(d.catalog_dependencies).map(e => `<tr><td>${esc(e.target_kind)}#${esc(e.target_id)}</td><td><span class="badge ${e.semantic === 'CatalogDependency' ? 'b-warn' : 'b-omem'}">${esc(e.semantic)}</span></td><td>${esc(e.slot || "-")} · ${esc(e.evidence)}</td></tr>`).join("") || `<tr><td colspan="3" style="color:var(--muted)">No outgoing dependencies</td></tr>`}
+    </tbody></table></div>`;
+  } else if (tab === "ops") {
+    subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Op</th><th>Stage</th><th>Mode</th><th>Seq</th></tr></thead><tbody>
+      ${d.related_operations.map(op => `<tr><td><code>op:${esc(op.op_id)}</code></td><td>${esc(op.stage)}</td><td>${esc(op.execution_mode)}</td><td style="white-space:nowrap">${op.begin_seq}..${op.end_seq ?? "..."}</td></tr>`).join("") || `<tr><td colspan="4" style="color:var(--muted)">No load operations</td></tr>`}
+    </tbody></table></div>`;
+  } else {
+    subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Alloc</th><th>Domain</th><th>Bytes</th><th>Live</th></tr></thead><tbody>
+      ${d.memory_bindings.map(([e, al]) => `<tr><td><code>alloc:${esc(e.target_id)}</code></td><td>${esc(al?.domain || "-")}</td><td style="white-space:nowrap"><strong>${fmtBytes(al?.bytes || 0)}</strong></td><td>${al && !al.freed_seq ? "✅ Live" : `Freed @${al?.freed_seq ?? "?"}`}</td></tr>`).join("") || `<tr><td colspan="4" style="color:var(--muted)">No explicit allocation bindings</td></tr>`}
+    </tbody></table></div>`;
+  }
+
+  box.innerHTML = `
+    <div class="panel-hdr">
+      <h3 class="panel-title">🔍 ${esc(o.name)} <span style="color:var(--muted);font-weight:400">[${esc(o.asset_type)}]</span></h3>
+      <span class="badge b-pin">${esc(d.ownership_mode)} · ${esc(o.state)}</span>
+    </div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">RuntimeId: <code>${esc(o.runtime_id)}</code> · ContentId: <code>${esc(o.content_id)}</code> · Sync: <code>${esc(o.sync_status)}</code>${d.duplicate_runtime_ids.length ? ` · <span style="color:#ef4444">同源副本: ${d.duplicate_runtime_ids.map(esc).join(", ")}</span>` : ""}</div>
+
+    <div style="padding:8px 10px;background:#090e1a;border:1px solid var(--border);border-left:3px solid #38bdf8;border-radius:6px;margin-bottom:8px;font-size:12px">
+      <div><strong>1. ${t("首次触发加载原因 (不可变历史事实)", "First Load Cause (Immutable History)")}:</strong></div>
+      ${fc ? `<div style="margin-top:3px">Owner: <strong>${esc(fc.root_owner_name)}</strong> (<code>${esc(fc.root_intent)}</code>) · Req <code>#${esc(fc.root_request_id)}</code> · seq ${fc.first_seq} (${(fc.first_time_ms / 1000).toFixed(2)}s)</div>` : `<div style="color:var(--muted)">Unknown / PreExisting</div>`}
+    </div>
+
+    <div style="padding:8px 10px;background:#090e1a;border:1px solid var(--border);border-left:3px solid #fbbf24;border-radius:6px;margin-bottom:8px;font-size:12px">
+      <div><strong>2. ${t("为何未卸载分层诊断", "Why Not Unloaded Verdict")}: <code>${esc(w.layer)}</code></strong></div>
+      <div style="margin-top:3px">${esc(t(w.summary_zh, w.summary_en))}</div>
+      <div style="color:#6ee7b7;font-size:11px;margin-top:3px">💡 ${esc(w.next_investigation_zh)}</div>
+    </div>
+
+    <h4 style="margin:6px 0 4px;font-size:12px;color:#fbbf24">⛓ ${t("当前有效根持有路径", "Active Root Holding Paths")} (${d.active_root_paths.length})</h4>
+    <div class="scroll-box" style="max-height:110px;padding:7px;background:#090e1a;margin-bottom:8px;font-size:11.5px">
+      ${d.active_root_paths.map(p => `<div style="margin-bottom:4px">● ${esc(p.join(" "))}</div>`).join("") || `<span style="color:var(--muted)">None (Unheld)</span>`}
+    </div>
+
+    <div class="subtabs" style="margin-bottom:8px">
+      <button class="${tab === 'holds' ? 'active' : ''}" onclick="STATE.alt.detailTab='holds';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Holds (${d.current_incoming_holds.length})</button>
+      <button class="${tab === 'history' ? 'active' : ''}" onclick="STATE.alt.detailTab='history';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">History (${d.historical_holds.length})</button>
+      <button class="${tab === 'deps' ? 'active' : ''}" onclick="STATE.alt.detailTab='deps';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Deps (${d.outgoing_dependencies.length + d.catalog_dependencies.length})</button>
+      <button class="${tab === 'ops' ? 'active' : ''}" onclick="STATE.alt.detailTab='ops';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Ops (${d.related_operations.length})</button>
+      <button class="${tab === 'mem' ? 'active' : ''}" onclick="STATE.alt.detailTab='mem';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Allocs (${d.memory_bindings.length})</button>
+    </div>
+    ${subHtml}`;
+}
+
+async function renderAltOwnersSub(container, curSeq) {
+  const owners = await apiGet(`/api/lifetime/owners?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${curSeq}`);
+  const sim = STATE.alt.simReport;
+
+  container.innerHTML = `
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-hdr"><h3 class="panel-title">🏛 ${t("业务作用域实例与独占/共享内存 (点击「模拟释放」预测真实去重回收量)", "Business Owners & Release Simulation")} (${owners.length})</h3></div>
+        <div class="scroll-box" style="max-height:460px">
+          <table class="data">
+            <thead><tr><th>Owner</th><th>Status</th><th>Assets</th><th>Exclusive</th><th>Shared</th><th>Action</th></tr></thead>
+            <tbody>
+              ${owners.map(o => `<tr>
+                <td><strong>${esc(o.name)}</strong><div style="font-size:10.5px;color:var(--muted)">${esc(o.owner_type)} · id:${esc(o.owner_id)}</div></td>
+                <td><span class="badge ${o.is_active ? 'b-ok' : (o.direct_holds_count > 0 ? 'b-crit' : 'b-snap')}">${o.is_active ? "Active" : (o.direct_holds_count > 0 ? "Closed+Leaking!" : "Closed")}</span></td>
+                <td style="white-space:nowrap">${o.reachable_assets_count} (direct ${o.direct_holds_count})</td>
+                <td style="white-space:nowrap"><strong style="color:#22c55e">${fmtBytes(o.exclusive_alloc_bytes)}</strong></td>
+                <td style="white-space:nowrap;color:#fbbf24">${fmtBytes(o.shared_alloc_bytes)}</td>
+                <td style="white-space:nowrap"><button class="chip" onclick="runAltOwnerSim('${esc(o.owner_id)}',${curSeq})">🧪 ${t("模拟释放", "Simulate")}</button></td>
+              </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3 class="panel-title" style="margin-bottom:8px">🧪 Reach(G, R) \\ Reach(G - E', R) ${t("去重释放模拟报告", "Release Simulation Result")}</h3>
+        ${sim ? `
+          <div class="kpis">
+            <div class="kpi"><div class="lbl">${t("逻辑失去全部持有的资源", "Logically Unheld")}</div><div class="val">${sim.logically_unheld_assets.length}</div><div class="sub">Est: ${fmtBytes(sim.logically_unheld_estimated_bytes)}</div></div>
+            <div class="kpi"><div class="lbl">${t("预计可回收唯一分配内存", "Reclaimable UniqueMem")}</div><div class="val" style="color:#22c55e">${fmtBytes(sim.estimated_reclaimable_bytes)}</div><div class="sub">${sim.estimated_reclaimable_allocations.length} unique AllocationIds</div></div>
+          </div>
+          <h4 style="margin:8px 0 5px;font-size:12px;color:#22c55e">✅ ${t("可彻底释放的独占资源", "Unheld Assets")} (${sim.logically_unheld_assets.length})</h4>
+          <div class="scroll-box" style="max-height:150px;margin-bottom:10px"><table class="data"><tbody>
+            ${sim.logically_unheld_assets.map(a => `<tr><td><code>rt:${esc(a.runtime_id)}</code> <strong>${esc(a.name)}</strong> [${esc(a.asset_type)}]</td><td style="white-space:nowrap">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">0 assets become completely unheld</td></tr>`}
+          </tbody></table></div>
+          <h4 style="margin:8px 0 5px;font-size:12px;color:#f59e0b">🔒 ${t("仍被其他共持根阻塞而无法回收的共享资源", "Still Blocked by Co-Owners")} (${sim.still_blocked_assets.length})</h4>
+          <div class="scroll-box" style="max-height:150px"><table class="data"><tbody>
+            ${sim.still_blocked_assets.map(([name, blockers]) => `<tr><td><strong>${esc(name)}</strong></td><td>Held by: <span style="color:#fcd34d">${esc(blockers.join(", "))}</span></td></tr>`).join("") || `<tr><td style="color:var(--muted)">No shared blockers</td></tr>`}
+          </tbody></table></div>
+        ` : `<p style="color:var(--muted)">${t("← 点击左侧任意业务域的「🧪 模拟释放」，自动计算移除该业务域全部持有边后逻辑失持的资源与去重后的可释放唯一内存分配，并列出被其他模块共持阻塞的资源。", "← Click 'Simulate' on any Owner on the left.")}</p>`}
+      </div>
+    </div>`;
+}
+
+async function runAltOwnerSim(ownerIdStr, curSeq) {
+  STATE.alt.simReport = await apiPost("/api/lifetime/simulate", {
+    session_id: STATE.alt.activeId,
+    seq: curSeq,
+    drop_owner_ids: [ownerIdStr],
+    drop_edge_ids: [],
+  });
+  renderApp();
+}
+
+async function renderAltBundlesSub(container, curSeq) {
+  const bundles = await apiGet(`/api/lifetime/bundles?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${curSeq}`);
+  container.innerHTML = `
+    <div class="panel">
+      <div class="panel-hdr"><h3 class="panel-title">📦 AssetBundle ${t("容器状态、内部存活对象与跨模块卸载阻碍", "Containers, Live Members & Unload Blockers")} (${bundles.length})</h3></div>
+      <div class="scroll-box" style="max-height:450px">
+        <table class="data">
+          <thead><tr><th>Bundle</th><th>Container Status</th><th>Container Size</th><th>Live Member Objects</th><th>External Blocking Owners</th></tr></thead>
+          <tbody>
+            ${bundles.map(b => `<tr>
+              <td><code>#${esc(b.bundle_id)}</code> <strong>${esc(b.bundle_name)}</strong></td>
+              <td><span class="badge ${b.is_open ? 'b-ok' : (b.unloaded_with_false ? 'b-warn' : 'b-snap')}">${b.is_open ? "Open" : (b.unloaded_with_false ? "Closed via Unload(false)!" : "Unloaded(true)")}</span></td>
+              <td style="white-space:nowrap">${fmtBytes(b.container_bytes)}</td>
+              <td style="white-space:nowrap"><strong>${b.live_member_objects_count}</strong> (${fmtBytes(b.live_member_estimated_bytes)})</td>
+              <td>${esc(b.external_blocking_owners.join(", ") || "-")}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function renderAltPreloadSub(container, curSeq) {
+  const pr = await apiGet(`/api/lifetime/preloads?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${curSeq}`);
+  container.innerHTML = `
+    <div class="warn-banner">⚠ ${esc(pr.experimental_sync_mode_warning_zh)}</div>
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">${t("预加载总资产数", "Preloaded Assets")}</div><div class="val">${pr.total_preloaded_assets}</div></div>
+      <div class="kpi"><div class="lbl">${t("已被后续业务申领 (Claimed)", "Claimed")}</div><div class="val" style="color:#22c55e">${pr.claimed_count}</div></div>
+      <div class="kpi"><div class="lbl">${t("全程未申领浪费 (Unclaimed)", "Unclaimed")}</div><div class="val" style="color:${pr.unclaimed_count > 0 ? '#ef4444' : '#22c55e'}">${pr.unclaimed_count}</div><div class="sub">RightTruncated: ${pr.right_truncated_count}</div></div>
+      <div class="kpi"><div class="lbl">${t("纯预加载独占驻留积分成本", "Exclusive Preload Cost")}</div><div class="val" style="color:#fbbf24">${pr.total_exclusive_preload_mib_seconds.toFixed(1)} MiB·s</div><div class="sub">${t("仅统计无其他业务根共持的时间片积分", "Piecewise exclusive integral")}</div></div>
+    </div>
+    <div class="panel">
+      <div class="scroll-box" style="max-height:420px">
+        <table class="data">
+          <thead><tr><th>Asset</th><th>Preload Owner</th><th>Status</th><th>Size</th><th>Ready &rarr; First Demand (Lead)</th><th>Exclusive Cost (MiB·s)</th></tr></thead>
+          <tbody>
+            ${pr.rows.map(r => `<tr class="clickable" onclick="STATE.alt.selectedRuntimeId='${esc(r.runtime_id)}';switchModuleView('assets')">
+              <td><code>rt:${esc(r.runtime_id)}</code> <strong>${esc(r.name)}</strong> [${esc(r.asset_type)}]</td>
+              <td>${esc(r.preload_owner)}</td>
+              <td><span class="badge ${r.claim_status === 'Claimed' ? 'b-ok' : 'b-crit'}">${esc(r.claim_status)}</span></td>
+              <td style="white-space:nowrap">${fmtBytes(r.attributed_bytes)}</td>
+              <td style="white-space:nowrap">${(r.ready_time_ms / 1000).toFixed(2)}s &rarr; ${r.first_demand_time_ms != null ? `${(r.first_demand_time_ms / 1000).toFixed(2)}s (+${(r.lead_time_ms / 1000).toFixed(1)}s)` : "Never"}</td>
+              <td style="white-space:nowrap"><strong style="color:#fbbf24">${r.exclusive_preload_mib_seconds.toFixed(1)} MiB·s</strong></td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function renderAltDiagnosticsSub(container, curSeq) {
+  const diags = await apiGet(`/api/lifetime/diagnostics?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${curSeq}`);
+  container.innerHTML = `
+    <div class="panel">
+      <div class="panel-hdr">
+        <h3 class="panel-title">🩺 ${t("基于因果账本证据的自动诊断清单 (点击跳转取证，不丢失当前时间游标 seq)", "Evidence-Backed Causal Diagnostics")} (${diags.length})</h3>
+        <a class="btn btn-primary" href="/api/lifetime/export?id=${encodeURIComponent(STATE.alt.activeId)}&kind=csv&seq=${curSeq}" download="${esc(STATE.alt.activeId)}_diagnostics.csv">⬇ ${t("导出问题单 CSV", "Export CSV")}</a>
+      </div>
+      <div class="scroll-box" style="max-height:480px">
+        <table class="data">
+          <thead><tr><th>Severity / Rule</th><th>Finding &amp; Evidence</th><th>Impact</th><th>Action</th></tr></thead>
+          <tbody>
+            ${diags.map(d => `<tr>
+              <td style="white-space:nowrap"><span class="badge ${d.severity === 'Critical' ? 'b-crit' : (d.severity === 'Warning' ? 'b-warn' : 'b-snap')}">${esc(d.severity)}</span><div style="font-size:10.5px;margin-top:3px"><code>${esc(d.rule_id)}</code></div></td>
+              <td><strong>${esc(d.title_zh)}</strong><div style="font-size:11.5px;color:#fcd34d;margin-top:2px">${esc(d.evidence)}</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">💡 ${esc(d.recommendation_zh)}</div></td>
+              <td style="white-space:nowrap"><strong>${fmtBytes(d.estimated_impact_bytes)}</strong></td>
+              <td style="white-space:nowrap">
+                ${d.target_runtime_id ? `<button class="chip" onclick="STATE.alt.selectedRuntimeId='${esc(d.target_runtime_id)}';switchModuleView('assets')">🔍 ${t("查资源", "Asset")}</button>` : ""}
+                ${d.target_owner_id ? `<button class="chip" onclick="runAltOwnerSim('${esc(d.target_owner_id)}',${curSeq});switchModuleView('owners')">🧪 ${t("模拟释放", "Sim")}</button>` : ""}
+              </td>
+            </tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e;text-align:center;padding:24px">No causal issues detected at seq=${curSeq}</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function renderAltCompareView(container) {
+  const as = STATE.alt;
+  const list = as.sessions;
+  if (!list.some(s => s.session_id === as.compLeft) && list.length) as.compLeft = list[0].session_id;
+  if (!list.some(s => s.session_id === as.compRight) && list.length) as.compRight = list[Math.min(1, list.length - 1)].session_id;
+
+  container.innerHTML = `
+    <div class="panel">
+      <div class="chip-row" style="gap:10px">
+        <label>Baseline A (.alt):</label>
+        <select id="selAltA">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compLeft ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
+        <label>Target B (.alt):</label>
+        <select id="selAltB">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compRight ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
+        <button class="btn btn-primary" onclick="STATE.alt.compLeft=document.getElementById('selAltA').value;STATE.alt.compRight=document.getElementById('selAltB').value;renderApp()">${t("按 ContentId 对齐对比", "Compare Sessions")}</button>
+      </div>
+    </div>
+    <div id="altCompBox"></div>`;
+
+  const cmp = await apiGet(`/api/lifetime/compare?left=${encodeURIComponent(as.compLeft)}&right=${encodeURIComponent(as.compRight)}`);
+  document.getElementById("altCompBox").innerHTML = `
+    ${cmp.policy_warning ? `<div class="warn-banner">⚠ ${esc(cmp.policy_warning)}</div>` : ""}
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">Peak Unique Alloc A &rarr; B</div><div class="val">${fmtBytes(cmp.peak_unique_bytes_a)} &rarr; ${fmtBytes(cmp.peak_unique_bytes_b)}</div><div class="sub">Delta: ${fmtSignedBytes(cmp.delta_peak_bytes)}</div></div>
+      <div class="kpi"><div class="lbl">Exclusive Preload Cost A &rarr; B</div><div class="val">${cmp.preload_mib_s_a.toFixed(1)} &rarr; ${cmp.preload_mib_s_b.toFixed(1)} MiB·s</div></div>
+    </div>
+    <div class="panel">
+      <h3 class="panel-title" style="margin-bottom:8px">ContentId Alignment Deltas (${cmp.content_diffs.length})</h3>
+      <div class="scroll-box" style="max-height:380px"><table class="data"><thead><tr><th>ContentId</th><th>Asset</th><th>Live Copies (A&rarr;B)</th><th>Delta Bytes</th><th>First Trigger in B</th></tr></thead><tbody>
+        ${cmp.content_diffs.map(c => `<tr><td><code>cid:${esc(c.content_id)}</code></td><td><strong>${esc(c.name)}</strong> [${esc(c.asset_type)}]</td><td style="white-space:nowrap">${c.live_count_a} &rarr; ${c.live_count_b}</td><td style="white-space:nowrap;font-weight:700;color:${c.delta_bytes > 0 ? '#ef4444' : '#22c55e'}">${fmtSignedBytes(c.delta_bytes)}</td><td>${esc(c.first_owner_b)}</td></tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:#22c55e;padding:24px">${t("两份会话存活 ContentId 集合一致（0 差异）", "Zero ContentId residency differences")}</td></tr>`}
+      </tbody></table></div>
+    </div>`;
 }
 
 // ============================================================================
@@ -2406,13 +2988,14 @@ function drawFormatTrendChart(cv, pts, seriesDefs, fmt, statusElId) {
     const [qPath, qStr] = h.split("?");
     const parts = qPath.split("/").filter(Boolean);
     const mod = parts[0];
-    if (mod === "raw" || mod === "omem" || mod === "snap") {
+    if (mod === "raw" || mod === "omem" || mod === "snap" || mod === "alt") {
       STATE.module = mod;
       if (parts[1]) STATE[mod].view = parts[1];
       if (parts[2]) STATE[mod].activeId = decodeURIComponent(parts[2]);
-      if (mod === "raw" && qStr) {
+      if (qStr) {
         const sp = new URLSearchParams(qStr);
-        STATE.raw.frameRange = sp.get("frames") || "";
+        if (mod === "raw") STATE.raw.frameRange = sp.get("frames") || "";
+        if (mod === "alt" && sp.get("seq")) STATE.alt.seq = Number(sp.get("seq"));
       }
       updateHeaderChrome();
       await renderApp();
@@ -2420,10 +3003,11 @@ function drawFormatTrendChart(cv, pts, seriesDefs, fmt, statusElId) {
     }
   }
 
-  // Default to first populated module (prefer raw -> omem -> snap)
+  // Default to first populated module (prefer raw -> omem -> snap -> alt)
   if (STATE.raw.artifacts.length) STATE.module = "raw";
   else if (STATE.omem.artifacts.length) STATE.module = "omem";
   else if (STATE.snap.artifacts.length) STATE.module = "snap";
+  else if (STATE.alt.sessions.length) STATE.module = "alt";
   else STATE.module = "raw";
 
   updateHeaderChrome();

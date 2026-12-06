@@ -31,11 +31,17 @@ use unity_analysis::store::{
     PerformanceBudget, SessionFilter, UmpRepository,
 };
 use unity_analysis::AnalyzedSnapshot;
+use unity_asset_tracker::{
+    analyze_preloads, build_boss_battle_verification_session, compare_lifetime_sessions,
+    export_diagnostics_csv, query_asset_detail, query_assets, query_bundles, query_overview,
+    query_owners, run_diagnostics, simulate_release, ConnectedLifetimeAgent, Id64,
+    LifetimeTraceStore, LoadedLifetimeSession, TraceEvent,
+};
 use profiler_transport::{
     capture_object_memory_from_endpoint, capture_profiler_from_endpoint,
     capture_snapshot_from_endpoint, discover_unity_players, discover_usb_unity_targets,
-    CaptureOptions, CaptureProtocol, ObjectMemoryCaptureOptions, ProfilerCaptureOptions,
-    TargetEndpoint, UsbPlatform,
+    CaptureOptions, ObjectMemoryCaptureOptions, ProfilerCaptureOptions, TargetEndpoint,
+    UsbPlatform,
 };
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
@@ -110,9 +116,27 @@ struct SharedAppState {
     repo: UmpRepository,
     auto_scan_dir: Option<PathBuf>,
     cache: Mutex<LruCacheState>,
+    lifetime_store: Mutex<LifetimeTraceStore>,
+    lifetime_cache: Mutex<HashMap<String, (u64, Arc<LoadedLifetimeSession>)>>,
 }
 
 impl SharedAppState {
+    fn load_lifetime_session(&self, session_id: &str) -> Result<Arc<LoadedLifetimeSession>> {
+        let store_guard = self.lifetime_store.lock().unwrap();
+        let loaded = store_guard.load_session(session_id)?;
+        drop(store_guard);
+        let rev = loaded.manifest.data_revision;
+        let mut c = self.lifetime_cache.lock().unwrap();
+        if let Some((cached_rev, arc_s)) = c.get(session_id) {
+            if *cached_rev == rev {
+                return Ok(Arc::clone(arc_s));
+            }
+        }
+        let arc = Arc::new(loaded);
+        c.insert(session_id.to_string(), (rev, Arc::clone(&arc)));
+        Ok(arc)
+    }
+
     fn load_snap(&self, artifact_id: &str) -> Result<Arc<AnalyzedSnapshot>> {
         if let Some(CachedArtifact::Snap(s)) = self.cache.lock().unwrap().get(artifact_id) {
             return Ok(s);
@@ -186,10 +210,13 @@ pub fn start_server_background(config: ServerConfig) -> Result<RunningServerHand
     let local_addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
 
+    let lifetime_store = LifetimeTraceStore::open_or_init(&config.data_dir)?;
     let state = Arc::new(SharedAppState {
         repo,
         auto_scan_dir: config.auto_scan_dir,
         cache: Mutex::new(LruCacheState::new(config.max_cached_artifacts)),
+        lifetime_store: Mutex::new(lifetime_store),
+        lifetime_cache: Mutex::new(HashMap::new()),
     });
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop_flag);
@@ -244,10 +271,13 @@ pub fn run_server_blocking(config: ServerConfig) -> Result<()> {
     eprintln!("  Press Ctrl+C to stop.");
     eprintln!("========================================================================");
 
+    let lifetime_store = LifetimeTraceStore::open_or_init(&config.data_dir)?;
     let state = Arc::new(SharedAppState {
         repo,
         auto_scan_dir: config.auto_scan_dir,
         cache: Mutex::new(LruCacheState::new(config.max_cached_artifacts)),
+        lifetime_store: Mutex::new(lifetime_store),
+        lifetime_cache: Mutex::new(HashMap::new()),
     });
 
     for incoming in listener.incoming() {
@@ -651,7 +681,6 @@ struct LiveOmemCaptureReq {
 #[derive(Deserialize)]
 struct LiveSnapCaptureReq {
     endpoint: String,
-    protocol: Option<String>,
     #[serde(default = "default_true")]
     force_gc: bool,
     scene: Option<String>,
@@ -659,6 +688,46 @@ struct LiveSnapCaptureReq {
     app_version: Option<String>,
     #[serde(default)]
     pinned_baseline: bool,
+}
+
+#[derive(Deserialize)]
+struct LifetimeStartRpcReq {
+    process_id: String,
+    command_id: String,
+    session_id: String,
+    #[serde(default)]
+    scene_label: String,
+}
+
+#[derive(Deserialize)]
+struct LifetimeStopRpcReq {
+    process_id: String,
+    command_id: String,
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+struct LifetimeMarkerReq {
+    session_id: String,
+    label: String,
+}
+
+#[derive(Deserialize)]
+struct LifetimeIngestBatchReq {
+    session_id: String,
+    #[serde(default)]
+    mark_complete: bool,
+    events: Vec<TraceEvent>,
+}
+
+#[derive(Deserialize)]
+struct LifetimeSimulateReq {
+    session_id: String,
+    seq: Option<u64>,
+    #[serde(default)]
+    drop_owner_ids: Vec<Id64>,
+    #[serde(default)]
+    drop_edge_ids: Vec<Id64>,
 }
 
 fn default_true() -> bool {
@@ -920,15 +989,8 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         ("POST", "/api/capture/snap") => {
             let body: LiveSnapCaptureReq = serde_json::from_slice(&req.body)?;
             let endpoint = parse_endpoint_spec(&body.endpoint)?;
-            let protocol = match body.protocol.as_deref().unwrap_or("auto") {
-                "native" => CaptureProtocol::NativeUnityPlayer,
-                "agent" => CaptureProtocol::DirectAgent,
-                "player_connection" => CaptureProtocol::PlayerConnectionGuid,
-                _ => CaptureProtocol::Auto,
-            };
             let opts = CaptureOptions {
                 force_gc_collect: body.force_gc,
-                protocol,
                 ..Default::default()
             };
             let (desc, bytes) = capture_snapshot_from_endpoint(&endpoint, &opts, |_, _, _| {})?;
@@ -1401,6 +1463,187 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 "evaluation": eval,
                 "markdown": md,
             }))
+        }
+
+        // ---------------- Asset Lifetime Tracker (`.alt`) Endpoints ----------------
+        ("GET", "/api/lifetime/sessions") => {
+            let store = state.lifetime_store.lock().unwrap();
+            let sessions = store.list_sessions()?;
+            let mut agents: Vec<_> = store.agents.values().cloned().collect();
+            agents.sort_by(|a, b| b.last_heartbeat_utc.cmp(&a.last_heartbeat_utc));
+            json_ok(&json!({
+                "sessions": sessions,
+                "agents": agents,
+            }))
+        }
+
+        ("POST", "/api/lifetime/heartbeat") => {
+            let agent_in: ConnectedLifetimeAgent = serde_json::from_slice(&req.body)?;
+            let mut store = state.lifetime_store.lock().unwrap();
+            let pid = agent_in.process_id.clone();
+            let updated = store.register_or_heartbeat(agent_in);
+            let pending = store.take_pending_commands(&pid);
+            json_ok(&json!({
+                "agent": updated,
+                "pending_commands": pending,
+            }))
+        }
+
+        ("POST", "/api/lifetime/start") => {
+            let body: LifetimeStartRpcReq = serde_json::from_slice(&req.body)?;
+            let mut store = state.lifetime_store.lock().unwrap();
+            let resp = store.request_start_trace(
+                &body.process_id,
+                &body.command_id,
+                &body.session_id,
+                &body.scene_label,
+            )?;
+            json_ok(&resp)
+        }
+
+        ("POST", "/api/lifetime/stop") => {
+            let body: LifetimeStopRpcReq = serde_json::from_slice(&req.body)?;
+            let mut store = state.lifetime_store.lock().unwrap();
+            let resp =
+                store.request_stop_trace(&body.process_id, &body.command_id, &body.session_id)?;
+            state.lifetime_cache.lock().unwrap().remove(&body.session_id);
+            json_ok(&resp)
+        }
+
+        ("POST", "/api/lifetime/marker") => {
+            let body: LifetimeMarkerReq = serde_json::from_slice(&req.body)?;
+            let mut store = state.lifetime_store.lock().unwrap();
+            let m = store.insert_marker(&body.session_id, &body.label)?;
+            state.lifetime_cache.lock().unwrap().remove(&body.session_id);
+            json_ok(&m)
+        }
+
+        ("POST", "/api/lifetime/ingest-batch") => {
+            let body: LifetimeIngestBatchReq = serde_json::from_slice(&req.body)?;
+            let mut store = state.lifetime_store.lock().unwrap();
+            let m = store.ingest_event_batch(&body.session_id, body.events, body.mark_complete)?;
+            state.lifetime_cache.lock().unwrap().remove(&body.session_id);
+            json_ok(&m)
+        }
+
+        ("POST", "/api/lifetime/seed-demo") => {
+            let sid = format!("alt_boss_{}", chrono::Utc::now().format("%H%M%S"));
+            let demo = build_boss_battle_verification_session(&sid);
+            let mut store = state.lifetime_store.lock().unwrap();
+            let m = store.save_loaded_session(&demo)?;
+            drop(store);
+            state.lifetime_cache.lock().unwrap().remove(&sid);
+            json_ok(&m)
+        }
+
+        ("POST", "/api/lifetime/import") => {
+            if req.body.is_empty() {
+                bail!("Empty .alt.json import body");
+            }
+            let mut store = state.lifetime_store.lock().unwrap();
+            let m = store.import_portable_archive_bytes(&req.body)?;
+            state.lifetime_cache.lock().unwrap().remove(&m.session_id);
+            json_ok(&m)
+        }
+
+        ("GET", "/api/lifetime/export") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let kind = req.query.get("kind").map(|s| s.as_str()).unwrap_or("alt");
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            match kind {
+                "csv" => {
+                    let s = state.load_lifetime_session(id)?;
+                    let diags = run_diagnostics(&s, seq);
+                    let csv = export_diagnostics_csv(id, seq.unwrap_or_else(|| s.max_seq()), &diags);
+                    Ok(("text/csv; charset=utf-8", csv.into_bytes()))
+                }
+                "json" => {
+                    let s = state.load_lifetime_session(id)?;
+                    let diags = run_diagnostics(&s, seq);
+                    json_ok(&diags)
+                }
+                _ => {
+                    let store = state.lifetime_store.lock().unwrap();
+                    let bytes = store.export_portable_archive_bytes(id)?;
+                    Ok(("application/json; charset=utf-8", bytes))
+                }
+            }
+        }
+
+        ("GET", "/api/lifetime/overview") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            let s = state.load_lifetime_session(id)?;
+            json_ok(&query_overview(&s, seq, 48))
+        }
+
+        ("GET", "/api/lifetime/assets") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            let q = req.query.get("q").map(|s| s.as_str());
+            let destroyed = req
+                .query
+                .get("destroyed")
+                .map_or(false, |v| v == "1" || v == "true");
+            let s = state.load_lifetime_session(id)?;
+            json_ok(&query_assets(&s, seq, q, destroyed))
+        }
+
+        ("GET", "/api/lifetime/asset-detail") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let rid_str = req
+                .query
+                .get("runtime_id")
+                .ok_or_else(|| anyhow!("Missing ?runtime_id="))?;
+            let rid = Id64(rid_str.parse::<u64>()?);
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            let s = state.load_lifetime_session(id)?;
+            let det = query_asset_detail(&s, seq, rid)
+                .ok_or_else(|| anyhow!("Asset runtime_id={rid} not found"))?;
+            json_ok(&det)
+        }
+
+        ("GET", "/api/lifetime/owners") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            let s = state.load_lifetime_session(id)?;
+            json_ok(&query_owners(&s, seq))
+        }
+
+        ("POST", "/api/lifetime/simulate") => {
+            let body: LifetimeSimulateReq = serde_json::from_slice(&req.body)?;
+            let s = state.load_lifetime_session(&body.session_id)?;
+            let rep = simulate_release(&s, body.seq, &body.drop_owner_ids, &body.drop_edge_ids);
+            json_ok(&rep)
+        }
+
+        ("GET", "/api/lifetime/bundles") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            let s = state.load_lifetime_session(id)?;
+            json_ok(&query_bundles(&s, seq))
+        }
+
+        ("GET", "/api/lifetime/preloads") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            let s = state.load_lifetime_session(id)?;
+            json_ok(&analyze_preloads(&s, seq))
+        }
+
+        ("GET", "/api/lifetime/diagnostics") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let seq = req.query.get("seq").and_then(|v| v.parse::<u64>().ok());
+            let s = state.load_lifetime_session(id)?;
+            json_ok(&run_diagnostics(&s, seq))
+        }
+
+        ("GET", "/api/lifetime/compare") => {
+            let left = req.query.get("left").ok_or_else(|| anyhow!("Missing ?left="))?;
+            let right = req.query.get("right").ok_or_else(|| anyhow!("Missing ?right="))?;
+            let sa = state.load_lifetime_session(left)?;
+            let sb = state.load_lifetime_session(right)?;
+            json_ok(&compare_lifetime_sessions(&sa, &sb))
         }
 
         ("POST", "/api/gate") => {

@@ -345,11 +345,11 @@ pub static COMMAND_SPECS: &[CommandSpec] = &[
         name: "capture",
         aliases: &["snap"],
         category: CommandCategory::Context,
-        usage_zh: "capture [<ip>:<port>] ['usb] ['android \"包名\"] ['ios] ['agent] ['out \"live.snap\"] ['replace]",
-        usage_en: "capture [<ip>:<port>] ['usb] ['android \"pkg\"] ['ios] ['agent] ['out \"live.snap\"] ['replace]",
+        usage_zh: "capture [<ip>:<port>] ['usb] ['android \"包名\"] ['ios] ['out \"live.snap\"] ['replace]",
+        usage_en: "capture [<ip>:<port>] ['usb] ['android \"pkg\"] ['ios] ['out \"live.snap\"] ['replace]",
         summary_zh: "★ 零 C# 脚本直连 Unity 真机 (Wi-Fi / USB) 实时抓取内存快照并载入当前会话",
-        summary_en: "★ Zero-script live memory snapshot capture from Unity真机 (Wi-Fi / USB) into context",
-        details_zh: "原生实现 Unity 6 / 2022 `GeneralConnection` (`0x67a54e8f`) 与 `MemorySnapshotProcess` 引擎底层二进制流协议，无需在 Unity 工程挂载任何 C# 脚本即可直接向 Development Build 真机请求抓取完整内存快照（支持 v8~v19）并立即载入分析上下文！若为非 Development 正式包，可加 `'agent` 走 `UMP1` 备用通道。",
+        summary_en: "★ Zero-script live memory snapshot capture from Unity Player (Wi-Fi / USB) into context",
+        details_zh: "原生实现 Unity 6 / 2022 `GeneralConnection` (`0x67a54e8f`) 与 `MemorySnapshotProcess` 引擎底层二进制流协议，无需在 Unity 工程挂载任何 C# 脚本即可直接向 Development Build 真机请求抓取完整内存快照（支持 v8~v19）并立即载入分析上下文！",
         details_en: "Speaks Unity's native C++ `GeneralConnection` (`0x67a54e8f`) + `MemorySnapshotProcess` binary stream protocol directly in Rust — zero C# scripts required on any Unity Development Build (Unity 2021..6000.6+, v8–v19)! Automatically tunnels over Android `adb forward` (`'usb` / `'android`) or iOS `iproxy` (`'ios`), saves optional `.snap` via `'out`, and loads the captured snapshot directly into a REPL context.",
         subargs: &[],
         flags: &[
@@ -368,14 +368,8 @@ pub static COMMAND_SPECS: &[CommandSpec] = &[
             FlagSpec {
                 name: "ios",
                 takes_value: None,
-                desc_zh: "通过 iproxy 转发 iOS USB 真机端口 (56000) 抓取",
-                desc_en: "Tunnel to iOS Unity Player over USB via `iproxy` (port 56000)",
-            },
-            FlagSpec {
-                name: "agent",
-                takes_value: None,
-                desc_zh: "使用 UMP1 自定义 C# Agent 协议（适用于非 Development 正式包）",
-                desc_en: "Use fallback UMP1 C# Agent protocol (for non-Development Release builds)",
+                desc_zh: "通过 usbmuxd 转发 iOS USB 真机端口抓取",
+                desc_en: "Tunnel to iOS Unity Player over USB via usbmuxd",
             },
             FlagSpec {
                 name: "out",

@@ -117,7 +117,7 @@ pub fn read_general_connection_message(stream: &mut impl Read) -> io::Result<([u
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "Invalid Unity GeneralConnection magic: expected 0x{GENERAL_CONNECTION_MAGIC:08X}, got 0x{magic:08X} (ensure the target is a Unity Development Build with Autoconnect Profiler / PlayerConnection enabled, or pass --agent for UMP1)"
+                "Invalid Unity GeneralConnection magic: expected 0x{GENERAL_CONNECTION_MAGIC:08X}, got 0x{magic:08X} (ensure the target is a Unity Development Build with Autoconnect Profiler / PlayerConnection enabled)"
             ),
         ));
     }

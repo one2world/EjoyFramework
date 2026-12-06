@@ -1,0 +1,14 @@
+{
+  "name": "UnityProfiler.AssetLifetimeTracker",
+  "rootNamespace": "UnityProfiler.AssetLifetime",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
