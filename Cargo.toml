@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/transport",
+    "crates/unity/snap-format",
+    "crates/unity/analysis",
+    "crates/server",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Unity Profiler Contributors"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+bitflags = "2.6"
+byteorder = "1.5"
+memmap2 = "0.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+ratatui = "0.29"
+crossterm = "0.28"
+rustyline = "15.0"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+socket2 = { version = "0.5", features = ["all"] }
+chrono = { version = "0.4", features = ["serde"] }
+rayon = "1.10"
+rustc-hash = "2.1"
+
+profiler-transport = { path = "crates/transport" }
+unity-snap-format = { path = "crates/unity/snap-format" }
+unity-analysis = { path = "crates/unity/analysis" }
+profiler-server = { path = "crates/server" }

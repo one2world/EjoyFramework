@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Unity Profiler — CPU (.raw) · ObjectMemory (.omem) · Snapshot (.snap)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body data-module="raw">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">UP</span>
+      <span id="brandTitle">Unity 性能分析套件</span>
+    </div>
+
+    <nav class="modulenav" id="moduleNav">
+      <button data-mod="raw" class="mod-btn mod-raw active" onclick="switchModule('raw')">
+        <span class="mod-dot"></span>
+        <span id="navRawLbl">⚡ CPU Profiler (.raw)</span>
+        <span class="mod-cnt" id="cntRaw">0</span>
+      </button>
+      <button data-mod="omem" class="mod-btn mod-omem" onclick="switchModule('omem')">
+        <span class="mod-dot"></span>
+        <span id="navOmemLbl">🧩 Object Memory (.omem)</span>
+        <span class="mod-cnt" id="cntOmem">0</span>
+      </button>
+      <button data-mod="snap" class="mod-btn mod-snap" onclick="switchModule('snap')">
+        <span class="mod-dot"></span>
+        <span id="navSnapLbl">🔬 Memory Snapshot (.snap)</span>
+        <span class="mod-cnt" id="cntSnap">0</span>
+      </button>
+    </nav>
+
+    <div class="top-actions">
+      <button class="btn btn-primary" onclick="openCaptureModal()" id="btnCaptureAction">🎥 采集 / 导入 .raw</button>
+      <button class="btn" onclick="toggleLang()" id="btnLang">切换英文 / EN</button>
+    </div>
+  </header>
+
+  <main id="app">
+    <div class="panel">Loading Unity Performance Suite...</div>
+  </main>
+
+  <div id="tooltip"></div>
+
+  <!-- Module-Exclusive Live Capture & Single-Format Import Modal -->
+  <div class="modal-backdrop" id="captureModal">
+    <div class="modal" id="captureModalBody"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

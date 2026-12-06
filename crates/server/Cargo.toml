@@ -1,0 +1,16 @@
+[package]
+name = "profiler-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deployable HTTP REST server and three-workspace embedded Web Workbench for Unity Profiler"
+
+[dependencies]
+unity-snap-format.workspace = true
+unity-analysis.workspace = true
+profiler-transport.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rustc-hash.workspace = true
