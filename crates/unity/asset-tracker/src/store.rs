@@ -15,16 +15,29 @@ pub struct ConnectedLifetimeAgent {
     pub build_id: String,
     pub catalog_revision: String,
     pub platform: String,
+    #[serde(default)]
     pub sync_prerequisite: SyncPrerequisiteStatus,
+    #[serde(default = "default_policy_rev")]
     pub policy_revision: u32,
+    #[serde(default)]
     pub agent_state: AgentTraceState,
+    #[serde(default)]
     pub active_session_id: Option<String>,
+    #[serde(default)]
     pub lease_token: Option<String>,
+    #[serde(default)]
     pub last_seq: u64,
+    #[serde(default)]
     pub async_bypass_count: usize,
+    #[serde(default = "Utc::now")]
     pub last_heartbeat_utc: DateTime<Utc>,
     /// Queued control commands awaiting Unity main-thread safe-point poll (`StartTrace`, `StopTrace`, `InsertMarker`)
+    #[serde(default)]
     pub pending_commands: Vec<PendingAgentCommand>,
+}
+
+fn default_policy_rev() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

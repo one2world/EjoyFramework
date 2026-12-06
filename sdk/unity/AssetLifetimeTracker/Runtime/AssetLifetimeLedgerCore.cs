@@ -8,7 +8,7 @@ using System.Threading;
 namespace UnityProfiler.AssetLifetime
 {
     /// <summary>
-    /// Core zero-retention causal ledger & bounded event ring buffer.
+    /// Core zero-retention causal ledger &amp; bounded event ring buffer.
     /// Prerequisite: The integrating project's ResourceManager satisfies synchronous cold-loading boundaries;
     /// this SDK NEVER alters asset loading, NEVER holds UnityEngine.Object references, and NEVER triggers GC/unloads.
     /// </summary>
@@ -17,7 +17,10 @@ namespace UnityProfiler.AssetLifetime
         private readonly object _gate = new object();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly Queue<string> _eventJsonRing;
-        private readonly Queue<(string CmdId, string Method, string SessionId)> _safePointCommands = new Queue<(string, string, string)>();
+        private readonly Queue<(string CmdId, string Method, string SessionId, string Label)> _safePointCommands =
+            new Queue<(string, string, string, string)>();
+        private readonly Dictionary<ulong, (string File, string Function, uint Line)> _callsites =
+            new Dictionary<ulong, (string, string, uint)>();
         private readonly int _maxBufferedEvents;
 
         private ulong _nextSeq;
@@ -30,11 +33,12 @@ namespace UnityProfiler.AssetLifetime
         public string BuildId { get; }
         public string CatalogRevision { get; }
         public SyncPrerequisiteStatus SyncPrerequisite { get; private set; }
-        public uint PolicyRevision { get; }
+        public uint PolicyRevision { get; private set; }
         public AgentTraceState State { get; private set; }
         public string ActiveSessionId { get; private set; }
         public ulong BaselineSeq { get; private set; }
         public ulong LastSeq { get { lock (_gate) return _nextSeq; } }
+        public int BufferedEventCount { get { lock (_gate) return _eventJsonRing.Count; } }
         public int AsyncBypassCount { get; private set; }
 
         public AssetLifetimeLedgerCore(
@@ -62,17 +66,77 @@ namespace UnityProfiler.AssetLifetime
         public EdgeId AllocateEdgeId() => new EdgeId(NextId());
         public RuntimeId AllocateRuntimeId() => new RuntimeId(NextId());
         public AllocationId AllocateAllocationId() => new AllocationId(NextId());
+        public SiteId AllocateSiteId() => new SiteId(NextId());
 
         private ulong NextId()
         {
             lock (_gate) { _nextId++; return _nextId; }
         }
 
-        public void EnqueueRemoteCommand(string commandId, string method, string sessionId)
+        public void SetFrameId(uint frameId)
+        {
+            lock (_gate) { _currentFrameId = frameId; }
+        }
+
+        public void SetSyncPrerequisiteStatus(SyncPrerequisiteStatus status)
         {
             lock (_gate)
             {
-                _safePointCommands.Enqueue((commandId, method, sessionId));
+                if (SyncPrerequisite != status)
+                {
+                    SyncPrerequisite = status;
+                    PolicyRevision++;
+                }
+            }
+        }
+
+        public SiteId RegisterCallsite(string file, string function, uint line)
+        {
+            var id = AllocateSiteId();
+            lock (_gate)
+            {
+                _callsites[id.Value] = (file ?? "", function ?? "", line);
+            }
+            return id;
+        }
+
+        public void EnqueueRemoteCommand(string commandId, string method, string sessionId, string label = null)
+        {
+            lock (_gate)
+            {
+                _safePointCommands.Enqueue((commandId, method, sessionId, label));
+            }
+        }
+
+        /// <summary>
+        /// Deterministically starts recording immediately on the calling Unity main thread safe point.
+        /// </summary>
+        public void BeginRecordingAtSafePoint(string sessionId, uint frameId)
+        {
+            if (string.IsNullOrEmpty(sessionId)) throw new ArgumentException("sessionId cannot be empty.", nameof(sessionId));
+            lock (_gate)
+            {
+                _currentFrameId = frameId;
+                _eventJsonRing.Clear();
+                BaselineSeq = _nextSeq;
+                ActiveSessionId = sessionId;
+                State = AgentTraceState.Recording;
+                EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"SafePoint StartTrace ({Escape(sessionId)})\"}}");
+            }
+        }
+
+        /// <summary>
+        /// Deterministically transitions to Flushing at a Unity main-thread safe point so remaining buffered events can be drained.
+        /// </summary>
+        public void EndRecordingAtSafePoint(uint frameId, string label = null)
+        {
+            lock (_gate)
+            {
+                _currentFrameId = frameId;
+                if (State != AgentTraceState.Recording && State != AgentTraceState.Starting) return;
+                var msg = string.IsNullOrEmpty(label) ? $"SafePoint StopTrace ({ActiveSessionId})" : label;
+                EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"{Escape(msg)}\"}}");
+                State = AgentTraceState.Flushing;
             }
         }
 
@@ -90,6 +154,7 @@ namespace UnityProfiler.AssetLifetime
                     var cmd = _safePointCommands.Dequeue();
                     if (cmd.Method == "StartTrace" && (State == AgentTraceState.Idle || State == AgentTraceState.Starting))
                     {
+                        _eventJsonRing.Clear();
                         BaselineSeq = _nextSeq;
                         ActiveSessionId = cmd.SessionId;
                         State = AgentTraceState.Recording;
@@ -100,11 +165,15 @@ namespace UnityProfiler.AssetLifetime
                         EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"SafePoint StopTrace ({Escape(cmd.SessionId)})\"}}");
                         State = AgentTraceState.Flushing;
                     }
+                    else if (cmd.Method == "InsertMarker" && State == AgentTraceState.Recording && !string.IsNullOrEmpty(cmd.Label))
+                    {
+                        EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"{Escape(cmd.Label)}\"}}");
+                    }
                 }
             }
         }
 
-        public List<string> DrainBatchJson(int maxEvents = 512)
+        public List<string> DrainBatchJson(int maxEvents, out bool sessionFinished)
         {
             var batch = new List<string>(Math.Min(maxEvents, 512));
             lock (_gate)
@@ -113,7 +182,8 @@ namespace UnityProfiler.AssetLifetime
                 {
                     batch.Add(_eventJsonRing.Dequeue());
                 }
-                if (State == AgentTraceState.Flushing && _eventJsonRing.Count == 0)
+                sessionFinished = State == AgentTraceState.Flushing && _eventJsonRing.Count == 0;
+                if (sessionFinished)
                 {
                     State = AgentTraceState.Idle;
                     ActiveSessionId = null;
@@ -121,6 +191,8 @@ namespace UnityProfiler.AssetLifetime
             }
             return batch;
         }
+
+        public List<string> DrainBatchJson(int maxEvents = 512) => DrainBatchJson(maxEvents, out _);
 
         // ---------------- ResourceManager Instrumentation Contract ----------------
 
@@ -145,6 +217,11 @@ namespace UnityProfiler.AssetLifetime
         {
             var opJson = opId.HasValue && opId.Value.Value != 0 ? $"\"{opId.Value.Value}\"" : "null";
             Emit($"{{\"kind\":\"request_routed\",\"request_id\":\"{requestId.Value}\",\"op_id\":{opJson},\"route\":\"{route}\"}}");
+        }
+
+        public void RecordRequestReady(RequestId requestId, RuntimeId runtimeId)
+        {
+            Emit($"{{\"kind\":\"request_ready\",\"request_id\":\"{requestId.Value}\",\"runtime_id\":\"{runtimeId.Value}\"}}");
         }
 
         public void EndRequest(RequestId requestId, RequestOutcome outcome, RuntimeId? deliveredRuntimeId)
@@ -198,6 +275,9 @@ namespace UnityProfiler.AssetLifetime
         public void RecordObjectDestroyed(RuntimeId runtimeId) =>
             Emit($"{{\"kind\":\"object_destroyed\",\"runtime_id\":\"{runtimeId.Value}\"}}");
 
+        public void RecordUnloadStageChanged(RuntimeId runtimeId, string stage, string policy) =>
+            Emit($"{{\"kind\":\"unload_stage_changed\",\"runtime_id\":\"{runtimeId.Value}\",\"stage\":\"{Escape(stage)}\",\"policy\":\"{Escape(policy)}\"}}");
+
         public void RecordBundleOpened(BundleId bundleId, ContentId contentId, string bundleName, string fileHash, ulong containerBytes) =>
             Emit($"{{\"kind\":\"bundle_opened\",\"bundle_id\":\"{bundleId.Value}\",\"content_id\":\"{contentId.Value}\",\"bundle_name\":\"{Escape(bundleName)}\",\"file_hash\":\"{Escape(fileHash)}\",\"container_bytes\":{containerBytes}}}");
 
@@ -231,6 +311,9 @@ namespace UnityProfiler.AssetLifetime
         public void AttachAllocation(AllocationId allocationId, EdgeId bindingEdgeId, RuntimeId runtimeId, MemoryDomain domain, ulong bytes, string label) =>
             Emit($"{{\"kind\":\"allocation_attached\",\"allocation_id\":\"{allocationId.Value}\",\"binding_edge_id\":\"{bindingEdgeId.Value}\",\"runtime_id\":\"{runtimeId.Value}\",\"domain\":\"{domain}\",\"bytes\":{bytes},\"label\":\"{Escape(label)}\"}}");
 
+        public void DetachAllocation(EdgeId bindingEdgeId) =>
+            Emit($"{{\"kind\":\"allocation_detached\",\"binding_edge_id\":\"{bindingEdgeId.Value}\"}}");
+
         public void FreeAllocation(AllocationId allocationId) =>
             Emit($"{{\"kind\":\"allocation_freed\",\"allocation_id\":\"{allocationId.Value}\"}}");
 
@@ -251,6 +334,7 @@ namespace UnityProfiler.AssetLifetime
                 {
                     AsyncBypassCount++;
                     SyncPrerequisite = SyncPrerequisiteStatus.PartialCoverage;
+                    PolicyRevision++;
                 }
             }
             var reqJson = requestId.HasValue && requestId.Value.Value != 0 ? $"\"{requestId.Value.Value}\"" : "null";
@@ -264,7 +348,12 @@ namespace UnityProfiler.AssetLifetime
         {
             lock (_gate)
             {
-                if (State == AgentTraceState.Disabled) return;
+                if (State != AgentTraceState.Recording &&
+                    State != AgentTraceState.Starting &&
+                    State != AgentTraceState.Stopping)
+                {
+                    return;
+                }
                 EmitUnlocked(payloadJson);
             }
         }
@@ -293,7 +382,7 @@ namespace UnityProfiler.AssetLifetime
             _eventJsonRing.Enqueue(evJson);
         }
 
-        private static string Escape(string s)
+        public static string Escape(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
             var sb = new StringBuilder(s.Length + 4);
