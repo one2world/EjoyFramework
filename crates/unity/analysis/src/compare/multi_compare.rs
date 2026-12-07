@@ -450,32 +450,53 @@ pub fn build_omem_diff_treemap(
     let rep_a = a.analyze();
     let rep_b = b.analyze();
 
-    let mut children: Vec<DiffTreemapNode> = diff
-        .class_diffs
+    let mut by_class: std::collections::HashMap<String, (usize, usize, u64, u64)> =
+        std::collections::HashMap::new();
+    for c in &rep_a.class_groups {
+        let e = by_class.entry(c.class_name.clone()).or_insert((0, 0, 0, 0));
+        e.0 += c.count;
+        e.2 += c.total_bytes;
+    }
+    for c in &rep_b.class_groups {
+        let e = by_class.entry(c.class_name.clone()).or_insert((0, 0, 0, 0));
+        e.1 += c.count;
+        e.3 += c.total_bytes;
+    }
+
+    let mut children: Vec<DiffTreemapNode> = by_class
         .into_iter()
-        .filter(|c| show_unchanged || c.delta_bytes != 0 || c.delta_count != 0)
-        .take(60)
-        .map(|c| {
-            let status = match (c.count_a, c.count_b) {
+        .filter_map(|(class_name, (count_a, count_b, bytes_a, bytes_b))| {
+            let delta_bytes = bytes_b as i64 - bytes_a as i64;
+            let delta_count = count_b as isize - count_a as isize;
+            if !show_unchanged && delta_bytes == 0 && delta_count == 0 {
+                return None;
+            }
+            let status = match (count_a, count_b) {
                 (0, cb) if cb > 0 => "New",
                 (ca, 0) if ca > 0 => "Deleted",
-                _ if c.delta_bytes == 0 && c.delta_count == 0 => "Same",
+                _ if delta_bytes == 0 && delta_count == 0 => "Same",
                 _ => "Modified",
             };
-            DiffTreemapNode {
-                name: c.class_name,
+            Some(DiffTreemapNode {
+                name: class_name,
                 status: status.to_string(),
-                count_a: c.count_a,
-                count_b: c.count_b,
-                delta_count: c.delta_count,
-                bytes_a: c.bytes_a,
-                bytes_b: c.bytes_b,
-                delta_bytes: c.delta_bytes,
+                count_a,
+                count_b,
+                delta_count,
+                bytes_a,
+                bytes_b,
+                delta_bytes,
                 children: Vec::new(),
-            }
+            })
         })
         .collect();
-    children.sort_by(|x, y| y.delta_bytes.abs().cmp(&x.delta_bytes.abs()));
+    children.sort_by(|x, y| {
+        y.delta_bytes
+            .abs()
+            .cmp(&x.delta_bytes.abs())
+            .then_with(|| y.bytes_b.cmp(&x.bytes_b))
+    });
+    children.truncate(60);
 
     DiffTreemapNode {
         name: format!(

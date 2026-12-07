@@ -277,8 +277,24 @@ async function togglePinArtifact(artifactId, pinned) {
   renderApp();
 }
 
+window.__windowCleanups = [];
+window.__canvasRedraws = [];
+
+function registerWindowListener(type, fn) {
+  window.addEventListener(type, fn);
+  window.__windowCleanups.push(() => window.removeEventListener(type, fn));
+}
+
+function cleanupTransientHandlers() {
+  while (window.__windowCleanups.length) {
+    try { window.__windowCleanups.pop()(); } catch (_) {}
+  }
+  window.__canvasRedraws = [];
+}
+
 async function renderApp() {
   hideTip();
+  cleanupTransientHandlers();
   updateHeaderChrome();
   const app = document.getElementById("app");
   try {
@@ -451,13 +467,13 @@ async function renderRawAnalyzeView(container, artId) {
       </div>
     </div>
 
-    <div class="panel">
+    <div class="panel" id="cpuFlamePanel">
       <div class="panel-hdr">
-        <div class="subtabs">
-          <button class="${rs.flameMode === 'left_heavy' ? 'active' : ''}" onclick="STATE.raw.flameMode='left_heavy';renderApp()">🔥 1. Left-Heavy ${t("聚合火焰图", "Flamegraph")}</button>
-          <button class="${rs.flameMode === 'swimlanes' ? 'active' : ''}" onclick="STATE.raw.flameMode='swimlanes';renderApp()">🧵 2. Timeline ${t("多线程纳秒泳道", "Thread Swimlanes")}</button>
-          <button class="${rs.flameMode === 'inverted' ? 'active' : ''}" onclick="STATE.raw.flameMode='inverted';renderApp()">🔼 3. Inverted ${t("反向调用树", "Inverted Hierarchy")}</button>
-          <button class="${rs.flameMode === 'sandwich' ? 'active' : ''}" onclick="STATE.raw.flameMode='sandwich';renderApp()">🥪 4. Sandwich ${t("三明治调用溯源", "Caller/Callee")}</button>
+        <div class="subtabs" id="cpuFlameSubtabs">
+          <button data-fm="left_heavy" class="${rs.flameMode === 'left_heavy' ? 'active' : ''}" onclick="STATE.raw.flameMode='left_heavy';renderCpuFlameSubView('${esc(artId)}')">🔥 1. Left-Heavy ${t("聚合火焰图", "Flamegraph")}</button>
+          <button data-fm="swimlanes" class="${rs.flameMode === 'swimlanes' ? 'active' : ''}" onclick="STATE.raw.flameMode='swimlanes';renderCpuFlameSubView('${esc(artId)}')">🧵 2. Timeline ${t("多线程纳秒泳道", "Thread Swimlanes")}</button>
+          <button data-fm="inverted" class="${rs.flameMode === 'inverted' ? 'active' : ''}" onclick="STATE.raw.flameMode='inverted';renderCpuFlameSubView('${esc(artId)}')">🔼 3. Inverted ${t("反向调用树", "Inverted Hierarchy")}</button>
+          <button data-fm="sandwich" class="${rs.flameMode === 'sandwich' ? 'active' : ''}" onclick="STATE.raw.flameMode='sandwich';renderCpuFlameSubView('${esc(artId)}')">🥪 4. Sandwich ${t("三明治调用溯源", "Caller/Callee")}</button>
         </div>
         <div class="chip-row">
           <input placeholder="${t("帧区间 10..40", "Frames 10..40")}" value="${esc(rs.frameRange)}" style="width:120px" onchange="setRawFrameRange(this.value)" />
@@ -486,7 +502,7 @@ async function renderRawAnalyzeView(container, artId) {
           <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(t(r.recommendation_zh, r.recommendation_en))}</div>
         </div>`).join("") || `<div style="color:#22c55e;margin-bottom:10px">${t("当前帧区间无显著 CPU 退化告警。", "No critical CPU bottlenecks flagged.")}</div>`}
         <div class="scroll-box" style="max-height:215px"><table class="data"><thead><tr><th>Frame</th><th>Total</th><th>Main / Render</th><th>GC.Alloc</th><th>Dominant Self</th></tr></thead><tbody>
-          ${(res.worst_frames || []).map(wf => `<tr class="clickable" onclick="STATE.raw.swimStart=${wf.frame_index};STATE.raw.swimEnd=${wf.frame_index};STATE.raw.flameMode='swimlanes';renderApp()">
+          ${(res.worst_frames || []).map(wf => `<tr class="clickable" onclick="jumpRawToSpikeFrame('${esc(artId)}',${wf.frame_index})">
             <td style="white-space:nowrap"><code>#${wf.frame_index}</code></td>
             <td style="white-space:nowrap"><strong style="color:${wf.frame_ms > 20 ? '#f59e0b' : '#e2e8f0'}">${wf.frame_ms.toFixed(2)} ms</strong></td>
             <td style="white-space:nowrap">${wf.main_busy_ms.toFixed(2)} / ${wf.render_busy_ms.toFixed(2)} ms</td>
@@ -515,8 +531,39 @@ async function renderRawAnalyzeView(container, artId) {
   drawBrushableFrameTimeline(document.getElementById("cvFrameTimeline"), d.timeline);
   drawHistogramAndBoxPlot(document.getElementById("cvFrameHist"), d);
   renderCpuMarkerTable();
+  await renderCpuFlameSubView(artId);
+}
 
+function jumpRawToSandwich(markerName) {
+  STATE.raw.sandwichFocus = markerName;
+  STATE.raw.flameMode = "sandwich";
+  renderCpuFlameSubView(STATE.raw.activeId);
+  const p = document.getElementById("cpuFlamePanel");
+  if (p) p.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function jumpRawToSpikeFrame(artId, frameIndex) {
+  STATE.raw.swimStart = frameIndex;
+  STATE.raw.swimEnd = frameIndex;
+  STATE.raw.flameMode = "swimlanes";
+  renderCpuFlameSubView(artId);
+  const p = document.getElementById("cpuFlamePanel");
+  if (p) p.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+let __cpuFlameEpoch = 0;
+async function renderCpuFlameSubView(artId) {
+  const rs = STATE.raw;
+  const res = window.__lastCpuDeep;
   const flameBox = document.getElementById("cpuFlameBox");
+  if (!flameBox || !res) return;
+  const epoch = ++__cpuFlameEpoch;
+  const d = res.deep.distribution;
+
+  document.querySelectorAll("#cpuFlameSubtabs button[data-fm]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.fm === rs.flameMode);
+  });
+
   if (rs.flameMode === "left_heavy") {
     flameBox.innerHTML = `
       <div class="crumb-bar">
@@ -545,12 +592,13 @@ async function renderRawAnalyzeView(container, artId) {
       sq.set("end", String(d.frame_end_index));
     }
     const lanesData = await apiGet(`/api/cpu/swimlanes?${sq.toString()}`);
+    if (epoch !== __cpuFlameEpoch || !flameBox.isConnected) return;
     flameBox.innerHTML = `
       <div class="crumb-bar">
         <div><strong>${t("帧窗口", "Frame Window")}: #${lanesData.frame_start}..#${lanesData.frame_end}</strong> (${lanesData.total_duration_ms.toFixed(2)} ms · ${lanesData.lanes.length} ${t("活跃线程", "active threads")})</div>
         <div class="chip-row">
-          <button class="chip" onclick="STATE.raw.swimStart=${d.max_frame_index};STATE.raw.swimEnd=${d.max_frame_index};renderApp()">⚡ ${t("定位最慢尖峰帧", "Focus Worst Spike")} #${d.max_frame_index}</button>
-          ${rs.swimStart != null ? `<button class="chip" onclick="STATE.raw.swimStart=null;STATE.raw.swimEnd=null;renderApp()">↺ ${t("恢复多帧窗口", "Multi-Frame Window")}</button>` : ""}
+          <button class="chip" onclick="STATE.raw.swimStart=${d.max_frame_index};STATE.raw.swimEnd=${d.max_frame_index};renderCpuFlameSubView('${esc(artId)}')">⚡ ${t("定位最慢尖峰帧", "Focus Worst Spike")} #${d.max_frame_index}</button>
+          ${rs.swimStart != null ? `<button class="chip" onclick="STATE.raw.swimStart=null;STATE.raw.swimEnd=null;renderCpuFlameSubView('${esc(artId)}')">↺ ${t("恢复多帧窗口", "Multi-Frame Window")}</button>` : ""}
           <button class="btn" id="swimZoomIn">＋</button>
           <button class="btn" id="swimZoomOut">－</button>
           <button class="btn" id="swimReset">↺</button>
@@ -571,11 +619,12 @@ async function renderRawAnalyzeView(container, artId) {
     if (rs.frameRange) swQ.set("frames", rs.frameRange);
     if (rs.threadFilter) swQ.set("thread", rs.threadFilter);
     const sw = await apiGet(`/api/cpu/sandwich?${swQ.toString()}`);
+    if (epoch !== __cpuFlameEpoch || !flameBox.isConnected) return;
     flameBox.innerHTML = `
       <div class="crumb-bar">
         <div class="chip-row">
           <span>🥪 Focus Marker:</span>
-          <input value="${esc(defaultFocus)}" style="min-width:290px" onchange="STATE.raw.sandwichFocus=this.value;renderApp()" />
+          <input value="${esc(defaultFocus)}" style="min-width:290px" onchange="STATE.raw.sandwichFocus=this.value;renderCpuFlameSubView('${esc(artId)}')" />
         </div>
         <div style="color:#38bdf8;font-weight:600">Avg Total: ${sw.avg_total_ms_per_frame.toFixed(3)} ms/f · Avg Self: ${sw.avg_self_ms_per_frame.toFixed(3)} ms/f · Calls: ${sw.calls} · GC: ${fmtBytes(sw.gc_alloc_bytes)}</div>
       </div>
@@ -584,7 +633,7 @@ async function renderRawAnalyzeView(container, artId) {
           <h4 style="margin:0 0 6px;color:#fcd34d">▲ Callers (${t("谁调用了它 — 点击向上追查", "Upstream Callers — Click to hop")})</h4>
           <div class="scroll-box" style="max-height:250px">
             <table class="data"><thead><tr><th>Caller</th><th>Category</th><th>Contrib ms</th><th>Share</th><th>Calls</th></tr></thead><tbody>
-              ${sw.callers.map(c => `<tr class="clickable" onclick="STATE.raw.sandwichFocus=${JSON.stringify(c.marker_name).replace(/"/g, '&quot;')};renderApp()"><td><code class="cell-trunc" style="max-width:220px" title="${esc(c.marker_name)}">${esc(c.marker_name)}</code></td><td>${esc(c.category_name)}</td><td style="white-space:nowrap">${c.total_ms.toFixed(2)} ms</td><td style="white-space:nowrap"><strong>${c.share_pct.toFixed(1)}%</strong></td><td>${c.calls}</td></tr>`).join("") || `<tr><td colspan="5" style="color:var(--muted)">Root entry (no parent caller)</td></tr>`}
+              ${sw.callers.map(c => `<tr class="clickable" onclick="STATE.raw.sandwichFocus=${JSON.stringify(c.marker_name).replace(/"/g, '&quot;')};renderCpuFlameSubView('${esc(artId)}')"><td><code class="cell-trunc" style="max-width:220px" title="${esc(c.marker_name)}">${esc(c.marker_name)}</code></td><td>${esc(c.category_name)}</td><td style="white-space:nowrap">${c.total_ms.toFixed(2)} ms</td><td style="white-space:nowrap"><strong>${c.share_pct.toFixed(1)}%</strong></td><td>${c.calls}</td></tr>`).join("") || `<tr><td colspan="5" style="color:var(--muted)">Root entry (no parent caller)</td></tr>`}
             </tbody></table>
           </div>
         </div>
@@ -592,7 +641,7 @@ async function renderRawAnalyzeView(container, artId) {
           <h4 style="margin:0 0 6px;color:#6ee7b7">▼ Callees (${t("它内部调用了谁 — 点击向下拆解", "Downstream Callees — Click to hop")})</h4>
           <div class="scroll-box" style="max-height:250px">
             <table class="data"><thead><tr><th>Callee</th><th>Category</th><th>Total ms</th><th>Self ms</th><th>Calls</th></tr></thead><tbody>
-              ${sw.callees.map(c => `<tr class="clickable" onclick="STATE.raw.sandwichFocus=${JSON.stringify(c.marker_name).replace(/"/g, '&quot;')};renderApp()"><td><code class="cell-trunc" style="max-width:220px" title="${esc(c.marker_name)}">${esc(c.marker_name)}</code></td><td>${esc(c.category_name)}</td><td style="white-space:nowrap">${c.total_ms.toFixed(2)} ms (${c.share_pct.toFixed(1)}%)</td><td style="white-space:nowrap">${c.self_ms.toFixed(2)} ms</td><td>${c.calls}</td></tr>`).join("") || `<tr><td colspan="5" style="color:var(--muted)">Leaf function (100% self time)</td></tr>`}
+              ${sw.callees.map(c => `<tr class="clickable" onclick="STATE.raw.sandwichFocus=${JSON.stringify(c.marker_name).replace(/"/g, '&quot;')};renderCpuFlameSubView('${esc(artId)}')"><td><code class="cell-trunc" style="max-width:220px" title="${esc(c.marker_name)}">${esc(c.marker_name)}</code></td><td>${esc(c.category_name)}</td><td style="white-space:nowrap">${c.total_ms.toFixed(2)} ms (${c.share_pct.toFixed(1)}%)</td><td style="white-space:nowrap">${c.self_ms.toFixed(2)} ms</td><td>${c.calls}</td></tr>`).join("") || `<tr><td colspan="5" style="color:var(--muted)">Leaf function (100% self time)</td></tr>`}
             </tbody></table>
           </div>
         </div>
@@ -605,7 +654,7 @@ function renderInvertedTreeHtml(node, depth) {
   const arrow = depth === 0 ? "🔥" : "↖";
   const childrenHtml = (node.children || []).slice(0, 6).map(ch => renderInvertedTreeHtml(ch, depth + 1)).join("");
   return `<div style="padding-left:${indent}px;margin:3px 0;font-size:12px">
-    <span style="cursor:pointer" onclick="STATE.raw.sandwichFocus=${JSON.stringify(node.name).replace(/"/g, '&quot;')};STATE.raw.flameMode='sandwich';renderApp()">
+    <span style="cursor:pointer" onclick="jumpRawToSandwich(${JSON.stringify(node.name).replace(/"/g, '&quot;')})">
       ${arrow} <code>${esc(node.name)}</code> <span style="color:var(--muted)">[${esc(node.category)}]</span> — <strong style="color:#38bdf8">${node.avg_frame_ms.toFixed(3)} ms/f</strong> (${node.total_ms.toFixed(2)} ms, ${node.calls} calls)
     </span>
     ${childrenHtml}
@@ -645,7 +694,7 @@ function renderCpuMarkerTable() {
       </tr>
     </thead>
     <tbody>
-      ${rows.map(m => `<tr class="clickable" onclick="STATE.raw.sandwichFocus=${JSON.stringify(m.marker_name).replace(/"/g, '&quot;')};STATE.raw.flameMode='sandwich';renderApp()">
+      ${rows.map(m => `<tr class="clickable" onclick="jumpRawToSandwich(${JSON.stringify(m.marker_name).replace(/"/g, '&quot;')})">
         <td><code class="cell-trunc" style="max-width:290px" title="${esc(m.marker_name)}">${esc(m.marker_name)}</code></td>
         <td>${esc(m.category_name)}</td>
         <td style="white-space:nowrap"><strong style="color:#38bdf8">${m.self_mean_ms.toFixed(3)} ms</strong></td>
@@ -1253,7 +1302,25 @@ async function renderSnapSummaryAndTreemap(container, artId) {
     </div>`;
 
   renderSnapUnityObjsTable();
-  mountTreemapCanvas(document.getElementById("cvSnapTree"), ov.treemap, false, document.getElementById("snapTreeCrumbs"), document.getElementById("snapTreeReset"));
+  mountTreemapCanvas(
+    document.getElementById("cvSnapTree"),
+    ov.treemap,
+    false,
+    document.getElementById("snapTreeCrumbs"),
+    document.getElementById("snapTreeReset"),
+    node => {
+      if (node.node_id != null) {
+        STATE.snap.selectedNode = node.node_id;
+        switchModuleView("query");
+      } else if (node.type_name) {
+        STATE.snap.query = `type:${node.type_name}`;
+        STATE.snap.mergeTarget = node.type_name;
+        STATE.snap.offset = 0;
+        STATE.snap.selectedNode = null;
+        switchModuleView("query");
+      }
+    }
+  );
 }
 
 function renderSnapUnityObjsTable() {
@@ -1348,8 +1415,8 @@ async function renderSnapWasteAndMemmap(container, artId) {
     apiGet(`/api/snap/memmap?id=${encodeURIComponent(artId)}`),
   ]);
   window.__snapWaste = waste;
+  window.__snapMemmap = mm;
   const cats = ["All", "Native", "Managed", "Graphics", "Executable", "Untracked"];
-  const filteredBlocks = mm.blocks.filter(b => ss.memCatFilter === "All" || b.category === ss.memCatFilter);
 
   container.innerHTML = `
     <div class="kpis">
@@ -1376,8 +1443,8 @@ async function renderSnapWasteAndMemmap(container, artId) {
     <div class="panel">
       <div class="panel-hdr">
         <h3 class="panel-title">🧱 ${t("64-bit 线性虚拟地址空间与物理页驻留热力图 (浅底=预留虚存, 亮色=物理驻留 Resident)", "64-bit Virtual Address Space & Physical Residency Map")}</h3>
-        <div class="chip-row">
-          ${cats.map(c => `<span class="chip ${ss.memCatFilter === c ? 'active' : ''}" onclick="STATE.snap.memCatFilter='${c}';renderApp()">${c}</span>`).join("")}
+        <div class="chip-row" id="snapMemCatChips">
+          ${cats.map(c => `<span data-cat="${c}" class="chip ${ss.memCatFilter === c ? 'active' : ''}" onclick="STATE.snap.memCatFilter='${c}';renderSnapMemmapSection()">${c}</span>`).join("")}
         </div>
       </div>
       <canvas id="cvMemMap" class="viz" height="220"></canvas>
@@ -1385,17 +1452,8 @@ async function renderSnapWasteAndMemmap(container, artId) {
 
     <div class="grid-2">
       <div class="panel">
-        <h3 class="panel-title" style="margin-bottom:8px">Virtual Memory Segments (${filteredBlocks.length})</h3>
-        <div class="scroll-box" style="max-height:290px"><table class="data"><thead><tr><th>Address (64-bit)</th><th>Cat</th><th>Region</th><th>Reserved</th><th>Resident</th><th>Unres%</th></tr></thead><tbody>
-          ${filteredBlocks.slice().sort((a, b) => b.reserved_bytes - a.reserved_bytes).slice(0, 120).map(b => `<tr>
-            <td style="white-space:nowrap;line-height:1.2"><code style="font-size:10.5px">${esc(b.start_address_hex)}</code><div style="font-size:10px;color:var(--muted)">..${esc(b.end_address_hex)}</div></td>
-            <td>${esc(b.category)}</td>
-            <td><span class="cell-trunc" style="max-width:150px" title="${esc(b.name)}">${esc(b.name)}</span></td>
-            <td style="white-space:nowrap"><strong>${fmtBytes(b.reserved_bytes)}</strong></td>
-            <td style="white-space:nowrap">${fmtBytes(b.resident_bytes)}</td>
-            <td style="white-space:nowrap">${b.fragmentation_pct.toFixed(1)}%</td>
-          </tr>`).join("")}
-        </tbody></table></div>
+        <h3 class="panel-title" style="margin-bottom:8px">Virtual Memory Segments (<span id="snapVmSegsCount">0</span>)</h3>
+        <div class="scroll-box" style="max-height:290px" id="snapVmSegsBox"></div>
       </div>
       <div class="panel">
         <h3 class="panel-title" style="margin-bottom:8px">Native Allocators (${mm.allocators.length})</h3>
@@ -1406,6 +1464,32 @@ async function renderSnapWasteAndMemmap(container, artId) {
     </div>`;
 
   renderSnapWasteBox(artId);
+  renderSnapMemmapSection();
+}
+
+function renderSnapMemmapSection() {
+  const mm = window.__snapMemmap;
+  if (!mm) return;
+  const cat = STATE.snap.memCatFilter;
+  document.querySelectorAll("#snapMemCatChips .chip").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("data-cat") === cat);
+  });
+  const filteredBlocks = mm.blocks.filter(b => cat === "All" || b.category === cat);
+  const cntEl = document.getElementById("snapVmSegsCount");
+  if (cntEl) cntEl.textContent = String(filteredBlocks.length);
+  const segBox = document.getElementById("snapVmSegsBox");
+  if (segBox) {
+    segBox.innerHTML = `<table class="data"><thead><tr><th>Address (64-bit)</th><th>Cat</th><th>Region</th><th>Reserved</th><th>Resident</th><th>Unres%</th></tr></thead><tbody>
+      ${filteredBlocks.slice().sort((a, b) => b.reserved_bytes - a.reserved_bytes).slice(0, 120).map(b => `<tr>
+        <td style="white-space:nowrap;line-height:1.2"><code style="font-size:10.5px">${esc(b.start_address_hex)}</code><div style="font-size:10px;color:var(--muted)">..${esc(b.end_address_hex)}</div></td>
+        <td>${esc(b.category)}</td>
+        <td><span class="cell-trunc" style="max-width:150px" title="${esc(b.name)}">${esc(b.name)}</span></td>
+        <td style="white-space:nowrap"><strong>${fmtBytes(b.reserved_bytes)}</strong></td>
+        <td style="white-space:nowrap">${fmtBytes(b.resident_bytes)}</td>
+        <td style="white-space:nowrap">${b.fragmentation_pct.toFixed(1)}%</td>
+      </tr>`).join("")}
+    </tbody></table>`;
+  }
   drawVirtualMemoryMap(document.getElementById("cvMemMap"), filteredBlocks);
 }
 
@@ -1647,6 +1731,27 @@ async function renderMemoryFormatCompareView(container, fmt) {
       ? (df.new_native_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.snap.activeId='${esc(ms.compRight)}';STATE.snap.query='name:${esc(o[2] || o[1])}';STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')"><td><code>id:${o[0]}</code></td><td>${esc(o[1])}</td><td>${esc(o[2])}</td><td style="white-space:nowrap"><strong>${fmtBytes(o[3])}</strong></td></tr>`).join("")
       : (df.new_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.omem.activeId='${esc(ms.compRight)}';STATE.omem.mode='search';STATE.omem.search=${JSON.stringify(o.name || o.class_name).replace(/"/g, '&quot;')};STATE.omem.offset=0;STATE.omem.selectedIdx=null;switchModuleView('analyze')"><td><code>id:${o.instance_id}</code></td><td>${esc(o.class_name)}</td><td>${esc(o.name)}</td><td style="white-space:nowrap"><strong>${fmtBytes(o.bytes)}</strong></td></tr>`).join("");
 
+    const jumpDiffTypeToB = (typeName) => {
+      const cleanType = String(typeName || "").replace(/^(Native::|Managed::)/, "");
+      if (fmt === "snap") {
+        STATE.snap.activeId = ms.compRight;
+        STATE.snap.query = `type:${cleanType}`;
+        STATE.snap.mergeTarget = cleanType;
+        STATE.snap.offset = 0;
+        STATE.snap.selectedNode = null;
+        switchModuleView("query");
+      } else {
+        STATE.omem.activeId = ms.compRight;
+        STATE.omem.mode = "search";
+        STATE.omem.classFilter = cleanType;
+        STATE.omem.search = "";
+        STATE.omem.offset = 0;
+        STATE.omem.selectedIdx = null;
+        switchModuleView("analyze");
+      }
+    };
+    window.__jumpDiffTypeToB = jumpDiffTypeToB;
+
     document.getElementById("fmtCompBox").innerHTML = `
       ${warnings}
       <div class="kpis">
@@ -1662,15 +1767,17 @@ async function renderMemoryFormatCompareView(container, fmt) {
           <div class="crumb-bar"><div id="memDiffCrumbs"></div><button class="btn" id="memDiffReset">↺ Root</button></div>
           <canvas id="cvMemDiffTree" class="viz" height="340"></canvas>
         </div>
-        <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("按类型净变化排行", "Type / Class Deltas")} (${tmChildren.length})</h3>
+        <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("按类型净变化排行 (点击跳转 Target B 检视)", "Type / Class Deltas (Click to inspect in Target B)")} (${tmChildren.length})</h3>
           <div class="scroll-box" style="max-height:375px"><table class="data"><thead><tr><th>Type / Class</th><th>Status</th><th>Count (A&rarr;B)</th><th>Delta Bytes</th></tr></thead><tbody>
-            ${tmChildren.map(c => `<tr><td><code class="cell-trunc" title="${esc(c.name)}">${esc(c.name)}</code></td><td>${esc(c.status)}</td><td style="white-space:nowrap">${c.count_a}&rarr;${c.count_b} (${c.delta_count >= 0 ? '+' : ''}${c.delta_count})</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:#22c55e;padding:24px">${t("两份快照完全一致（0 差异，可勾选 Show Unchanged 查看全部未变化项）", "Zero differences between A and B (check Show Unchanged to list identical types)")}</td></tr>`}
+            ${tmChildren.map(c => `<tr class="clickable" onclick="window.__jumpDiffTypeToB(${JSON.stringify(c.name).replace(/"/g, '&quot;')})"><td><code class="cell-trunc" title="${esc(c.name)}">${esc(c.name)}</code></td><td>${esc(c.status)}</td><td style="white-space:nowrap">${c.count_a}&rarr;${c.count_b} (${c.delta_count >= 0 ? '+' : ''}${c.delta_count})</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:#22c55e;padding:24px">${t("两份快照完全一致（0 差异，可勾选 Show Unchanged 查看全部未变化项）", "Zero differences between A and B (check Show Unchanged to list identical types)")}</td></tr>`}
           </tbody></table></div>
         </div>
       </div>
       ${newObjs ? `<div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("Target B 中新分配驻留的最大对象 Top 25", "Top Newly Allocated Objects in Target B")}</h3>
         <div class="scroll-box" style="max-height:240px"><table class="data"><thead><tr><th>InstanceID</th><th>Type</th><th>Name</th><th>Size</th></tr></thead><tbody>${newObjs}</tbody></table></div></div>` : ""}`;
-    mountTreemapCanvas(document.getElementById("cvMemDiffTree"), tm, true, document.getElementById("memDiffCrumbs"), document.getElementById("memDiffReset"));
+    mountTreemapCanvas(document.getElementById("cvMemDiffTree"), tm, true, document.getElementById("memDiffCrumbs"), document.getElementById("memDiffReset"), node => {
+      if (node && node.name && node.status !== "Root") jumpDiffTypeToB(node.name);
+    });
   } else {
     html += `
       <div class="chip-row" style="gap:10px">
@@ -2335,10 +2442,10 @@ async function renderAltAssetsSub(container, curSeq) {
         <div class="panel-hdr">
           <h3 class="panel-title">🗂 Asset Explorer (${rows.length})</h3>
           <div class="chip-row">
-            <input id="altAssetQ" placeholder="${t("搜索资源名/路径/类型...", "Filter assets...")}" value="${esc(as.assetSearch)}" onkeydown="if(event.key==='Enter'){STATE.alt.assetSearch=this.value;renderApp();}" style="width:160px" />
-            <button class="chip" onclick="STATE.alt.assetSearch=document.getElementById('altAssetQ').value;renderApp()">🔍</button>
-            ${as.assetSearch ? `<button class="chip" onclick="STATE.alt.assetSearch='';renderApp()">✕</button>` : ""}
-            <label style="font-size:11.5px"><input type="checkbox" ${as.includeDestroyed ? "checked" : ""} onchange="STATE.alt.includeDestroyed=this.checked;renderApp()" /> ${t("含已销毁", "Include Destroyed")}</label>
+            <input id="altAssetQ" placeholder="${t("搜索资源名/路径/类型...", "Filter assets...")}" value="${esc(as.assetSearch)}" onkeydown="if(event.key==='Enter'){STATE.alt.assetSearch=this.value;renderAltAssetsSub(document.getElementById('altSubView'),${curSeq});}" style="width:160px" />
+            <button class="chip" onclick="STATE.alt.assetSearch=document.getElementById('altAssetQ').value;renderAltAssetsSub(document.getElementById('altSubView'),${curSeq})">🔍</button>
+            ${as.assetSearch ? `<button class="chip" onclick="STATE.alt.assetSearch='';renderAltAssetsSub(document.getElementById('altSubView'),${curSeq})">✕</button>` : ""}
+            <label style="font-size:11.5px"><input type="checkbox" ${as.includeDestroyed ? "checked" : ""} onchange="STATE.alt.includeDestroyed=this.checked;renderAltAssetsSub(document.getElementById('altSubView'),${curSeq})" /> ${t("含已销毁", "Include Destroyed")}</label>
           </div>
         </div>
         <div class="scroll-box" style="max-height:540px">
@@ -2389,18 +2496,22 @@ async function inspectAltAsset(runtimeIdStr, curSeq) {
   const o = d.object, fc = o.first_load_cause, w = d.why_not_unloaded;
   const tab = STATE.alt.detailTab;
 
+  const fmtEntityRef = (kind, id) => kind === "RuntimeAsset"
+    ? `<a href="javascript:void(0)" style="color:#fbbf24;text-decoration:underline" onclick="inspectAltAsset('${esc(id)}',${curSeq})">${esc(kind)}#${esc(id)}</a>`
+    : `${esc(kind)}#${esc(id)}`;
+
   let subHtml = "";
   if (tab === "holds") {
     subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Edge</th><th>Source</th><th>Semantic / Reason</th><th>From Seq</th></tr></thead><tbody>
-      ${d.current_incoming_holds.map(e => `<tr><td><code>#${esc(e.edge_id)}</code></td><td>${esc(e.source_kind)}#${esc(e.source_id)}</td><td><span class="badge b-raw">${esc(e.semantic)}</span> ${esc(e.reason)}</td><td style="white-space:nowrap">seq ${e.valid_from_seq}</td></tr>`).join("") || `<tr><td colspan="4" style="color:var(--muted)">No active incoming holds at seq=${curSeq}</td></tr>`}
+      ${d.current_incoming_holds.map(e => `<tr><td><code>#${esc(e.edge_id)}</code></td><td>${fmtEntityRef(e.source_kind, e.source_id)}</td><td><span class="badge b-raw">${esc(e.semantic)}</span> ${esc(e.reason)}</td><td style="white-space:nowrap">seq ${e.valid_from_seq}</td></tr>`).join("") || `<tr><td colspan="4" style="color:var(--muted)">No active incoming holds at seq=${curSeq}</td></tr>`}
     </tbody></table></div>`;
   } else if (tab === "history") {
     subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Edge</th><th>Holder</th><th>State</th><th>[From, To)</th></tr></thead><tbody>
-      ${d.historical_holds.map(e => `<tr><td><code>#${esc(e.edge_id)}</code></td><td>${esc(e.source_kind)}#${esc(e.source_id)}</td><td>${esc(e.state)}</td><td style="white-space:nowrap">[${e.valid_from_seq}, ${e.valid_to_seq ?? "∞"})</td></tr>`).join("")}
+      ${d.historical_holds.map(e => `<tr><td><code>#${esc(e.edge_id)}</code></td><td>${fmtEntityRef(e.source_kind, e.source_id)}</td><td>${esc(e.state)}</td><td style="white-space:nowrap">[${e.valid_from_seq}, ${e.valid_to_seq ?? "∞"})</td></tr>`).join("")}
     </tbody></table></div>`;
   } else if (tab === "deps") {
     subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Target</th><th>Semantic</th><th>Slot / Evidence</th></tr></thead><tbody>
-      ${d.outgoing_dependencies.concat(d.catalog_dependencies).map(e => `<tr><td>${esc(e.target_kind)}#${esc(e.target_id)}</td><td><span class="badge ${e.semantic === 'CatalogDependency' ? 'b-warn' : 'b-omem'}">${esc(e.semantic)}</span></td><td>${esc(e.slot || "-")} · ${esc(e.evidence)}</td></tr>`).join("") || `<tr><td colspan="3" style="color:var(--muted)">No outgoing dependencies</td></tr>`}
+      ${d.outgoing_dependencies.concat(d.catalog_dependencies).map(e => `<tr><td>${fmtEntityRef(e.target_kind, e.target_id)}</td><td><span class="badge ${e.semantic === 'CatalogDependency' ? 'b-warn' : 'b-omem'}">${esc(e.semantic)}</span></td><td>${esc(e.slot || "-")} · ${esc(e.evidence)}</td></tr>`).join("") || `<tr><td colspan="3" style="color:var(--muted)">No outgoing dependencies</td></tr>`}
     </tbody></table></div>`;
   } else if (tab === "ops") {
     subHtml = `<div class="scroll-box" style="max-height:190px"><table class="data"><thead><tr><th>Op</th><th>Stage</th><th>Mode</th><th>Seq</th></tr></thead><tbody>
@@ -2638,13 +2749,18 @@ async function renderAltCompareView(container) {
 
 function setupHiDpiCanvas(cv, overrideHeight) {
   const dpr = window.devicePixelRatio || 1;
-  const w = Math.max(cv.clientWidth || 600, 300);
-  const h = overrideHeight || Number(cv.getAttribute("height") || 220);
+  const w = Math.max(Math.floor(cv.clientWidth || cv.parentElement?.clientWidth || 600), 300);
+  if (!cv.dataset.cssHeight) {
+    cv.dataset.cssHeight = String(Number(cv.getAttribute("height") || 220));
+  }
+  const h = overrideHeight || Number(cv.dataset.cssHeight) || 220;
   cv.style.height = h + "px";
-  cv.width = w * dpr;
-  cv.height = h * dpr;
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (cv.width !== targetW) cv.width = targetW;
+  if (cv.height !== targetH) cv.height = targetH;
   const ctx = cv.getContext("2d");
-  ctx.scale(dpr, dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w, h };
 }
 
@@ -2656,11 +2772,15 @@ function drawBrushableFrameTimeline(cv, timeline) {
   const maxMs = Math.max(35, ...timeline.map(p => p.frame_ms));
 
   let dragStartIdx = null, dragCurIdx = null;
+  let curW = 0, curH = 0, curPw = 0, curPh = 0;
   const render = () => {
+    const { ctx, w, h } = setupHiDpiCanvas(cv);
+    curW = w; curH = h;
+    curPw = w - padL - padR; curPh = h - padT - padB;
     ctx.clearRect(0, 0, w, h);
     [16.67, 33.33].forEach((ms, i) => {
-      const y = padT + ph * (1 - ms / maxMs);
-      if (y >= padT && y <= padT + ph) {
+      const y = padT + curPh * (1 - ms / maxMs);
+      if (y >= padT && y <= padT + curPh) {
         ctx.strokeStyle = i === 0 ? "rgba(34,197,94,0.38)" : "rgba(239,68,68,0.38)";
         ctx.setLineDash([4, 4]);
         ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
@@ -2670,12 +2790,12 @@ function drawBrushableFrameTimeline(cv, timeline) {
       }
     });
 
-    const bw = pw / timeline.length;
+    const bw = curPw / timeline.length;
     timeline.forEach((p, i) => {
       const x = padL + i * bw;
-      const bh = Math.max(2, (p.frame_ms / maxMs) * ph);
+      const bh = Math.max(2, (p.frame_ms / maxMs) * curPh);
       ctx.fillStyle = p.is_big_jank ? "#ef4444" : (p.is_jank ? "#f59e0b" : (p.frame_ms > 16.9 ? "#eab308" : "#22c55e"));
-      ctx.fillRect(x, padT + ph - bh, Math.max(1, bw - 1), bh);
+      ctx.fillRect(x, padT + curPh - bh, Math.max(1, bw - 1), bh);
       if (p.has_gc_collect || p.gc_alloc_bytes >= 4096) {
         ctx.fillStyle = "#c084fc";
         ctx.beginPath(); ctx.arc(x + bw / 2, padT + 5, 2.5, 0, Math.PI * 2); ctx.fill();
@@ -2685,25 +2805,18 @@ function drawBrushableFrameTimeline(cv, timeline) {
     if (dragStartIdx !== null && dragCurIdx !== null) {
       const a = Math.min(dragStartIdx, dragCurIdx), b = Math.max(dragStartIdx, dragCurIdx);
       ctx.fillStyle = "rgba(56,189,248,0.28)";
-      ctx.fillRect(padL + a * bw, padT, (b - a + 1) * bw, ph);
+      ctx.fillRect(padL + a * bw, padT, (b - a + 1) * bw, curPh);
     }
   };
   render();
+  window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
 
   const xToPos = ev => {
     const r = cv.getBoundingClientRect();
     const rx = ev.clientX - r.left - padL;
-    return Math.max(0, Math.min(timeline.length - 1, Math.floor((rx / pw) * timeline.length)));
+    return Math.max(0, Math.min(timeline.length - 1, Math.floor((rx / Math.max(1, curPw)) * timeline.length)));
   };
-  cv.onmousedown = ev => { dragStartIdx = xToPos(ev); dragCurIdx = dragStartIdx; render(); };
-  cv.onmousemove = ev => {
-    const idx = xToPos(ev);
-    const p = timeline[idx];
-    if (p) showTip(ev, `Frame #${p.frame_index}\nTotal: ${p.frame_ms.toFixed(2)} ms (Main ${p.main_busy_ms.toFixed(2)} ms, Render ${p.render_busy_ms.toFixed(2)} ms)\nGC.Alloc: ${fmtBytes(p.gc_alloc_bytes)}${p.is_jank ? "\n⚠ JANK FRAME" : ""}`);
-    if (dragStartIdx !== null) { dragCurIdx = idx; render(); }
-  };
-  cv.onmouseleave = hideTip;
-  cv.onmouseup = () => {
+  const finishDrag = () => {
     if (dragStartIdx !== null && dragCurIdx !== null) {
       const f1 = timeline[Math.min(dragStartIdx, dragCurIdx)].frame_index;
       const f2 = timeline[Math.max(dragStartIdx, dragCurIdx)].frame_index;
@@ -2712,6 +2825,16 @@ function drawBrushableFrameTimeline(cv, timeline) {
       setRawFrameRange(`${f1}..${f2}`);
     }
   };
+  cv.onmousedown = ev => { if (ev.button !== 0) return; dragStartIdx = xToPos(ev); dragCurIdx = dragStartIdx; render(); };
+  cv.onmousemove = ev => {
+    const idx = xToPos(ev);
+    const p = timeline[idx];
+    if (p) showTip(ev, `Frame #${p.frame_index}\nTotal: ${p.frame_ms.toFixed(2)} ms (Main ${p.main_busy_ms.toFixed(2)} ms, Render ${p.render_busy_ms.toFixed(2)} ms)\nGC.Alloc: ${fmtBytes(p.gc_alloc_bytes)}${p.is_jank ? "\n⚠ JANK FRAME" : ""}`);
+    if (dragStartIdx !== null) { dragCurIdx = idx; render(); }
+  };
+  cv.onmouseleave = hideTip;
+  cv.onmouseup = finishDrag;
+  registerWindowListener("mouseup", () => { if (dragStartIdx !== null) finishDrag(); });
 }
 
 function drawHistogramAndBoxPlot(cv, d) {
@@ -2820,7 +2943,7 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     const dynH = Math.max(210, maxD * (rowH + 2) + 14);
     const { ctx, w, h } = setupHiDpiCanvas(cv, dynH);
     boxes = [];
-    const hl = (STATE.raw.flameSearch || "").trim().toLowerCase();
+    const hl = isDiff ? "" : (STATE.raw.flameSearch || "").trim().toLowerCase();
     const totVal = n => isDiff ? Math.max(n.right_avg_ms, n.left_avg_ms, 0.0001) : Math.max(n.total_ms, 0.0001);
 
     function walk(node, x, width, depth) {
@@ -2850,6 +2973,7 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     walk(cur, 2, w - 4, 0);
   };
   render();
+  window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
 
   if (resetBtn) resetBtn.onclick = () => { hideTip(); stack = [rootNode]; render(); };
   if (searchInp) searchInp.oninput = () => { STATE.raw.flameSearch = searchInp.value; render(); };
@@ -2866,11 +2990,19 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     if (isDiff) {
       showTip(ev, `${n.name} [${n.category}]\nLeft: ${n.left_avg_ms.toFixed(3)} ms/f -> Right: ${n.right_avg_ms.toFixed(3)} ms/f\nTotal Δ: ${n.delta_avg_ms >= 0 ? '+' : ''}${n.delta_avg_ms.toFixed(3)} ms/f (${n.delta_pct.toFixed(1)}%)\nSelf Δ: ${n.delta_self_avg_ms >= 0 ? '+' : ''}${n.delta_self_avg_ms.toFixed(3)} ms/f`);
     } else {
-      showTip(ev, `${n.name} [${n.category}]\nTotal: ${n.total_ms.toFixed(2)} ms (${n.avg_frame_ms.toFixed(3)} ms/f)\nSelf: ${n.self_ms.toFixed(2)} ms (${(n.self_avg_frame_ms || 0).toFixed(3)} ms/f) · Calls: ${n.calls}\nGC.Alloc: ${fmtBytes(n.gc_alloc_bytes)}`);
+      showTip(ev, `${n.name} [${n.category}]\nTotal: ${n.total_ms.toFixed(2)} ms (${n.avg_frame_ms.toFixed(3)} ms/f)\nSelf: ${n.self_ms.toFixed(2)} ms (${(n.self_avg_frame_ms || 0).toFixed(3)} ms/f) · Calls: ${n.calls}\nGC.Alloc: ${fmtBytes(n.gc_alloc_bytes)}\n(Click: Zoom · Right-Click: Back · Double-Click: Sandwich)`);
     }
   };
   cv.onmouseleave = hideTip;
   cv.onclick = ev => { hideTip(); const b = hit(ev); if (b && b.node.children && b.node.children.length) { stack.push(b.node); render(); } };
+  cv.ondblclick = ev => {
+    if (isDiff) return;
+    hideTip();
+    const b = hit(ev);
+    if (b && b.node && b.node.name && b.node.name !== "All Selected Frames") {
+      jumpRawToSandwich(b.node.name);
+    }
+  };
   cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); render(); } };
 }
 
@@ -2927,6 +3059,7 @@ function mountSwimlaneCanvas(cv, data) {
     }
   };
   render();
+  window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
 
   const btnIn = document.getElementById("swimZoomIn"), btnOut = document.getElementById("swimZoomOut"), btnRst = document.getElementById("swimReset");
   if (btnIn) btnIn.onclick = () => { viewDur = Math.max(0.05, viewDur * 0.65); render(); };
@@ -2943,11 +3076,13 @@ function mountSwimlaneCanvas(cv, data) {
     viewStart = Math.max(0, anchor - ratio * viewDur);
     render();
   };
-  cv.onmousedown = ev => { dragging = true; lastX = ev.clientX; };
-  window.addEventListener("mouseup", () => { dragging = false; });
+  let dragMoved = false;
+  cv.onmousedown = ev => { if (ev.button !== 0) return; dragging = true; dragMoved = false; lastX = ev.clientX; };
+  registerWindowListener("mouseup", () => { dragging = false; });
   cv.onmousemove = ev => {
     if (dragging) {
       const dx = ev.clientX - lastX; lastX = ev.clientX;
+      if (Math.abs(dx) > 2) dragMoved = true;
       viewStart = Math.max(0, viewStart - (dx / Math.max(1, cv.clientWidth - 156)) * viewDur);
       render();
       return;
@@ -2957,13 +3092,23 @@ function mountSwimlaneCanvas(cv, data) {
     const hit = spanBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
     if (hit) {
       const s = hit.sp;
-      showTip(ev, `${s.marker_name} [${s.category}]\nStart: +${s.start_ms.toFixed(3)} ms · Dur: ${s.duration_ms.toFixed(3)} ms (Self ${s.self_ms.toFixed(3)} ms)${s.gc_alloc_bytes ? "\nGC.Alloc: " + fmtBytes(s.gc_alloc_bytes) : ""}${s.related_object ? "\nObject: " + s.related_object : ""}`);
+      showTip(ev, `${s.marker_name} [${s.category}]\nStart: +${s.start_ms.toFixed(3)} ms · Dur: ${s.duration_ms.toFixed(3)} ms (Self ${s.self_ms.toFixed(3)} ms)${s.gc_alloc_bytes ? "\nGC.Alloc: " + fmtBytes(s.gc_alloc_bytes) : ""}${s.related_object ? "\nObject: " + s.related_object : ""}\n(Click span to inspect Sandwich)`);
     } else hideTip();
+  };
+  cv.onclick = ev => {
+    if (dragMoved) return;
+    const r = cv.getBoundingClientRect();
+    const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    const hit = spanBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+    if (hit && hit.sp && hit.sp.marker_name) {
+      hideTip();
+      jumpRawToSandwich(hit.sp.marker_name);
+    }
   };
   cv.onmouseleave = hideTip;
 }
 
-function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn) {
+function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick) {
   if (!cv || !root) return;
   let stack = [root], rects = [];
   const weight = n => isDiff ? Math.max(Math.abs(n.delta_bytes || 0), 1) : Math.max(n.retained_bytes || 0, 1);
@@ -3032,6 +3177,7 @@ function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn) {
     });
   };
   render();
+  window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
   if (resetBtn) resetBtn.onclick = () => { hideTip(); stack = [root]; render(); };
 
   const hit = ev => {
@@ -3043,11 +3189,21 @@ function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn) {
     const r = hit(ev);
     if (!r) return hideTip();
     const n = r.node;
-    if (isDiff) showTip(ev, `${n.name} (${n.status || "Summary"})\nCount: ${n.count_a || 0} -> ${n.count_b || 0} (${(n.delta_count || 0) >= 0 ? '+' : ''}${n.delta_count || 0})\nSize: ${fmtBytes(n.bytes_a)} -> ${fmtBytes(n.bytes_b)}\nDelta: ${fmtSignedBytes(n.delta_bytes)}`);
-    else showTip(ev, `${n.name}\nType: ${n.type_name}\nRetained: ${fmtBytes(n.retained_bytes)}\nShallow: ${fmtBytes(n.shallow_bytes)}${n.children && n.children.length ? "\n(Click to drill down)" : ""}`);
+    if (isDiff) showTip(ev, `${n.name} (${n.status || "Summary"})\nCount: ${n.count_a || 0} -> ${n.count_b || 0} (${(n.delta_count || 0) >= 0 ? '+' : ''}${n.delta_count || 0})\nSize: ${fmtBytes(n.bytes_a)} -> ${fmtBytes(n.bytes_b)}\nDelta: ${fmtSignedBytes(n.delta_bytes)}${onLeafClick ? "\n(Click to inspect in Target B)" : ""}`);
+    else showTip(ev, `${n.name}\nType: ${n.type_name}\nRetained: ${fmtBytes(n.retained_bytes)}\nShallow: ${fmtBytes(n.shallow_bytes)}${n.children && n.children.length ? "\n(Click to drill down)" : (onLeafClick ? "\n(Click to inspect node)" : "")}`);
   };
   cv.onmouseleave = hideTip;
-  cv.onclick = ev => { hideTip(); const r = hit(ev); if (r && r.node.children && r.node.children.length) { stack.push(r.node); render(); } };
+  cv.onclick = ev => {
+    hideTip();
+    const r = hit(ev);
+    if (!r) return;
+    if (r.node.children && r.node.children.length) {
+      stack.push(r.node);
+      render();
+    } else if (onLeafClick) {
+      onLeafClick(r.node);
+    }
+  };
   cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); render(); } };
 }
 
@@ -3217,7 +3373,11 @@ window.addEventListener("hashchange", () => {
 let __resizeTimer = null;
 window.addEventListener("resize", () => {
   clearTimeout(__resizeTimer);
-  __resizeTimer = setTimeout(() => { renderApp(); }, 220);
+  __resizeTimer = setTimeout(() => {
+    for (const fn of window.__canvasRedraws) {
+      try { fn(); } catch (_) {}
+    }
+  }, 150);
 });
 
 (async function boot() {
