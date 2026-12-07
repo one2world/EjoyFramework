@@ -84,6 +84,7 @@ const STATE = {
     selectedRuntimeId: null,
     detailTab: "holds", // "holds" | "history" | "deps" | "ops" | "mem"
     simReport: null,
+    simOwnerId: null,
     compLeft: "",
     compRight: "",
   },
@@ -218,11 +219,54 @@ async function switchModule(mod, viewOverride, artifactIdOverride) {
   await renderApp();
 }
 
+function resetArtifactLocalState(mod) {
+  if (mod === "raw") {
+    Object.assign(STATE.raw, {
+      frameRange: "",
+      threadFilter: "",
+      categoryFilter: "",
+      parentFilter: "",
+      flameSearch: "",
+      sandwichFocus: "",
+      markerSearch: "",
+      swimStart: null,
+      swimEnd: null,
+    });
+  } else if (mod === "omem") {
+    Object.assign(STATE.omem, {
+      offset: 0,
+      selectedIdx: null,
+      search: "",
+      classFilter: "",
+    });
+  } else if (mod === "snap") {
+    Object.assign(STATE.snap, {
+      offset: 0,
+      selectedNode: null,
+      uoSearch: "",
+    });
+  } else if (mod === "alt") {
+    Object.assign(STATE.alt, {
+      seq: null,
+      selectedRuntimeId: null,
+      simReport: null,
+      simOwnerId: null,
+      assetSearch: "",
+      includeDestroyed: false,
+    });
+  }
+}
+
 function switchModuleView(view, artifactId) {
   hideTip();
   const ms = STATE[STATE.module];
   ms.view = view;
-  if (artifactId) ms.activeId = artifactId;
+  if (artifactId && artifactId !== ms.activeId) {
+    resetArtifactLocalState(STATE.module);
+    ms.activeId = artifactId;
+  } else if (artifactId) {
+    ms.activeId = artifactId;
+  }
   syncHash();
   renderApp();
 }
@@ -289,7 +333,7 @@ async function renderRawWorkspace(app) {
   const pickerHtml = (rs.view === "analyze" && arts.length) ? `
     <div class="chip-row">
       <span style="color:var(--muted);font-size:12px">${t("当前 .raw 帧流:", "Active .raw:")}</span>
-      <select onchange="STATE.raw.activeId=this.value;STATE.raw.frameRange='';STATE.raw.swimStart=null;STATE.raw.swimEnd=null;syncHash();renderApp()" style="font-weight:600;min-width:250px">
+      <select onchange="resetArtifactLocalState('raw');STATE.raw.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:250px">
         ${arts.filter(a => a.blob_available).map(a => {
           const m = a.payload || {};
           return `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.activeId ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)} · ${m.frame_count || 0}f · ${(m.avg_fps || 0).toFixed(1)} FPS)</option>`;
@@ -333,6 +377,30 @@ async function renderRawWorkspace(app) {
   }
 }
 
+function setRawFrameRange(range) {
+  STATE.raw.frameRange = (range || "").trim();
+  STATE.raw.swimStart = null;
+  STATE.raw.swimEnd = null;
+  syncHash();
+  renderApp();
+}
+
+function clearRawFilters() {
+  STATE.raw.frameRange = "";
+  STATE.raw.threadFilter = "";
+  STATE.raw.categoryFilter = "";
+  STATE.raw.parentFilter = "";
+  STATE.raw.swimStart = null;
+  STATE.raw.swimEnd = null;
+  syncHash();
+  renderApp();
+}
+
+function toggleRawThreadFilter(threadName) {
+  STATE.raw.threadFilter = (STATE.raw.threadFilter === threadName) ? "" : threadName;
+  renderApp();
+}
+
 function openRawSelfFrameCompare(artId) {
   const art = STATE.raw.artifacts.find(a => a.artifact_id === artId);
   const totalF = (art && art.payload && art.payload.frame_count) ? art.payload.frame_count : 60;
@@ -370,7 +438,7 @@ async function renderRawAnalyzeView(container, artId) {
         <div class="panel-hdr">
           <h3 class="panel-title">${t("逐帧耗时刷选时间轴 (按住左键拖拽框选帧子区间联动重算)", "Brushable Frame Timeline (Drag bars to slice frames)")} [#${d.frame_start_index}..#${d.frame_end_index}]</h3>
           <div class="chip-row">
-            ${rs.frameRange ? `<button class="btn btn-primary" onclick="STATE.raw.frameRange='';syncHash();renderApp()">✕ ${t("重置帧区间", "Reset Slice")} (${esc(rs.frameRange)})</button>` : `<span style="color:var(--muted);font-size:11.5px">${t("绿≤16.8ms · 黄>16.8ms · 橙=Jank · 红=BigJank · 紫点=GC", "Green≤16.8ms · Amber=Jank · Red=BigJank · Purple=GC")}</span>`}
+            ${rs.frameRange ? `<button class="btn btn-primary" onclick="setRawFrameRange('')">✕ ${t("重置帧区间", "Reset Slice")} (${esc(rs.frameRange)})</button>` : `<span style="color:var(--muted);font-size:11.5px">${t("绿≤16.8ms · 黄>16.8ms · 橙=Jank · 红=BigJank · 紫点=GC", "Green≤16.8ms · Amber=Jank · Red=BigJank · Purple=GC")}</span>`}
           </div>
         </div>
         <canvas id="cvFrameTimeline" class="viz" height="155"></canvas>
@@ -392,10 +460,11 @@ async function renderRawAnalyzeView(container, artId) {
           <button class="${rs.flameMode === 'sandwich' ? 'active' : ''}" onclick="STATE.raw.flameMode='sandwich';renderApp()">🥪 4. Sandwich ${t("三明治调用溯源", "Caller/Callee")}</button>
         </div>
         <div class="chip-row">
-          <input placeholder="${t("帧区间 10..40", "Frames 10..40")}" value="${esc(rs.frameRange)}" style="width:125px" onchange="STATE.raw.frameRange=this.value;syncHash();renderApp()" />
-          <input placeholder="${t("线程 Main/Render", "Thread Main/Render")}" value="${esc(rs.threadFilter)}" style="width:142px" onchange="STATE.raw.threadFilter=this.value;renderApp()" />
-          <input placeholder="${t("分类 Render/UI", "Category Render/UI")}" value="${esc(rs.categoryFilter)}" style="width:136px" onchange="STATE.raw.categoryFilter=this.value;renderApp()" />
-          <input placeholder="${t("父节点 Parent...", "Parent marker...")}" value="${esc(rs.parentFilter)}" style="width:142px" onchange="STATE.raw.parentFilter=this.value;renderApp()" />
+          <input placeholder="${t("帧区间 10..40", "Frames 10..40")}" value="${esc(rs.frameRange)}" style="width:120px" onchange="setRawFrameRange(this.value)" />
+          <input placeholder="${t("线程 Main/Render", "Thread Main/Render")}" value="${esc(rs.threadFilter)}" style="width:136px" onchange="STATE.raw.threadFilter=this.value.trim();renderApp()" />
+          <input placeholder="${t("分类 Render/UI", "Category Render/UI")}" value="${esc(rs.categoryFilter)}" style="width:130px" onchange="STATE.raw.categoryFilter=this.value.trim();renderApp()" />
+          <input placeholder="${t("父节点 Parent...", "Parent marker...")}" value="${esc(rs.parentFilter)}" style="width:136px" onchange="STATE.raw.parentFilter=this.value.trim();renderApp()" />
+          ${(rs.frameRange || rs.threadFilter || rs.categoryFilter || rs.parentFilter) ? `<button class="chip active" onclick="clearRawFilters()">✕ ${t("清空筛选", "Clear")}</button>` : ""}
         </div>
       </div>
       <div id="cpuFlameBox"></div>
@@ -430,7 +499,7 @@ async function renderRawAnalyzeView(container, artId) {
       <div class="panel">
         <h3 class="panel-title" style="margin-bottom:10px">🧵 ${t("活跃线程负载 & GC.Alloc 分配热点", "Active Threads & GC.Alloc Hotspots")}</h3>
         <div class="scroll-box" style="max-height:155px;margin-bottom:10px"><table class="data"><thead><tr><th>Thread</th><th>Group</th><th>Busy ms/f</th><th>Wait ms/f</th><th>Max Busy</th><th>GC</th></tr></thead><tbody>
-          ${(res.threads || []).map(th => `<tr class="clickable" onclick="STATE.raw.threadFilter=${JSON.stringify(th.thread_name).replace(/"/g, '&quot;')};renderApp()">
+          ${(res.threads || []).map(th => `<tr class="clickable ${rs.threadFilter === th.thread_name ? 'selected-row' : ''}" onclick="toggleRawThreadFilter(${JSON.stringify(th.thread_name).replace(/"/g, '&quot;')})">
             <td><code class="cell-trunc" style="max-width:140px">${esc(th.thread_name)}</code></td><td>${esc(th.group_name || "-")}</td>
             <td style="white-space:nowrap"><strong>${th.avg_busy_ms.toFixed(2)} ms</strong></td><td style="white-space:nowrap;color:var(--muted)">${th.avg_wait_ms.toFixed(2)} ms</td>
             <td style="white-space:nowrap">${th.max_busy_ms.toFixed(2)} ms</td><td style="white-space:nowrap">${th.gc_alloc_bytes > 0 ? fmtBytes(th.gc_alloc_bytes) : "-"}</td>
@@ -605,13 +674,13 @@ async function renderRawCompareView(container) {
     <div class="panel">
       <div class="chip-row" style="gap:10px">
         <label>Baseline A (.raw):</label>
-        <select id="selCpuA">${rawArts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
-        <input id="inpFramesA" placeholder="${t("帧段A 如 1..40", "Frames A e.g. 1..40")}" value="${esc(rs.compFramesA)}" style="width:128px" />
+        <select id="selCpuA" onchange="STATE.raw.compLeft=this.value;STATE.raw.compFramesA='';renderApp()">${rawArts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <input id="inpFramesA" placeholder="${t("帧段A 如 1..40", "Frames A e.g. 1..40")}" value="${esc(rs.compFramesA)}" style="width:128px" onkeydown="if(event.key==='Enter'){STATE.raw.compFramesA=this.value.trim();renderApp();}" />
         <label>Target B (.raw):</label>
-        <select id="selCpuB">${rawArts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
-        <input id="inpFramesB" placeholder="${t("帧段B 如 41..85", "Frames B e.g. 41..85")}" value="${esc(rs.compFramesB)}" style="width:128px" />
-        <label><input type="checkbox" id="chkCpuUnch" ${rs.compShowUnchanged ? "checked" : ""} /> Show Unchanged</label>
-        <button class="btn btn-primary" onclick="STATE.raw.compLeft=document.getElementById('selCpuA').value;STATE.raw.compRight=document.getElementById('selCpuB').value;STATE.raw.compFramesA=document.getElementById('inpFramesA').value;STATE.raw.compFramesB=document.getElementById('inpFramesB').value;STATE.raw.compShowUnchanged=document.getElementById('chkCpuUnch').checked;renderApp()">${t("执行对比", "Compare")}</button>
+        <select id="selCpuB" onchange="STATE.raw.compRight=this.value;STATE.raw.compFramesB='';renderApp()">${rawArts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <input id="inpFramesB" placeholder="${t("帧段B 如 41..85", "Frames B e.g. 41..85")}" value="${esc(rs.compFramesB)}" style="width:128px" onkeydown="if(event.key==='Enter'){STATE.raw.compFramesB=this.value.trim();renderApp();}" />
+        <label><input type="checkbox" id="chkCpuUnch" ${rs.compShowUnchanged ? "checked" : ""} onchange="STATE.raw.compShowUnchanged=this.checked;renderApp()" /> Show Unchanged</label>
+        <button class="btn btn-primary" onclick="STATE.raw.compLeft=document.getElementById('selCpuA').value;STATE.raw.compRight=document.getElementById('selCpuB').value;STATE.raw.compFramesA=document.getElementById('inpFramesA').value.trim();STATE.raw.compFramesB=document.getElementById('inpFramesB').value.trim();STATE.raw.compShowUnchanged=document.getElementById('chkCpuUnch').checked;renderApp()">${t("执行对比", "Compare")}</button>
       </div>
     </div>
     <div id="rawCompBox"></div>`;
@@ -650,8 +719,10 @@ async function renderRawCompareView(container) {
 
 async function renderRawArchiveAndGateView(container) {
   const rs = STATE.raw;
+  const trendQ = new URLSearchParams({ format: "raw", last: "30" });
+  if (rs.filterScene) trendQ.set("scene", rs.filterScene);
   const [trends, defaultBudget] = await Promise.all([
-    apiGet("/api/trends/format?format=raw&last=30"),
+    apiGet(`/api/trends/format?${trendQ.toString()}`),
     apiGet("/api/budget/default?format=raw"),
   ]);
   const pts = trends.points || [];
@@ -661,7 +732,8 @@ async function renderRawArchiveAndGateView(container) {
       <div class="panel-hdr">
         <h3 class="panel-title">⚡ ${t("CPU Profiler (.raw) 独立录制记录表", "CPU Profiler (.raw) Captures")} (${rs.artifacts.length})</h3>
         <div class="chip-row">
-          <input placeholder="${t("按场景过滤...", "Filter scene...")}" value="${esc(rs.filterScene)}" onchange="STATE.raw.filterScene=this.value;refreshFormatArtifacts('raw').then(renderApp)" />
+          <input placeholder="${t("按场景过滤...", "Filter scene...")}" value="${esc(rs.filterScene)}" onchange="STATE.raw.filterScene=this.value.trim();refreshFormatArtifacts('raw').then(renderApp)" />
+          ${rs.filterScene ? `<button class="chip" onclick="STATE.raw.filterScene='';refreshFormatArtifacts('raw').then(renderApp)">✕</button>` : ""}
           <button class="btn btn-primary" onclick="openCaptureModal('raw')">+ ${t("录制 / 导入 .raw", "Capture / Import .raw")}</button>
         </div>
       </div>
@@ -745,7 +817,7 @@ async function renderOmemWorkspace(app) {
   const pickerHtml = (os.view === "analyze" && arts.length) ? `
     <div class="chip-row">
       <span style="color:var(--muted);font-size:12px">${t("当前 .omem 样本:", "Active .omem:")}</span>
-      <select onchange="STATE.omem.activeId=this.value;STATE.omem.offset=0;STATE.omem.selectedIdx=null;syncHash();renderApp()" style="font-weight:600;min-width:250px">
+      <select onchange="resetArtifactLocalState('omem');STATE.omem.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:250px">
         ${arts.filter(a => a.blob_available).map(a => {
           const o = a.payload || {};
           return `<option value="${esc(a.artifact_id)}" ${a.artifact_id === os.activeId ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)} · ${(o.unity_objects_count || 0).toLocaleString()} objs · ${fmtBytes(o.total_tracked_bytes || 0)})</option>`;
@@ -815,7 +887,7 @@ async function renderOmemAnalyzeView(container, artId) {
           <div class="chip-row">
             <input id="omemSearchInp" placeholder="${t("搜索对象名/类名/ID...", "Search entries...")}" value="${esc(os.search)}" oninput="if(STATE.omem.mode==='duplicates'||STATE.omem.mode==='bundles'){STATE.omem.search=this.value;renderOmemLeft();}" onkeydown="if(event.key==='Enter'){STATE.omem.search=this.value;STATE.omem.offset=0;if(STATE.omem.mode==='roots'&&this.value)STATE.omem.mode='search';renderOmemLeft();}" style="width:195px" />
             <button class="btn" onclick="const v=document.getElementById('omemSearchInp').value;STATE.omem.search=v;STATE.omem.offset=0;if(STATE.omem.mode==='roots'&&v)STATE.omem.mode='search';renderOmemLeft()">${t("搜索", "Search")}</button>
-            ${os.search ? `<button class="chip" onclick="STATE.omem.search='';document.getElementById('omemSearchInp').value='';STATE.omem.offset=0;renderOmemLeft()">✕</button>` : ""}
+            <button id="omemClearSearchBtn" class="chip" style="display:${os.search ? 'inline-flex' : 'none'}" onclick="STATE.omem.search='';document.getElementById('omemSearchInp').value='';STATE.omem.offset=0;renderOmemLeft()">✕</button>
           </div>
         </div>
         <div id="omemLeftBox"></div>
@@ -858,6 +930,8 @@ async function renderOmemLeft() {
     const modes = ["roots", "orphans", "duplicates", "bundles", "search"];
     b.classList.toggle("active", modes[idx] === os.mode);
   });
+  const clrBtn = document.getElementById("omemClearSearchBtn");
+  if (clrBtn) clrBtn.style.display = os.search ? "inline-flex" : "none";
 
   if (os.mode === "roots") {
     let rows = "";
@@ -873,7 +947,7 @@ async function renderOmemLeft() {
           <td style="white-space:nowrap"><button class="chip" onclick="STATE.omem.mode='search';STATE.omem.classFilter=${JSON.stringify(cg.class_name).replace(/"/g, '&quot;')};STATE.omem.offset=0;renderOmemLeft()">${t("查看全部", "All")} ${cg.count}</button></td>
         </tr>`;
         for (const it of cg.items.slice(0, 12)) {
-          rows += `<tr class="clickable ${os.selectedIdx === it.index ? 'selected-row' : ''}" onclick="inspectOmemEntry('${esc(artId)}','#${it.index}')">
+          rows += `<tr data-idx="${it.index}" class="clickable ${os.selectedIdx === it.index ? 'selected-row' : ''}" onclick="inspectOmemEntry('${esc(artId)}','#${it.index}')">
             <td style="padding-left:30px"><code>#${it.index}</code> <span class="cell-trunc" style="max-width:210px" title="${esc(it.name)}">${esc(it.name || "<unnamed>")}</span></td>
             <td>${esc(it.class_name)}</td>
             <td style="white-space:nowrap"><strong>${fmtBytes(it.bytes)}</strong></td>
@@ -899,7 +973,7 @@ async function renderOmemLeft() {
       ${os.classFilter && os.mode === 'search' ? `<div style="margin-bottom:8px"><span class="badge b-omem">Class = ${esc(os.classFilter)}</span> <button class="chip" onclick="STATE.omem.classFilter='';STATE.omem.offset=0;renderOmemLeft()">✕ Clear Class</button></div>` : ""}
       <div class="scroll-box" style="max-height:515px">
         <table class="data"><thead><tr><th>Object</th><th>Class</th><th>Size</th><th>Reason</th><th>InRefs</th></tr></thead><tbody>
-          ${sres.items.map(it => `<tr class="clickable ${os.selectedIdx === it.index ? 'selected-row' : ''}" onclick="inspectOmemEntry('${esc(artId)}','#${it.index}')">
+          ${sres.items.map(it => `<tr data-idx="${it.index}" class="clickable ${os.selectedIdx === it.index ? 'selected-row' : ''}" onclick="inspectOmemEntry('${esc(artId)}','#${it.index}')">
             <td><code>#${it.index}</code> <span class="cell-trunc" style="max-width:190px" title="${esc(it.name)}">${esc(it.name || "<unnamed>")}</span></td>
             <td><code>${esc(it.class_name)}</code></td>
             <td style="white-space:nowrap"><strong>${fmtBytes(it.bytes)}</strong></td>
@@ -925,17 +999,30 @@ async function renderOmemLeft() {
     const q = (os.search || "").toLowerCase();
     const sfs = deep.serialized_files.filter(s => !q || s.bundle_name.toLowerCase().includes(q));
     wrap.innerHTML = `<div class="scroll-box" style="max-height:560px"><table class="data"><thead><tr><th>AssetBundle / SerializedFile</th><th>Header Size</th><th>Out Refs</th></tr></thead><tbody>
-      ${sfs.map(s => `<tr class="clickable" onclick="inspectOmemEntry('${esc(artId)}','#${s.entry_index}')"><td title="${esc(s.bundle_name)}"><code class="cell-trunc" style="max-width:340px">${esc(s.bundle_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(s.header_bytes)}</strong></td><td style="white-space:nowrap">${s.outgoing_refs_count}</td></tr>`).join("")}
+      ${sfs.map(s => `<tr data-idx="${s.entry_index}" class="clickable ${os.selectedIdx === s.entry_index ? 'selected-row' : ''}" onclick="inspectOmemEntry('${esc(artId)}','#${s.entry_index}')"><td title="${esc(s.bundle_name)}"><code class="cell-trunc" style="max-width:340px">${esc(s.bundle_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(s.header_bytes)}</strong></td><td style="white-space:nowrap">${s.outgoing_refs_count}</td></tr>`).join("")}
     </tbody></table></div>`;
   }
 }
 
+let __inspectOmemEpoch = 0;
 async function inspectOmemEntry(artId, query) {
   const box = document.getElementById("omemRightBox");
   if (!box) return;
-  const info = await apiGet(`/api/omem/inspect?id=${encodeURIComponent(artId)}&q=${encodeURIComponent(query)}`);
+  const epoch = ++__inspectOmemEpoch;
+  let info;
+  try {
+    info = await apiGet(`/api/omem/inspect?id=${encodeURIComponent(artId)}&q=${encodeURIComponent(query)}`);
+  } catch (e) {
+    if (epoch !== __inspectOmemEpoch) return;
+    box.innerHTML = `<h3 class="panel-title">⛓ ${t("Referenced By 根保留链检视器", "Referenced By & Retainer Inspector")}</h3><p style="color:var(--muted)">${esc(e.message)}</p>`;
+    return;
+  }
+  if (epoch !== __inspectOmemEpoch || !box.isConnected) return;
   const n = info.node;
   STATE.omem.selectedIdx = n.index;
+  document.querySelectorAll("#omemLeftBox tr[data-idx]").forEach(tr => {
+    tr.classList.toggle("selected-row", Number(tr.getAttribute("data-idx")) === n.index);
+  });
   box.innerHTML = `
     <div class="panel-hdr"><h3 class="panel-title">🔍 #${n.index} ${esc(n.class_name)} "${esc(n.name)}"</h3><span class="badge b-omem">${fmtBytes(n.bytes)}</span></div>
     <div style="font-size:12px;color:var(--muted);margin-bottom:10px">InstanceID: <code>${n.instance_id}</code> · Kind: <code>${esc(n.kind)}</code> · Reason: <code>${esc(n.reason)}</code></div>
@@ -964,8 +1051,10 @@ async function inspectOmemEntry(artId, query) {
 
 async function renderOmemArchiveAndGateView(container) {
   const os = STATE.omem;
+  const trendQ = new URLSearchParams({ format: "omem", last: "30" });
+  if (os.filterScene) trendQ.set("scene", os.filterScene);
   const [trends, defaultBudget] = await Promise.all([
-    apiGet("/api/trends/format?format=omem&last=30"),
+    apiGet(`/api/trends/format?${trendQ.toString()}`),
     apiGet("/api/budget/default?format=omem"),
   ]);
   const pts = trends.points || [];
@@ -975,7 +1064,8 @@ async function renderOmemArchiveAndGateView(container) {
       <div class="panel-hdr">
         <h3 class="panel-title">🧩 ${t("Object Memory (.omem) 独立采样记录表", "Object Memory (.omem) Samples")} (${os.artifacts.length})</h3>
         <div class="chip-row">
-          <input placeholder="${t("按场景过滤...", "Filter scene...")}" value="${esc(os.filterScene)}" onchange="STATE.omem.filterScene=this.value;refreshFormatArtifacts('omem').then(renderApp)" />
+          <input placeholder="${t("按场景过滤...", "Filter scene...")}" value="${esc(os.filterScene)}" onchange="STATE.omem.filterScene=this.value.trim();refreshFormatArtifacts('omem').then(renderApp)" />
+          ${os.filterScene ? `<button class="chip" onclick="STATE.omem.filterScene='';refreshFormatArtifacts('omem').then(renderApp)">✕</button>` : ""}
           <button class="btn btn-primary" onclick="openCaptureModal('omem')">+ ${t("采样 / 导入 .omem", "Sample / Import .omem")}</button>
         </div>
       </div>
@@ -1061,7 +1151,7 @@ async function renderSnapWorkspace(app) {
   const pickerHtml = (inSingleLens && arts.length) ? `
     <div class="chip-row">
       <span style="color:var(--muted);font-size:12px">${t("当前 .snap 快照:", "Active .snap:")}</span>
-      <select onchange="STATE.snap.activeId=this.value;STATE.snap.offset=0;STATE.snap.selectedNode=null;syncHash();renderApp()" style="font-weight:600;min-width:250px">
+      <select onchange="resetArtifactLocalState('snap');STATE.snap.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:250px">
         ${arts.filter(a => a.blob_available).map(a => {
           const m = a.payload || {};
           return `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ss.activeId ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)} · ${fmtBytes(m.committed_bytes || 0)})</option>`;
@@ -1172,7 +1262,7 @@ function renderSnapUnityObjsTable() {
   const q = (STATE.snap.uoSearch || "").toLowerCase();
   const rows = window.__snapOverview.unity_objects.filter(u => !q || u.type_name.toLowerCase().includes(q));
   box.innerHTML = `<table class="data"><thead><tr><th>Unity Object Class</th><th>Count</th><th>Native</th><th>Total</th></tr></thead><tbody>
-    ${rows.map(u => `<tr class="clickable" onclick="STATE.snap.query='type:${esc(u.type_name)}';STATE.snap.offset=0;switchModuleView('query')">
+    ${rows.map(u => `<tr class="clickable" onclick="STATE.snap.query='type:${esc(u.type_name)}';STATE.snap.mergeTarget=${JSON.stringify(u.type_name).replace(/"/g, '&quot;')};STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')">
       <td><code class="cell-trunc" style="max-width:205px" title="${esc(u.type_name)}">${esc(u.type_name)}</code></td>
       <td style="white-space:nowrap">${u.count.toLocaleString()}</td>
       <td style="white-space:nowrap">${fmtBytes(u.native_size)}</td>
@@ -1197,16 +1287,16 @@ async function renderSnapOqlAndNodeInspector(container, artId) {
             <h3 class="panel-title">🔎 OQL ${t("全内存对象图分页查询 (点击任意行检视 Native / C# 字段 / GC 根路径)", "Object Graph Structured Query")}</h3>
           </div>
           <div class="chip-row" style="margin-bottom:8px">
-            <input id="snapQInput" value="${esc(ss.query)}" style="flex:1;min-width:240px" onkeydown="if(event.key==='Enter'){STATE.snap.query=this.value;STATE.snap.offset=0;renderApp();}" />
-            <button class="btn btn-primary" onclick="STATE.snap.query=document.getElementById('snapQInput').value;STATE.snap.offset=0;renderApp()">${t("执行查询", "Run Query")}</button>
-            <span class="chip" onclick="STATE.snap.query='type:Texture2D size:>512KB';STATE.snap.offset=0;renderApp()">Texture2D &gt;512KB</span>
-            <span class="chip" onclick="STATE.snap.query='readable:true size:>64KB';STATE.snap.offset=0;renderApp()">Read/Write=true</span>
-            <span class="chip" onclick="STATE.snap.query='leaked:true';STATE.snap.offset=0;renderApp()">Leaked Shells</span>
-            <span class="chip" onclick="STATE.snap.query='kind:managed retained:>64KB';STATE.snap.offset=0;renderApp()">Managed &gt;64KB</span>
+            <input id="snapQInput" value="${esc(ss.query)}" style="flex:1;min-width:240px" onkeydown="if(event.key==='Enter'){STATE.snap.query=this.value;STATE.snap.offset=0;STATE.snap.selectedNode=null;renderApp();}" />
+            <button class="btn btn-primary" onclick="STATE.snap.query=document.getElementById('snapQInput').value;STATE.snap.offset=0;STATE.snap.selectedNode=null;renderApp()">${t("执行查询", "Run Query")}</button>
+            <span class="chip" onclick="STATE.snap.query='type:Texture2D size:>512KB';STATE.snap.mergeTarget='Texture2D';STATE.snap.offset=0;STATE.snap.selectedNode=null;renderApp()">Texture2D &gt;512KB</span>
+            <span class="chip" onclick="STATE.snap.query='readable:true size:>64KB';STATE.snap.offset=0;STATE.snap.selectedNode=null;renderApp()">Read/Write=true</span>
+            <span class="chip" onclick="STATE.snap.query='leaked:true';STATE.snap.mergeTarget='leaked';STATE.snap.offset=0;STATE.snap.selectedNode=null;renderApp()">Leaked Shells</span>
+            <span class="chip" onclick="STATE.snap.query='kind:managed retained:>64KB';STATE.snap.offset=0;STATE.snap.selectedNode=null;renderApp()">Managed &gt;64KB</span>
           </div>
           <div class="scroll-box" style="max-height:390px">
-            <table class="data"><thead><tr><th>Node / Addr</th><th>Name</th><th>Type</th><th>Shallow</th><th>Retained</th><th>Flags</th></tr></thead><tbody>
-              ${qRes.rows.map(r => `<tr class="clickable ${ss.selectedNode === r.node_id ? 'selected-row' : ''}" onclick="inspectSnapNode('${esc(artId)}','#${r.node_id}')">
+            <table class="data" id="snapOqlTable"><thead><tr><th>Node / Addr</th><th>Name</th><th>Type</th><th>Shallow</th><th>Retained</th><th>Flags</th></tr></thead><tbody>
+              ${qRes.rows.map(r => `<tr data-nid="${r.node_id}" class="clickable ${ss.selectedNode === r.node_id ? 'selected-row' : ''}" onclick="inspectSnapNode('${esc(artId)}','#${r.node_id}')">
                 <td style="white-space:nowrap"><code>#${r.node_id}</code><div style="font-size:10px;color:var(--muted)">${esc(r.address_hex)}</div></td>
                 <td><span class="cell-trunc" style="max-width:160px" title="${esc(r.name)}">${esc(r.name)}</span></td>
                 <td><code class="cell-trunc" style="max-width:150px" title="${esc(r.type_name)}">${esc(r.type_name)}</code></td>
@@ -1245,9 +1335,9 @@ async function renderSnapOqlAndNodeInspector(container, artId) {
       </div>
     </div>`;
 
-  if (qRes.rows.length > 0) {
-    const nid = ss.selectedNode != null ? ss.selectedNode : qRes.rows[0].node_id;
-    await inspectSnapNode(artId, "#" + nid);
+  const targetNid = ss.selectedNode != null ? ss.selectedNode : (qRes.rows.length > 0 ? qRes.rows[0].node_id : null);
+  if (targetNid != null) {
+    await inspectSnapNode(artId, "#" + targetNid);
   }
 }
 
@@ -1364,11 +1454,24 @@ function renderMergedRootTreeHtml(nodes, depth) {
     </div>`).join("");
 }
 
+let __inspectSnapEpoch = 0;
 async function inspectSnapNode(artId, target) {
   const box = document.getElementById("snapNodeDrawer");
   if (!box) return;
-  const d = await apiGet(`/api/snap/node?id=${encodeURIComponent(artId)}&target=${encodeURIComponent(target)}`);
+  const epoch = ++__inspectSnapEpoch;
+  let d;
+  try {
+    d = await apiGet(`/api/snap/node?id=${encodeURIComponent(artId)}&target=${encodeURIComponent(target)}`);
+  } catch (e) {
+    if (epoch !== __inspectSnapEpoch) return;
+    box.innerHTML = `<h3 class="panel-title">🔍 ${t("节点与托管字段检视器 (dumpobj)", "Node & Managed Fields Inspector")}</h3><p style="color:var(--muted)">${esc(e.message)}</p>`;
+    return;
+  }
+  if (epoch !== __inspectSnapEpoch || !box.isConnected) return;
   STATE.snap.selectedNode = d.node_id;
+  document.querySelectorAll("#snapOqlTable tbody tr[data-nid]").forEach(tr => {
+    tr.classList.toggle("selected-row", Number(tr.getAttribute("data-nid")) === d.node_id);
+  });
   const btSteps = d.backtrace ? d.backtrace.shortest_path_from_root : [];
   const fields = d.managed_details ? d.managed_details.fields : [];
   const nat = d.native_details;
@@ -1413,8 +1516,10 @@ async function inspectSnapNode(artId, target) {
 
 async function renderSnapArchiveAndGateView(container) {
   const ss = STATE.snap;
+  const trendQ = new URLSearchParams({ format: "snap", last: "30" });
+  if (ss.filterScene) trendQ.set("scene", ss.filterScene);
   const [trends, defaultBudget] = await Promise.all([
-    apiGet("/api/trends/format?format=snap&last=30"),
+    apiGet(`/api/trends/format?${trendQ.toString()}`),
     apiGet("/api/budget/default?format=snap"),
   ]);
   const pts = trends.points || [];
@@ -1424,7 +1529,8 @@ async function renderSnapArchiveAndGateView(container) {
       <div class="panel-hdr">
         <h3 class="panel-title">🔬 ${t("Memory Snapshot (.snap) 独立快照记录表", "Memory Snapshot (.snap) Captures")} (${ss.artifacts.length})</h3>
         <div class="chip-row">
-          <input placeholder="${t("按场景过滤...", "Filter scene...")}" value="${esc(ss.filterScene)}" onchange="STATE.snap.filterScene=this.value;refreshFormatArtifacts('snap').then(renderApp)" />
+          <input placeholder="${t("按场景过滤...", "Filter scene...")}" value="${esc(ss.filterScene)}" onchange="STATE.snap.filterScene=this.value.trim();refreshFormatArtifacts('snap').then(renderApp)" />
+          ${ss.filterScene ? `<button class="chip" onclick="STATE.snap.filterScene='';refreshFormatArtifacts('snap').then(renderApp)">✕</button>` : ""}
           <button class="btn btn-primary" onclick="openCaptureModal('snap')">+ ${t("抓快照 / 导入 .snap", "Capture / Import .snap")}</button>
         </div>
       </div>
@@ -1524,10 +1630,10 @@ async function renderMemoryFormatCompareView(container, fmt) {
     html += `
       <div class="chip-row" style="gap:10px">
         <label>Baseline A (.${fmt}):</label>
-        <select id="selMemA" onchange="STATE['${fmt}'].compLeft=this.value">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <select id="selMemA" onchange="STATE['${fmt}'].compLeft=this.value;renderApp()">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
         <label>Target B (.${fmt}):</label>
-        <select id="selMemB" onchange="STATE['${fmt}'].compRight=this.value">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
-        <label><input type="checkbox" id="chkMemUnch" ${ms.compShowUnchanged ? "checked" : ""} onchange="STATE['${fmt}'].compShowUnchanged=this.checked" /> Show Unchanged</label>
+        <select id="selMemB" onchange="STATE['${fmt}'].compRight=this.value;renderApp()">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <label><input type="checkbox" id="chkMemUnch" ${ms.compShowUnchanged ? "checked" : ""} onchange="STATE['${fmt}'].compShowUnchanged=this.checked;renderApp()" /> Show Unchanged</label>
         <button class="btn btn-primary" onclick="STATE['${fmt}'].compLeft=document.getElementById('selMemA').value;STATE['${fmt}'].compRight=document.getElementById('selMemB').value;STATE['${fmt}'].compShowUnchanged=document.getElementById('chkMemUnch').checked;renderApp()">${t("执行对比", "Compare A vs B")}</button>
       </div></div><div id="fmtCompBox"></div>`;
     container.innerHTML = html;
@@ -1538,8 +1644,8 @@ async function renderMemoryFormatCompareView(container, fmt) {
     const warnings = (df.warnings || []).map(w => `<div class="warn-banner">⚠ ${esc(w)}</div>`).join("");
     const catRows = (df.categories || []).map(c => `<tr><td><strong>${esc(c.category)}</strong></td><td style="white-space:nowrap">${fmtBytes(c.bytes_a)}</td><td style="white-space:nowrap">${fmtBytes(c.bytes_b)}</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("");
     const newObjs = fmt === "snap"
-      ? (df.new_native_objects || []).slice(0, 25).map(o => `<tr><td><code>id:${o[0]}</code></td><td>${esc(o[1])}</td><td>${esc(o[2])}</td><td style="white-space:nowrap"><strong>${fmtBytes(o[3])}</strong></td></tr>`).join("")
-      : (df.new_objects || []).slice(0, 25).map(o => `<tr><td><code>id:${o.instance_id}</code></td><td>${esc(o.class_name)}</td><td>${esc(o.name)}</td><td style="white-space:nowrap"><strong>${fmtBytes(o.bytes)}</strong></td></tr>`).join("");
+      ? (df.new_native_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.snap.activeId='${esc(ms.compRight)}';STATE.snap.query='name:${esc(o[2] || o[1])}';STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')"><td><code>id:${o[0]}</code></td><td>${esc(o[1])}</td><td>${esc(o[2])}</td><td style="white-space:nowrap"><strong>${fmtBytes(o[3])}</strong></td></tr>`).join("")
+      : (df.new_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.omem.activeId='${esc(ms.compRight)}';STATE.omem.mode='search';STATE.omem.search=${JSON.stringify(o.name || o.class_name).replace(/"/g, '&quot;')};STATE.omem.offset=0;STATE.omem.selectedIdx=null;switchModuleView('analyze')"><td><code>id:${o.instance_id}</code></td><td>${esc(o.class_name)}</td><td>${esc(o.name)}</td><td style="white-space:nowrap"><strong>${fmtBytes(o.bytes)}</strong></td></tr>`).join("");
 
     document.getElementById("fmtCompBox").innerHTML = `
       ${warnings}
@@ -1569,11 +1675,11 @@ async function renderMemoryFormatCompareView(container, fmt) {
     html += `
       <div class="chip-row" style="gap:10px">
         <label>1. Enter A (${t("进场前基线", "Before")}):</label>
-        <select id="selLA">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <select id="selLA" onchange="STATE['${fmt}'].compLeft=this.value;renderApp()">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
         <label>2. Peak B (${t("高峰期", "Peak")}):</label>
-        <select id="selLB">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <select id="selLB" onchange="STATE['${fmt}'].compRight=this.value;renderApp()">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
         <label>3. Return A' (${t("退场卸载后", "Returned")}):</label>
-        <select id="selLAP">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compRet ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <select id="selLAP" onchange="STATE['${fmt}'].compRet=this.value;renderApp()">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compRet ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
         <button class="btn btn-primary" onclick="STATE['${fmt}'].compLeft=document.getElementById('selLA').value;STATE['${fmt}'].compRight=document.getElementById('selLB').value;STATE['${fmt}'].compRet=document.getElementById('selLAP').value;renderApp()">${t("检测切场景泄漏", "Check Scene Leaks")}</button>
       </div></div><div id="fmtCompBox"></div>`;
     container.innerHTML = html;
@@ -1610,15 +1716,15 @@ function renderFormatGatePanelHtml(fmt, artifacts, defaultBudget) {
       <div class="panel-hdr">
         <h3 class="panel-title">🛡 .${fmt} CI ${t("专属性能预算门禁 (unity-profiler gate)", "Performance Budget Gate")}</h3>
         <div class="chip-row">
-          <button class="btn" onclick="copyGateMarkdown()">📋 ${t("复制 PR Markdown", "Copy Markdown")}</button>
+          <button class="btn" onclick="copyGateMarkdown(this)">📋 ${t("复制 PR Markdown", "Copy Markdown")}</button>
           <button class="btn btn-primary" onclick="runFormatGateEval('${fmt}')">${t("执行校验", "Evaluate")}</button>
         </div>
       </div>
       <div class="chip-row" style="margin-bottom:8px">
         <label>Target:</label>
-        <select id="gateTarget_${fmt}">${artifacts.map(a => `<option value="${esc(a.artifact_id)}">${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <select id="gateTarget_${fmt}" onchange="runFormatGateEval('${fmt}')">${artifacts.map(a => `<option value="${esc(a.artifact_id)}">${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
         <label>Baseline:</label>
-        <select id="gateBase_${fmt}"><option value="">(None)</option>${artifacts.map(a => `<option value="${esc(a.artifact_id)}" ${pinnedArt && a.artifact_id === pinnedArt.artifact_id ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
+        <select id="gateBase_${fmt}" onchange="runFormatGateEval('${fmt}')"><option value="">(None)</option>${artifacts.map(a => `<option value="${esc(a.artifact_id)}" ${pinnedArt && a.artifact_id === pinnedArt.artifact_id ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
       </div>
       <textarea id="gateBudget_${fmt}" rows="6" style="width:100%;font-family:monospace;font-size:11.5px">${esc(JSON.stringify(defaultBudget, null, 2))}</textarea>
       <div id="gateResult_${fmt}" style="margin-top:10px"></div>
@@ -1627,29 +1733,38 @@ function renderFormatGatePanelHtml(fmt, artifacts, defaultBudget) {
 
 async function runFormatGateEval(fmt) {
   const target = document.getElementById(`gateTarget_${fmt}`)?.value;
-  if (!target) return;
-  const base = document.getElementById(`gateBase_${fmt}`)?.value || null;
-  const budget = JSON.parse(document.getElementById(`gateBudget_${fmt}`).value);
-  const res = await apiPost("/api/gate/artifact", {
-    artifact_id: target,
-    baseline_artifact_id: base === target ? null : base,
-    format: fmt,
-    budget,
-  });
-  window.__lastGateMd = res.markdown;
-  const ev = res.evaluation;
   const box = document.getElementById(`gateResult_${fmt}`);
-  if (!box) return;
-  box.innerHTML = `
-    <div style="margin-bottom:6px"><span class="badge ${ev.passed ? 'b-ok' : 'b-crit'}">${ev.passed ? "✅ GATE PASSED" : "❌ GATE FAILED"} (${ev.total_checks - ev.failed_checks}/${ev.total_checks})</span></div>
-    <div class="scroll-box" style="max-height:170px"><table class="data"><thead><tr><th>Pass</th><th>Rule</th><th>Actual</th><th>Budget</th></tr></thead><tbody>
-      ${ev.checks.map(c => `<tr><td>${c.passed ? "✅" : "❌"}</td><td><code>${esc(c.rule_name)}</code></td><td style="white-space:nowrap"><strong>${esc(c.actual)}</strong></td><td style="white-space:nowrap">${esc(c.threshold)}</td></tr>`).join("")}
-    </tbody></table></div>`;
+  if (!target || !box) return;
+  try {
+    const base = document.getElementById(`gateBase_${fmt}`)?.value || null;
+    const budget = JSON.parse(document.getElementById(`gateBudget_${fmt}`).value);
+    const res = await apiPost("/api/gate/artifact", {
+      artifact_id: target,
+      baseline_artifact_id: base === target ? null : base,
+      format: fmt,
+      budget,
+    });
+    window.__lastGateMd = res.markdown;
+    const ev = res.evaluation;
+    box.innerHTML = `
+      <div style="margin-bottom:6px"><span class="badge ${ev.passed ? 'b-ok' : 'b-crit'}">${ev.passed ? "✅ GATE PASSED" : "❌ GATE FAILED"} (${ev.total_checks - ev.failed_checks}/${ev.total_checks})</span></div>
+      <div class="scroll-box" style="max-height:170px"><table class="data"><thead><tr><th>Pass</th><th>Rule</th><th>Actual</th><th>Budget</th></tr></thead><tbody>
+        ${ev.checks.map(c => `<tr><td>${c.passed ? "✅" : "❌"}</td><td><code>${esc(c.rule_name)}</code></td><td style="white-space:nowrap"><strong>${esc(c.actual)}</strong></td><td style="white-space:nowrap">${esc(c.threshold)}</td></tr>`).join("")}
+      </tbody></table></div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="warn-banner">⚠ ${esc(e.message)}</div>`;
+  }
 }
 
-function copyGateMarkdown() {
+function copyGateMarkdown(btn) {
   if (window.__lastGateMd && navigator.clipboard) {
-    navigator.clipboard.writeText(window.__lastGateMd);
+    navigator.clipboard.writeText(window.__lastGateMd).then(() => {
+      if (btn) {
+        const prev = btn.textContent;
+        btn.textContent = t("✅ 已复制 Markdown", "✅ Copied!");
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      }
+    }).catch(() => {});
   }
 }
 
@@ -1871,6 +1986,7 @@ async function submitFormatFileUpload(fmt) {
     }
     closeCaptureModal();
     await refreshFormatArtifacts(fmt);
+    resetArtifactLocalState(fmt);
     const defaultView = fmt === "snap" ? "summary" : "analyze";
     STATE[fmt].view = defaultView;
     if (lastArtId) STATE[fmt].activeId = lastArtId;
@@ -1906,6 +2022,7 @@ async function submitLiveDeviceCapture(fmt) {
     const res = await apiPost(`/api/capture/${fmt}`, payload);
     closeCaptureModal();
     await refreshFormatArtifacts(fmt);
+    resetArtifactLocalState(fmt);
     STATE[fmt].view = fmt === "snap" ? "summary" : "analyze";
     if (res.artifact_id) STATE[fmt].activeId = res.artifact_id;
     updateHeaderChrome();
@@ -1955,8 +2072,8 @@ async function submitAltFileImport() {
     if (!res.ok) throw new Error(data.error || "Import failed");
     closeCaptureModal();
     await refreshLifetimeSessions();
+    resetArtifactLocalState("alt");
     STATE.alt.activeId = data.session_id;
-    STATE.alt.seq = null;
     STATE.alt.view = "overview";
     updateHeaderChrome();
     syncHash();
@@ -2022,7 +2139,7 @@ async function renderAltWorkspace(app) {
   const pickerHtml = sessions.length ? `
     <div class="chip-row">
       <span style="color:var(--muted);font-size:12px">${t("当前会话:", "Session:")}</span>
-      <select onchange="STATE.alt.activeId=this.value;STATE.alt.seq=null;STATE.alt.selectedRuntimeId=null;STATE.alt.simReport=null;syncHash();renderApp()" style="font-weight:600;min-width:240px">
+      <select onchange="resetArtifactLocalState('alt');STATE.alt.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:240px">
         ${sessions.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.activeId ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)} · ${s.total_events} ev)</option>`).join("")}
       </select>
       ${activeManifest ? `
@@ -2076,7 +2193,7 @@ async function renderAltWorkspace(app) {
           <span class="badge ${ov.sync_prerequisite === 'VerifiedSync' ? 'b-ok' : 'b-warn'}">Sync: ${esc(ov.sync_prerequisite)}</span>
           <span><strong id="altSeqLiveLabel">asOfSeq = ${curSeq} / ${ov.max_seq}</strong> (${(ov.as_of_time_ms / 1000).toFixed(2)}s · rev ${ov.data_revision})</span>
           ${ov.graph_tainted_by_gap ? `<span class="badge b-crit">⚠ Gap (${ov.gap_count})</span>` : `<span class="badge b-ok">0 Gaps</span>`}
-          ${(ov.markers || []).map(mk => `<span class="chip" onclick="setAltSeq(${mk.seq})" title="seq=${mk.seq}">🚩 ${esc(mk.label)}</span>`).join("")}
+          ${(ov.markers || []).map(mk => `<span class="chip ${curSeq === mk.seq ? 'active' : ''}" onclick="setAltSeq(${mk.seq})" title="seq=${mk.seq}">🚩 ${esc(mk.label)}</span>`).join("")}
         </div>
         <div class="chip-row">
           <button class="chip" onclick="setAltSeq(${ov.peak_unique_alloc_seq})">⚡ ${t("定位内存峰值", "Jump Peak")} (seq ${ov.peak_unique_alloc_seq}: ${fmtBytes(ov.peak_unique_alloc_bytes)})</button>
@@ -2107,6 +2224,13 @@ function setAltSeq(seqVal) {
   STATE.alt.simReport = null;
   syncHash();
   renderApp();
+}
+
+function jumpToAltAsset(runtimeIdStr, includeDestroyed) {
+  STATE.alt.assetSearch = "";
+  if (includeDestroyed) STATE.alt.includeDestroyed = true;
+  STATE.alt.selectedRuntimeId = String(runtimeIdStr);
+  switchModuleView("assets");
 }
 
 function drawAltTimelineCanvas(cv, ov) {
@@ -2180,7 +2304,7 @@ async function renderAltOverviewSub(container, ov) {
         <table class="data">
           <thead><tr><th>Runtime / Content</th><th>Asset Name &amp; Type</th><th>Unique Alloc</th><th>First Trigger (History)</th><th>Current Root Owners</th><th>Mode</th><th>Why Not Unloaded</th></tr></thead>
           <tbody>
-            ${topAssets.slice(0, 50).map(a => `<tr class="clickable" onclick="STATE.alt.selectedRuntimeId='${esc(a.runtime_id)}';switchModuleView('assets')">
+            ${topAssets.slice(0, 50).map(a => `<tr class="clickable" onclick="jumpToAltAsset('${esc(a.runtime_id)}',false)">
               <td style="white-space:nowrap"><code>rt:${esc(a.runtime_id)}</code><div style="font-size:10px;color:var(--muted)">cid:${esc(a.content_id)}${a.duplicate_instance_count > 1 ? ` · <span style="color:#ef4444">×${a.duplicate_instance_count} dup</span>` : ""}</div></td>
               <td><strong>${esc(a.name)}</strong> <span style="color:var(--muted)">[${esc(a.asset_type)}]</span></td>
               <td style="white-space:nowrap"><strong style="color:#fbbf24">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</strong></td>
@@ -2244,6 +2368,7 @@ async function renderAltAssetsSub(container, curSeq) {
   }
 }
 
+let __inspectAltEpoch = 0;
 async function inspectAltAsset(runtimeIdStr, curSeq) {
   STATE.alt.selectedRuntimeId = String(runtimeIdStr);
   document.querySelectorAll("#altAssetTable tbody tr").forEach(tr => {
@@ -2251,13 +2376,16 @@ async function inspectAltAsset(runtimeIdStr, curSeq) {
   });
   const box = document.getElementById("altAssetDetailBox");
   if (!box) return;
+  const epoch = ++__inspectAltEpoch;
   let d;
   try {
     d = await apiGet(`/api/lifetime/asset-detail?id=${encodeURIComponent(STATE.alt.activeId)}&runtime_id=${encodeURIComponent(runtimeIdStr)}&seq=${curSeq}`);
   } catch (e) {
+    if (epoch !== __inspectAltEpoch) return;
     box.innerHTML = `<h3 class="panel-title">🔍 Asset Causal Detail</h3><p style="color:var(--muted);margin-top:8px">${t("该资源在当前时间游标 seq=" + curSeq + " 尚未出生或不可见。", "Asset not yet born at seq=" + curSeq + ".")}</p>`;
     return;
   }
+  if (epoch !== __inspectAltEpoch || !box.isConnected) return;
   const o = d.object, fc = o.first_load_cause, w = d.why_not_unloaded;
   const tab = STATE.alt.detailTab;
 
@@ -2289,7 +2417,7 @@ async function inspectAltAsset(runtimeIdStr, curSeq) {
       <h3 class="panel-title">🔍 ${esc(o.name)} <span style="color:var(--muted);font-weight:400">[${esc(o.asset_type)}]</span></h3>
       <span class="badge b-pin">${esc(d.ownership_mode)} · ${esc(o.state)}</span>
     </div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">RuntimeId: <code>${esc(o.runtime_id)}</code> · ContentId: <code>${esc(o.content_id)}</code> · Sync: <code>${esc(o.sync_status)}</code>${d.duplicate_runtime_ids.length ? ` · <span style="color:#ef4444">同源副本: ${d.duplicate_runtime_ids.map(esc).join(", ")}</span>` : ""}</div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">RuntimeId: <code>${esc(o.runtime_id)}</code> · ContentId: <code>${esc(o.content_id)}</code> · Sync: <code>${esc(o.sync_status)}</code>${d.duplicate_runtime_ids.length ? ` · <span style="color:#ef4444">同源副本: ${d.duplicate_runtime_ids.map(rid => `<a href="javascript:void(0)" style="color:#f87171;text-decoration:underline" onclick="inspectAltAsset('${esc(rid)}',${curSeq})">rt:${esc(rid)}</a>`).join(", ")}</span>` : ""}</div>
 
     <div style="padding:8px 10px;background:#090e1a;border:1px solid var(--border);border-left:3px solid #38bdf8;border-radius:6px;margin-bottom:8px;font-size:12px">
       <div><strong>1. ${t("首次触发加载原因 (不可变历史事实)", "First Load Cause (Immutable History)")}:</strong></div>
@@ -2319,6 +2447,18 @@ async function inspectAltAsset(runtimeIdStr, curSeq) {
 
 async function renderAltOwnersSub(container, curSeq) {
   const owners = await apiGet(`/api/lifetime/owners?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${curSeq}`);
+  if (STATE.alt.simOwnerId && !STATE.alt.simReport && owners.some(o => String(o.owner_id) === String(STATE.alt.simOwnerId))) {
+    try {
+      STATE.alt.simReport = await apiPost("/api/lifetime/simulate", {
+        session_id: STATE.alt.activeId,
+        seq: curSeq,
+        drop_owner_ids: [String(STATE.alt.simOwnerId)],
+        drop_edge_ids: [],
+      });
+    } catch (_) {
+      STATE.alt.simReport = null;
+    }
+  }
   const sim = STATE.alt.simReport;
 
   container.innerHTML = `
@@ -2329,13 +2469,13 @@ async function renderAltOwnersSub(container, curSeq) {
           <table class="data">
             <thead><tr><th>Owner</th><th>Status</th><th>Assets</th><th>Exclusive</th><th>Shared</th><th>Action</th></tr></thead>
             <tbody>
-              ${owners.map(o => `<tr>
+              ${owners.map(o => `<tr class="${String(STATE.alt.simOwnerId) === String(o.owner_id) ? 'selected-row' : ''}">
                 <td><strong>${esc(o.name)}</strong><div style="font-size:10.5px;color:var(--muted)">${esc(o.owner_type)} · id:${esc(o.owner_id)}</div></td>
                 <td><span class="badge ${o.is_active ? 'b-ok' : (o.direct_holds_count > 0 ? 'b-crit' : 'b-snap')}">${o.is_active ? "Active" : (o.direct_holds_count > 0 ? "Closed+Leaking!" : "Closed")}</span></td>
                 <td style="white-space:nowrap">${o.reachable_assets_count} (direct ${o.direct_holds_count})</td>
                 <td style="white-space:nowrap"><strong style="color:#22c55e">${fmtBytes(o.exclusive_alloc_bytes)}</strong></td>
                 <td style="white-space:nowrap;color:#fbbf24">${fmtBytes(o.shared_alloc_bytes)}</td>
-                <td style="white-space:nowrap"><button class="chip" onclick="runAltOwnerSim('${esc(o.owner_id)}',${curSeq})">🧪 ${t("模拟释放", "Simulate")}</button></td>
+                <td style="white-space:nowrap"><button class="chip ${String(STATE.alt.simOwnerId) === String(o.owner_id) ? 'active' : ''}" onclick="runAltOwnerSim('${esc(o.owner_id)}',${curSeq},false)">🧪 ${t("模拟释放", "Simulate")}</button></td>
               </tr>`).join("")}
             </tbody>
           </table>
@@ -2349,9 +2489,9 @@ async function renderAltOwnersSub(container, curSeq) {
             <div class="kpi"><div class="lbl">${t("逻辑失去全部持有的资源", "Logically Unheld")}</div><div class="val">${sim.logically_unheld_assets.length}</div><div class="sub">Est: ${fmtBytes(sim.logically_unheld_estimated_bytes)}</div></div>
             <div class="kpi"><div class="lbl">${t("预计可回收唯一分配内存", "Reclaimable UniqueMem")}</div><div class="val" style="color:#22c55e">${fmtBytes(sim.estimated_reclaimable_bytes)}</div><div class="sub">${sim.estimated_reclaimable_allocations.length} unique AllocationIds</div></div>
           </div>
-          <h4 style="margin:8px 0 5px;font-size:12px;color:#22c55e">✅ ${t("可彻底释放的独占资源", "Unheld Assets")} (${sim.logically_unheld_assets.length})</h4>
+          <h4 style="margin:8px 0 5px;font-size:12px;color:#22c55e">✅ ${t("可彻底释放的独占资源 (点击查看因果详情)", "Unheld Assets (Click to inspect)")} (${sim.logically_unheld_assets.length})</h4>
           <div class="scroll-box" style="max-height:150px;margin-bottom:10px"><table class="data"><tbody>
-            ${sim.logically_unheld_assets.map(a => `<tr><td><code>rt:${esc(a.runtime_id)}</code> <strong>${esc(a.name)}</strong> [${esc(a.asset_type)}]</td><td style="white-space:nowrap">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">0 assets become completely unheld</td></tr>`}
+            ${sim.logically_unheld_assets.map(a => `<tr class="clickable" onclick="jumpToAltAsset('${esc(a.runtime_id)}',false)"><td><code>rt:${esc(a.runtime_id)}</code> <strong>${esc(a.name)}</strong> [${esc(a.asset_type)}]</td><td style="white-space:nowrap">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">0 assets become completely unheld</td></tr>`}
           </tbody></table></div>
           <h4 style="margin:8px 0 5px;font-size:12px;color:#f59e0b">🔒 ${t("仍被其他共持根阻塞而无法回收的共享资源", "Still Blocked by Co-Owners")} (${sim.still_blocked_assets.length})</h4>
           <div class="scroll-box" style="max-height:150px"><table class="data"><tbody>
@@ -2362,14 +2502,23 @@ async function renderAltOwnersSub(container, curSeq) {
     </div>`;
 }
 
-async function runAltOwnerSim(ownerIdStr, curSeq) {
-  STATE.alt.simReport = await apiPost("/api/lifetime/simulate", {
-    session_id: STATE.alt.activeId,
-    seq: curSeq,
-    drop_owner_ids: [ownerIdStr],
-    drop_edge_ids: [],
-  });
-  renderApp();
+async function runAltOwnerSim(ownerIdStr, curSeq, switchToOwners) {
+  STATE.alt.simOwnerId = String(ownerIdStr);
+  try {
+    STATE.alt.simReport = await apiPost("/api/lifetime/simulate", {
+      session_id: STATE.alt.activeId,
+      seq: curSeq,
+      drop_owner_ids: [String(ownerIdStr)],
+      drop_edge_ids: [],
+    });
+  } catch (e) {
+    STATE.alt.simReport = null;
+  }
+  if (switchToOwners) {
+    STATE.alt.view = "owners";
+    syncHash();
+  }
+  await renderApp();
 }
 
 async function renderAltBundlesSub(container, curSeq) {
@@ -2409,7 +2558,7 @@ async function renderAltPreloadSub(container, curSeq) {
         <table class="data">
           <thead><tr><th>Asset</th><th>Preload Owner</th><th>Status</th><th>Size</th><th>Ready &rarr; First Demand (Lead)</th><th>Exclusive Cost (MiB·s)</th></tr></thead>
           <tbody>
-            ${pr.rows.map(r => `<tr class="clickable" onclick="STATE.alt.selectedRuntimeId='${esc(r.runtime_id)}';switchModuleView('assets')">
+            ${pr.rows.map(r => `<tr class="clickable" onclick="jumpToAltAsset('${esc(r.runtime_id)}',false)">
               <td><code>rt:${esc(r.runtime_id)}</code> <strong>${esc(r.name)}</strong> [${esc(r.asset_type)}]</td>
               <td>${esc(r.preload_owner)}</td>
               <td><span class="badge ${r.claim_status === 'Claimed' ? 'b-ok' : 'b-crit'}">${esc(r.claim_status)}</span></td>
@@ -2440,8 +2589,8 @@ async function renderAltDiagnosticsSub(container, curSeq) {
               <td><strong>${esc(d.title_zh)}</strong><div style="font-size:11.5px;color:#fcd34d;margin-top:2px">${esc(d.evidence)}</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">💡 ${esc(d.recommendation_zh)}</div></td>
               <td style="white-space:nowrap"><strong>${fmtBytes(d.estimated_impact_bytes)}</strong></td>
               <td style="white-space:nowrap">
-                ${d.target_runtime_id ? `<button class="chip" onclick="STATE.alt.assetSearch='';STATE.alt.includeDestroyed=true;STATE.alt.selectedRuntimeId='${esc(d.target_runtime_id)}';switchModuleView('assets')">🔍 ${t("查资源", "Asset")}</button>` : ""}
-                ${d.target_owner_id ? `<button class="chip" onclick="runAltOwnerSim('${esc(d.target_owner_id)}',${curSeq});switchModuleView('owners')">🧪 ${t("模拟释放", "Sim")}</button>` : ""}
+                ${d.target_runtime_id ? `<button class="chip" onclick="jumpToAltAsset('${esc(d.target_runtime_id)}',true)">🔍 ${t("查资源", "Asset")}</button>` : ""}
+                ${d.target_owner_id ? `<button class="chip" onclick="runAltOwnerSim('${esc(d.target_owner_id)}',${curSeq},true)">🧪 ${t("模拟释放", "Sim")}</button>` : ""}
               </td>
             </tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e;text-align:center;padding:24px">No causal issues detected at seq=${curSeq}</td></tr>`}
           </tbody>
@@ -2460,9 +2609,9 @@ async function renderAltCompareView(container) {
     <div class="panel">
       <div class="chip-row" style="gap:10px">
         <label>Baseline A (.alt):</label>
-        <select id="selAltA">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compLeft ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
+        <select id="selAltA" onchange="STATE.alt.compLeft=this.value;renderApp()">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compLeft ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
         <label>Target B (.alt):</label>
-        <select id="selAltB">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compRight ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
+        <select id="selAltB" onchange="STATE.alt.compRight=this.value;renderApp()">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compRight ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
         <button class="btn btn-primary" onclick="STATE.alt.compLeft=document.getElementById('selAltA').value;STATE.alt.compRight=document.getElementById('selAltB').value;renderApp()">${t("按 ContentId 对齐对比", "Compare Sessions")}</button>
       </div>
     </div>
@@ -2560,9 +2709,7 @@ function drawBrushableFrameTimeline(cv, timeline) {
       const f2 = timeline[Math.max(dragStartIdx, dragCurIdx)].frame_index;
       dragStartIdx = dragCurIdx = null;
       hideTip();
-      STATE.raw.frameRange = `${f1}..${f2}`;
-      syncHash();
-      renderApp();
+      setRawFrameRange(`${f1}..${f2}`);
     }
   };
 }
@@ -3039,26 +3186,46 @@ function drawFormatTrendChart(cv, pts, seriesDefs, fmt, statusElId) {
 // Boot & URL Hash Restoration
 // ============================================================================
 
+function applyHashToState() {
+  const h = (location.hash || "").replace(/^#\/?/, "");
+  if (!h) return false;
+  const [qPath, qStr] = h.split("?");
+  const parts = qPath.split("/").filter(Boolean);
+  const mod = parts[0];
+  if (mod !== "raw" && mod !== "omem" && mod !== "snap" && mod !== "alt") return false;
+  STATE.module = mod;
+  if (parts[1]) STATE[mod].view = parts[1];
+  if (parts[2]) STATE[mod].activeId = decodeURIComponent(parts[2]);
+  if (qStr) {
+    const sp = new URLSearchParams(qStr);
+    if (mod === "raw") STATE.raw.frameRange = sp.get("frames") || "";
+    if (mod === "alt") STATE.alt.seq = sp.get("seq") ? Number(sp.get("seq")) : null;
+  } else {
+    if (mod === "raw") STATE.raw.frameRange = "";
+    if (mod === "alt") STATE.alt.seq = null;
+  }
+  return true;
+}
+
+window.addEventListener("hashchange", () => {
+  if (applyHashToState()) {
+    updateHeaderChrome();
+    renderApp();
+  }
+});
+
+let __resizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(__resizeTimer);
+  __resizeTimer = setTimeout(() => { renderApp(); }, 220);
+});
+
 (async function boot() {
   await refreshAllCounts();
-  const h = (location.hash || "").replace(/^#\/?/, "");
-  if (h) {
-    const [qPath, qStr] = h.split("?");
-    const parts = qPath.split("/").filter(Boolean);
-    const mod = parts[0];
-    if (mod === "raw" || mod === "omem" || mod === "snap" || mod === "alt") {
-      STATE.module = mod;
-      if (parts[1]) STATE[mod].view = parts[1];
-      if (parts[2]) STATE[mod].activeId = decodeURIComponent(parts[2]);
-      if (qStr) {
-        const sp = new URLSearchParams(qStr);
-        if (mod === "raw") STATE.raw.frameRange = sp.get("frames") || "";
-        if (mod === "alt" && sp.get("seq")) STATE.alt.seq = Number(sp.get("seq"));
-      }
-      updateHeaderChrome();
-      await renderApp();
-      return;
-    }
+  if (applyHashToState()) {
+    updateHeaderChrome();
+    await renderApp();
+    return;
   }
 
   // Default to first populated module (prefer raw -> omem -> snap -> alt)
