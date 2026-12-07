@@ -586,10 +586,19 @@ pub fn query_assets(
         if !include_destroyed && !o.is_alive() {
             continue;
         }
+        let bundle_matches = o
+            .bundle_id
+            .and_then(|bid| st.bundles.get(&bid))
+            .map(|b| {
+                b.bundle_name.to_lowercase().contains(&q)
+                    || format!("bundle:{}", b.bundle_id.0) == q
+            })
+            .unwrap_or(false);
         if !q.is_empty()
             && !o.name.to_lowercase().contains(&q)
             && !o.asset_key.to_lowercase().contains(&q)
             && !o.asset_type.to_lowercase().contains(&q)
+            && !bundle_matches
         {
             continue;
         }
