@@ -1735,6 +1735,7 @@ function renderCaptureModalContent() {
               <td style="white-space:nowrap">${esc(ag.agent_state)} · seq ${ag.last_seq}</td>
               <td style="white-space:nowrap">
                 <button class="btn btn-primary" ${canStart ? "" : "disabled"} onclick="rpcAltStart('${esc(ag.process_id)}')">Start</button>
+                <button class="btn" ${canStop ? "" : "disabled"} onclick="rpcAltMarker('${esc(ag.active_session_id || "")}')">🚩 Marker</button>
                 <button class="btn" ${canStop ? "" : "disabled"} onclick="rpcAltStop('${esc(ag.process_id)}','${esc(ag.active_session_id || "")}')">Stop</button>
               </td>
             </tr>`;
@@ -1920,16 +1921,24 @@ async function submitLiveDeviceCapture(fmt) {
 // ============================================================================
 
 async function seedAltDemoSession() {
-  const m = await apiPost("/api/lifetime/seed-demo", {});
-  closeCaptureModal();
-  await refreshLifetimeSessions();
-  STATE.alt.activeId = m.session_id;
-  STATE.alt.seq = null;
-  STATE.alt.simReport = null;
-  STATE.alt.view = "overview";
-  updateHeaderChrome();
-  syncHash();
-  await renderApp();
+  const st = document.getElementById("capModalStatus");
+  try {
+    if (st) st.textContent = t("正在生成 Boss 战斗全链路示范会话...", "Generating Boss demo session...");
+    const m = await apiPost("/api/lifetime/seed-demo", {});
+    closeCaptureModal();
+    await refreshLifetimeSessions();
+    STATE.alt.activeId = m.session_id;
+    STATE.alt.seq = null;
+    STATE.alt.simReport = null;
+    STATE.alt.selectedRuntimeId = null;
+    STATE.alt.assetSearch = "";
+    STATE.alt.view = "overview";
+    updateHeaderChrome();
+    syncHash();
+    await renderApp();
+  } catch (e) {
+    if (st) st.textContent = "⚠ " + e.message;
+  }
 }
 
 async function submitAltFileImport() {
@@ -1958,17 +1967,51 @@ async function submitAltFileImport() {
 }
 
 async function rpcAltStart(processId) {
-  const sid = "alt_" + Date.now();
-  await apiPost("/api/lifetime/start", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sid, scene_label: "RemoteSession" });
-  await refreshLifetimeSessions();
-  STATE.alt.activeId = sid;
-  renderCaptureModalContent();
+  const st = document.getElementById("capModalStatus");
+  try {
+    const sid = "alt_" + Date.now();
+    await apiPost("/api/lifetime/start", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sid, scene_label: "RemoteSession" });
+    await refreshLifetimeSessions();
+    STATE.alt.activeId = sid;
+    STATE.alt.seq = null;
+    STATE.alt.simReport = null;
+    updateHeaderChrome();
+    renderCaptureModalContent();
+    const st2 = document.getElementById("capModalStatus");
+    if (st2) st2.textContent = `✅ StartTrace queued: ${sid}`;
+  } catch (e) {
+    if (st) st.textContent = "⚠ " + e.message;
+  }
+}
+
+async function rpcAltMarker(sessionId) {
+  const st = document.getElementById("capModalStatus");
+  if (!sessionId) return;
+  try {
+    const label = "WebMarker_" + new Date().toTimeString().slice(0, 8);
+    await apiPost("/api/lifetime/marker", { session_id: sessionId, label });
+    await refreshLifetimeSessions();
+    if (st) st.textContent = `🚩 Inserted marker: ${label}`;
+  } catch (e) {
+    if (st) st.textContent = "⚠ " + e.message;
+  }
 }
 
 async function rpcAltStop(processId, sessionId) {
-  await apiPost("/api/lifetime/stop", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sessionId });
-  await refreshLifetimeSessions();
-  renderCaptureModalContent();
+  const st = document.getElementById("capModalStatus");
+  try {
+    await apiPost("/api/lifetime/stop", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sessionId });
+    await refreshLifetimeSessions();
+    if (sessionId) STATE.alt.activeId = sessionId;
+    STATE.alt.seq = null;
+    updateHeaderChrome();
+    renderCaptureModalContent();
+    await renderApp();
+    const st2 = document.getElementById("capModalStatus");
+    if (st2) st2.textContent = `⏹ Stopped session: ${sessionId}`;
+  } catch (e) {
+    if (st) st.textContent = "⚠ " + e.message;
+  }
 }
 
 async function renderAltWorkspace(app) {
@@ -2031,7 +2074,7 @@ async function renderAltWorkspace(app) {
       <div class="panel-hdr" style="margin-bottom:7px">
         <div class="chip-row">
           <span class="badge ${ov.sync_prerequisite === 'VerifiedSync' ? 'b-ok' : 'b-warn'}">Sync: ${esc(ov.sync_prerequisite)}</span>
-          <span><strong>asOfSeq = ${curSeq} / ${ov.max_seq}</strong> (${(ov.as_of_time_ms / 1000).toFixed(2)}s · rev ${ov.data_revision})</span>
+          <span><strong id="altSeqLiveLabel">asOfSeq = ${curSeq} / ${ov.max_seq}</strong> (${(ov.as_of_time_ms / 1000).toFixed(2)}s · rev ${ov.data_revision})</span>
           ${ov.graph_tainted_by_gap ? `<span class="badge b-crit">⚠ Gap (${ov.gap_count})</span>` : `<span class="badge b-ok">0 Gaps</span>`}
           ${(ov.markers || []).map(mk => `<span class="chip" onclick="setAltSeq(${mk.seq})" title="seq=${mk.seq}">🚩 ${esc(mk.label)}</span>`).join("")}
         </div>
@@ -2043,7 +2086,7 @@ async function renderAltWorkspace(app) {
       <canvas id="cvAltTimeline" class="viz" height="92"></canvas>
       <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
         <span style="font-size:11px;color:var(--muted);white-space:nowrap">${t("时间游标 (Scrub seq):", "Scrub seq:")}</span>
-        <input type="range" min="1" max="${Math.max(1, ov.max_seq)}" value="${curSeq}" style="flex:1;padding:0" onchange="setAltSeq(Number(this.value))" />
+        <input id="altSeqRange" type="range" min="1" max="${Math.max(1, ov.max_seq)}" value="${curSeq}" style="flex:1;padding:0" oninput="const el=document.getElementById('altSeqLiveLabel');if(el)el.textContent='asOfSeq = '+this.value+' / ${ov.max_seq}';" onchange="setAltSeq(Number(this.value))" />
       </div>
     </div>
     <div id="altSubView"></div>`;
@@ -2157,7 +2200,10 @@ async function renderAltAssetsSub(container, curSeq) {
   const qs = new URLSearchParams({ id: as.activeId, seq: String(curSeq), destroyed: as.includeDestroyed ? "1" : "0" });
   if (as.assetSearch) qs.set("q", as.assetSearch);
   const rows = await apiGet(`/api/lifetime/assets?${qs.toString()}`);
-  if (!as.selectedRuntimeId && rows.length) as.selectedRuntimeId = rows[0].runtime_id;
+  const hasSelected = as.selectedRuntimeId && rows.some(r => String(r.runtime_id) === String(as.selectedRuntimeId));
+  if (!hasSelected) {
+    as.selectedRuntimeId = rows.length ? String(rows[0].runtime_id) : null;
+  }
 
   container.innerHTML = `
     <div class="split-omem">
@@ -2165,21 +2211,23 @@ async function renderAltAssetsSub(container, curSeq) {
         <div class="panel-hdr">
           <h3 class="panel-title">🗂 Asset Explorer (${rows.length})</h3>
           <div class="chip-row">
-            <input id="altAssetQ" placeholder="${t("搜索资源名/路径/类型...", "Filter assets...")}" value="${esc(as.assetSearch)}" onkeydown="if(event.key==='Enter'){STATE.alt.assetSearch=this.value;renderApp();}" style="width:185px" />
+            <input id="altAssetQ" placeholder="${t("搜索资源名/路径/类型...", "Filter assets...")}" value="${esc(as.assetSearch)}" onkeydown="if(event.key==='Enter'){STATE.alt.assetSearch=this.value;renderApp();}" style="width:160px" />
+            <button class="chip" onclick="STATE.alt.assetSearch=document.getElementById('altAssetQ').value;renderApp()">🔍</button>
+            ${as.assetSearch ? `<button class="chip" onclick="STATE.alt.assetSearch='';renderApp()">✕</button>` : ""}
             <label style="font-size:11.5px"><input type="checkbox" ${as.includeDestroyed ? "checked" : ""} onchange="STATE.alt.includeDestroyed=this.checked;renderApp()" /> ${t("含已销毁", "Include Destroyed")}</label>
           </div>
         </div>
         <div class="scroll-box" style="max-height:540px">
-          <table class="data">
+          <table class="data" id="altAssetTable">
             <thead><tr><th>RT / CID</th><th>Asset</th><th>Alloc</th><th>Mode</th><th>Why Not Unloaded</th></tr></thead>
             <tbody>
-              ${rows.map(r => `<tr class="clickable ${String(as.selectedRuntimeId) === String(r.runtime_id) ? 'selected-row' : ''}" onclick="inspectAltAsset('${esc(r.runtime_id)}',${curSeq})">
+              ${rows.map(r => `<tr data-rt="${esc(r.runtime_id)}" class="clickable ${String(as.selectedRuntimeId) === String(r.runtime_id) ? 'selected-row' : ''}" onclick="inspectAltAsset('${esc(r.runtime_id)}',${curSeq})">
                 <td style="white-space:nowrap"><code>#${esc(r.runtime_id)}</code><div style="font-size:10px;color:var(--muted)">c:${esc(r.content_id)}${r.duplicate_instance_count > 1 ? ` ×${r.duplicate_instance_count}` : ""}</div></td>
                 <td><strong class="cell-trunc" style="max-width:165px" title="${esc(r.asset_key)}">${esc(r.name)}</strong><div style="font-size:10.5px;color:var(--muted)">${esc(r.asset_type)}</div></td>
                 <td style="white-space:nowrap"><strong>${fmtBytes(r.unique_alloc_bytes || r.estimated_bytes)}</strong></td>
                 <td>${esc(r.ownership_mode)}</td>
                 <td><code class="cell-trunc" style="max-width:145px" title="${esc(r.why_not_unloaded_layer)}">${esc(r.why_not_unloaded_layer)}</code></td>
-              </tr>`).join("")}
+              </tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px">${t("当前时间点或筛选条件下无匹配资源", "No assets match at this seq/filter")}</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -2187,6 +2235,7 @@ async function renderAltAssetsSub(container, curSeq) {
 
       <div class="panel sticky-pane" id="altAssetDetailBox">
         <h3 class="panel-title">🔍 Asset Causal Detail</h3>
+        ${rows.length ? "" : `<p style="color:var(--muted);margin-top:8px">${t("调整时间游标或清空搜索筛选即可查看资源因果详情。", "Scrub timeline or clear search filter to inspect an asset.")}</p>`}
       </div>
     </div>`;
 
@@ -2197,9 +2246,18 @@ async function renderAltAssetsSub(container, curSeq) {
 
 async function inspectAltAsset(runtimeIdStr, curSeq) {
   STATE.alt.selectedRuntimeId = String(runtimeIdStr);
+  document.querySelectorAll("#altAssetTable tbody tr").forEach(tr => {
+    tr.classList.toggle("selected-row", tr.getAttribute("data-rt") === String(runtimeIdStr));
+  });
   const box = document.getElementById("altAssetDetailBox");
   if (!box) return;
-  const d = await apiGet(`/api/lifetime/asset-detail?id=${encodeURIComponent(STATE.alt.activeId)}&runtime_id=${encodeURIComponent(runtimeIdStr)}&seq=${curSeq}`);
+  let d;
+  try {
+    d = await apiGet(`/api/lifetime/asset-detail?id=${encodeURIComponent(STATE.alt.activeId)}&runtime_id=${encodeURIComponent(runtimeIdStr)}&seq=${curSeq}`);
+  } catch (e) {
+    box.innerHTML = `<h3 class="panel-title">🔍 Asset Causal Detail</h3><p style="color:var(--muted);margin-top:8px">${t("该资源在当前时间游标 seq=" + curSeq + " 尚未出生或不可见。", "Asset not yet born at seq=" + curSeq + ".")}</p>`;
+    return;
+  }
   const o = d.object, fc = o.first_load_cause, w = d.why_not_unloaded;
   const tab = STATE.alt.detailTab;
 
@@ -2382,7 +2440,7 @@ async function renderAltDiagnosticsSub(container, curSeq) {
               <td><strong>${esc(d.title_zh)}</strong><div style="font-size:11.5px;color:#fcd34d;margin-top:2px">${esc(d.evidence)}</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">💡 ${esc(d.recommendation_zh)}</div></td>
               <td style="white-space:nowrap"><strong>${fmtBytes(d.estimated_impact_bytes)}</strong></td>
               <td style="white-space:nowrap">
-                ${d.target_runtime_id ? `<button class="chip" onclick="STATE.alt.selectedRuntimeId='${esc(d.target_runtime_id)}';switchModuleView('assets')">🔍 ${t("查资源", "Asset")}</button>` : ""}
+                ${d.target_runtime_id ? `<button class="chip" onclick="STATE.alt.assetSearch='';STATE.alt.includeDestroyed=true;STATE.alt.selectedRuntimeId='${esc(d.target_runtime_id)}';switchModuleView('assets')">🔍 ${t("查资源", "Asset")}</button>` : ""}
                 ${d.target_owner_id ? `<button class="chip" onclick="runAltOwnerSim('${esc(d.target_owner_id)}',${curSeq});switchModuleView('owners')">🧪 ${t("模拟释放", "Sim")}</button>` : ""}
               </td>
             </tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e;text-align:center;padding:24px">No causal issues detected at seq=${curSeq}</td></tr>`}
