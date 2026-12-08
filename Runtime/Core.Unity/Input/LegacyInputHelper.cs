@@ -18,12 +18,44 @@ namespace EjoyFramework.Core.Unity
     /// 性能：Enum.TryParse&lt;KeyCode&gt; 为反射 + 装箱，逐帧查询代价高。这里在首次遇到某个 keyName 时
     /// 解析一次并缓存到 m_KeyCache，热路径只做字典查找；无法解析的名字也缓存为 null 避免重复反射。
     /// </summary>
-    public sealed class LegacyInputHelper : IInputHelper, IPointerInputHelper
+    public sealed class LegacyInputHelper : IInputHelper, IPointerInputHelper, IRebindableInputHelper
     {
+        private static readonly KeyCode[] s_CapturableKeys = (KeyCode[])Enum.GetValues(typeof(KeyCode));
+
         // keyName -> KeyCode（解析失败缓存为 null，避免逐帧重复反射）。
         private readonly Dictionary<string, KeyCode?> m_KeyCache = new Dictionary<string, KeyCode?>(StringComparer.OrdinalIgnoreCase);
 
         public bool IsTouchSupported => UnityInput.touchSupported;
+
+        public bool TryCaptureTriggeredKey(out string keyName)
+        {
+            for (int i = 0; i <= 4; i++)
+            {
+                if (UnityInput.GetKeyDown(KeyCode.Mouse0 + i))
+                {
+                    keyName = "Mouse" + i;
+                    return true;
+                }
+            }
+
+            for (int i = 0; i < s_CapturableKeys.Length; i++)
+            {
+                KeyCode kc = s_CapturableKeys[i];
+                if (kc == KeyCode.None || (kc >= KeyCode.Mouse0 && kc <= KeyCode.Mouse6))
+                {
+                    continue;
+                }
+
+                if (UnityInput.GetKeyDown(kc))
+                {
+                    keyName = kc.ToString();
+                    return true;
+                }
+            }
+
+            keyName = null;
+            return false;
+        }
 
         public bool TryGetPointerPosition(out float x, out float y)
         {

@@ -42,6 +42,33 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
     }
 
     /// <summary>
+    /// 连接失败或断开的细化原因，供前端 UI 区分连接超时、对端主动关闭、本地主动断开与协议错误。
+    /// </summary>
+    public enum NetDisconnectReason : byte
+    {
+        /// <summary>未发生断开或初始状态。</summary>
+        None = 0,
+
+        /// <summary>本机主动调用 <see cref="INetTransport.Disconnect"/> / <see cref="INetTransport.Kick"/> / <see cref="INetTransport.StopServer"/>。</summary>
+        LocalRequest = 1,
+
+        /// <summary>客户端握手阶段超时（目标主机/端口不可达或未在超时窗口内完成握手）。</summary>
+        ConnectTimeout = 2,
+
+        /// <summary>已建立连接后保活或可靠重传超时。</summary>
+        KeepAliveTimeout = 3,
+
+        /// <summary>远端对等方主动关闭连接（如服务器停服、被踢出或对端发送 Bye）。</summary>
+        RemoteClosed = 4,
+
+        /// <summary>协议魔数/版本号不兼容或非法帧格式导致拒绝连接。</summary>
+        ProtocolMismatch = 5,
+
+        /// <summary>底层套接字或内部缓冲队列异常导致连接终止。</summary>
+        TransportError = 6,
+    }
+
+    /// <summary>
     /// 统一网络传输接口——所有传输实现（Loopback / TCP / 未来的 UDP / KCP）都实现它。
     /// 设计目标：上层只依赖本接口，底层从 TCP 切到 UDP / KCP 时上层零改动。
     /// <para>
@@ -62,6 +89,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
         /// <summary>客户端角色下的连接状态；服务器角色下无意义。</summary>
         NetConnectionState ClientState { get; }
+
+        /// <summary>最近一次连接断开或握手失败的原因（新发起连接或启动服务器时重置为 <see cref="NetDisconnectReason.None"/>）。</summary>
+        NetDisconnectReason LastDisconnectReason { get; }
 
         /// <summary>
         /// 以服务器角色在指定端口启动监听。
@@ -128,6 +158,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         /// <para>客户端角色：连接成功后触发一次，参数为本地 connectionId（例如 0）。</para>
         /// </summary>
         event Action<int> OnClientConnected;
+
+        /// <summary>
+        /// 连接断开或客户端连接握手超时失败时触发，参数为 (connectionId, reason)。
+        /// 与 <see cref="OnClientDisconnected"/> 在同一 <see cref="Poll"/> 事件派发周期内同步触发。
+        /// </summary>
+        event Action<int, NetDisconnectReason> OnClientDisconnectedWithReason;
 
         /// <summary>
         /// 连接断开时触发，参数为断开的 connectionId。

@@ -145,5 +145,59 @@ namespace EjoyFramework.GamePlay.Tests
             history.Reset(2);history.Capture(1,Array.Empty<HistoricalCollider>());
             Assert.Throws<InvalidOperationException>(()=>query.Sweep(2,1,V.Zero,V.UnitZ,20,.1f,uint.MaxValue,0,out _));
         }
+
+        [Test] public void SupportsMoreThan4096StaticCollidersAndDeduplicatesSharedMeshes()
+        {
+            const int count = 4200;
+            var sharedMeshA = collider.sharedMesh;
+            var sharedMeshB = UnityEngine.Object.Instantiate(sharedMeshA);
+            var objects = new GameObject[count];
+            var colliders = new Collider[count];
+            // Temporarily move Setup's wall out of layer 29 so only our 4,200 colliders occupy layer 29.
+            wall.layer = 0;
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var go = new GameObject("ModTile_" + i);
+                    go.layer = 29;
+                    go.transform.position = new Vector3((i % 64) * 4f, (i / 64) * 4f, 25f);
+                    if (i == count - 1)
+                    {
+                        go.transform.position = new Vector3(-20f, 0f, 8f);
+                        go.transform.localScale = new Vector3(2f, 3f, 1f);
+                    }
+                    var mc = go.AddComponent<MeshCollider>();
+                    mc.sharedMesh = (i & 1) == 0 ? sharedMeshA : sharedMeshB;
+                    objects[i] = go;
+                    colliders[i] = mc;
+                }
+                Physics.SyncTransforms();
+
+                var largeQuery = new StaticPhysicsHistoricalQuery(history, Physics.defaultPhysicsScene, colliders, 1 << 29, 7, 0x80000000);
+                Assert.That(largeQuery.ColliderCount, Is.EqualTo(count));
+                Assert.That(largeQuery.CachedSharedMeshCount, Is.EqualTo(2), "4,200 MeshColliders sharing 2 Meshes must cache only 2 SharedMeshSurface records.");
+
+                // Raycast against collider #4199
+                Assert.That(largeQuery.Sweep(1, 1, new V(-20f, 0f, 0f), V.UnitZ, 20f, 0f, uint.MaxValue, 0, out var hit), Is.EqualTo(HistoricalQueryStatus.Hit));
+                Assert.That(hit.Collider.ShapeId, Is.EqualTo((ushort)(count - 1)));
+                Assert.That(hit.Distance, Is.EqualTo(7.5f).Within(0.001f));
+
+                // Initial overlap against non-uniformly scaled collider #4199 resolves accurate world-space contact from local cache
+                Assert.That(largeQuery.Sweep(1, 1, new V(-20f, 0f, 7.4f), V.UnitZ, 10f, 0.2f, uint.MaxValue, 0, out var overlapHit), Is.EqualTo(HistoricalQueryStatus.Hit));
+                Assert.That(overlapHit.Distance, Is.Zero);
+                Assert.That(overlapHit.Point.Z, Is.EqualTo(7.5f).Within(0.001f));
+            }
+            finally
+            {
+                wall.layer = 29;
+                for (int i = 0; i < objects.Length; i++)
+                {
+                    if (objects[i] != null) UnityEngine.Object.DestroyImmediate(objects[i]);
+                }
+                UnityEngine.Object.DestroyImmediate(sharedMeshB);
+                Physics.SyncTransforms();
+            }
+        }
     }
 }

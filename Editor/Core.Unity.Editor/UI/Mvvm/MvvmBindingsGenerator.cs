@@ -121,10 +121,19 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
                 case "slider":
                     return WireBinder<EjoyFramework.Core.Unity.SliderBinder>(go, propertyName, twoWay: true);
                 case "dropdown":
+                    if (go.GetComponent<TMPro.TMP_Dropdown>() != null)
+                        return WireBinder<EjoyFramework.Core.Unity.TMPDropdownBinder>(go, propertyName, twoWay: true);
                     return WireBinder<EjoyFramework.Core.Unity.DropdownBinder>(go, propertyName, twoWay: true);
+                case "tmpdropdown":
+                    return WireBinder<EjoyFramework.Core.Unity.TMPDropdownBinder>(go, propertyName, twoWay: true);
                 case "input":
                 case "inputfield":
+                    if (go.GetComponent<TMPro.TMP_InputField>() != null)
+                        return WireBinder<EjoyFramework.Core.Unity.TMPInputFieldBinder>(go, propertyName, twoWay: true);
                     return WireBinder<EjoyFramework.Core.Unity.InputFieldBinder>(go, propertyName, twoWay: true);
+                case "tmpinput":
+                case "tmpinputfield":
+                    return WireBinder<EjoyFramework.Core.Unity.TMPInputFieldBinder>(go, propertyName, twoWay: true);
                 case "visible":
                 case "visibility":
                     return WireBinder<EjoyFramework.Core.Unity.VisibilityBinder>(go, propertyName, twoWay: false);

@@ -144,6 +144,11 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             get { return m_Transport == null ? NetConnectionState.Disconnected : m_Transport.ClientState; }
         }
 
+        public NetDisconnectReason LastDisconnectReason
+        {
+            get { return m_Transport == null ? NetDisconnectReason.None : m_Transport.LastDisconnectReason; }
+        }
+
         /// <summary>
         /// 本地玩家受控的实体 id；在收到 <see cref="WelcomeMessage"/> 前为 -1。
         /// </summary>
@@ -172,6 +177,11 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 收到 <see cref="WelcomeMessage"/>（握手完成）时触发一次。
         /// </summary>
         public event Action OnConnected;
+
+        /// <summary>
+        /// 与服务器断开或连接超时失败时触发（携带细化原因）。
+        /// </summary>
+        public event Action<NetDisconnectReason> OnDisconnectedWithReason;
 
         /// <summary>
         /// 与服务器断开时触发。
@@ -387,6 +397,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_Started = false;
 
             OnConnected = null;
+            OnDisconnectedWithReason = null;
             OnDisconnected = null;
         }
 
@@ -399,6 +410,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
 
         private void HandleClientDisconnected(int connectionId)
         {
+            NetDisconnectReason reason = m_Transport != null ? m_Transport.LastDisconnectReason : NetDisconnectReason.None;
+            OnDisconnectedWithReason?.Invoke(reason);
             OnDisconnected?.Invoke();
         }
 

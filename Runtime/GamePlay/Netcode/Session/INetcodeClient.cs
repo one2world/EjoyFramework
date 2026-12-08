@@ -24,6 +24,11 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         NetConnectionState State { get; }
 
         /// <summary>
+        /// 最近一次断开或握手超时原因。
+        /// </summary>
+        NetDisconnectReason LastDisconnectReason { get; }
+
+        /// <summary>
         /// 本地玩家受控的实体 id；在收到 <see cref="WelcomeMessage"/> 前为 -1。
         /// </summary>
         int LocalEntityId { get; }
@@ -37,6 +42,11 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 收到 <see cref="WelcomeMessage"/>（握手完成）时触发一次。
         /// </summary>
         event Action OnConnected;
+
+        /// <summary>
+        /// 与服务器断开或连接超时失败时触发（携带细化断开原因）。
+        /// </summary>
+        event Action<NetDisconnectReason> OnDisconnectedWithReason;
 
         /// <summary>
         /// 与服务器断开时触发。

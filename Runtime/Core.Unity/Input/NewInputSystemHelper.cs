@@ -24,13 +24,66 @@ namespace EjoyFramework.Core.Unity
     /// 并缓存（解析失败缓存为 null），热路径只做字典查找；按帧查询直接读 Keyboard.current 的
     /// <see cref="KeyControl"/>，无反射 / 无装箱。
     /// </summary>
-    public sealed class NewInputSystemHelper : IInputHelper, IPointerInputHelper
+    public sealed class NewInputSystemHelper : IInputHelper, IPointerInputHelper, IRebindableInputHelper
     {
         // keyName -> Key（解析失败缓存为 null，避免逐帧重复解析）。
         private readonly Dictionary<string, Key?> m_KeyCache =
             new Dictionary<string, Key?>(StringComparer.OrdinalIgnoreCase);
 
         public bool IsTouchSupported => Touchscreen.current != null;
+
+        public bool TryCaptureTriggeredKey(out string keyName)
+        {
+            var mouse = Mouse.current;
+            if (mouse != null)
+            {
+                if (mouse.leftButton.wasPressedThisFrame) { keyName = "Mouse0"; return true; }
+                if (mouse.rightButton.wasPressedThisFrame) { keyName = "Mouse1"; return true; }
+                if (mouse.middleButton.wasPressedThisFrame) { keyName = "Mouse2"; return true; }
+                if (mouse.forwardButton.wasPressedThisFrame) { keyName = "Mouse3"; return true; }
+                if (mouse.backButton.wasPressedThisFrame) { keyName = "Mouse4"; return true; }
+            }
+
+            var kb = Keyboard.current;
+            if (kb != null)
+            {
+                var allKeys = kb.allKeys;
+                int count = allKeys.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    var keyControl = allKeys[i];
+                    if (keyControl == null || !keyControl.wasPressedThisFrame) continue;
+                    Key code = keyControl.keyCode;
+                    if (code == Key.None) continue;
+                    keyName = NormalizeKeyName(code);
+                    return true;
+                }
+            }
+
+            var pad = Gamepad.current;
+            if (pad != null)
+            {
+                if (pad.buttonSouth.wasPressedThisFrame) { keyName = "GamepadSouth"; return true; }
+                if (pad.buttonNorth.wasPressedThisFrame) { keyName = "GamepadNorth"; return true; }
+                if (pad.buttonWest.wasPressedThisFrame) { keyName = "GamepadWest"; return true; }
+                if (pad.buttonEast.wasPressedThisFrame) { keyName = "GamepadEast"; return true; }
+                if (pad.leftShoulder.wasPressedThisFrame) { keyName = "GamepadLeftShoulder"; return true; }
+                if (pad.rightShoulder.wasPressedThisFrame) { keyName = "GamepadRightShoulder"; return true; }
+                if (pad.leftTrigger.wasPressedThisFrame) { keyName = "GamepadLeftTrigger"; return true; }
+                if (pad.rightTrigger.wasPressedThisFrame) { keyName = "GamepadRightTrigger"; return true; }
+                if (pad.leftStickButton.wasPressedThisFrame) { keyName = "GamepadLeftStickPress"; return true; }
+                if (pad.rightStickButton.wasPressedThisFrame) { keyName = "GamepadRightStickPress"; return true; }
+                if (pad.startButton.wasPressedThisFrame) { keyName = "GamepadStart"; return true; }
+                if (pad.selectButton.wasPressedThisFrame) { keyName = "GamepadSelect"; return true; }
+                if (pad.dpad.up.wasPressedThisFrame) { keyName = "GamepadDpadUp"; return true; }
+                if (pad.dpad.down.wasPressedThisFrame) { keyName = "GamepadDpadDown"; return true; }
+                if (pad.dpad.left.wasPressedThisFrame) { keyName = "GamepadDpadLeft"; return true; }
+                if (pad.dpad.right.wasPressedThisFrame) { keyName = "GamepadDpadRight"; return true; }
+            }
+
+            keyName = null;
+            return false;
+        }
 
         public bool TryGetPointerPosition(out float x, out float y)
         {
@@ -235,6 +288,38 @@ namespace EjoyFramework.Core.Unity
             return Enum.TryParse<Key>(name, ignoreCase: true, out var parsed) && parsed != Key.None
                 ? parsed
                 : (Key?)null;
+        }
+
+        internal static string NormalizeKeyName(Key key)
+        {
+            switch (key)
+            {
+                case Key.Enter: return "Return";
+                case Key.NumpadEnter: return "KeypadEnter";
+                case Key.LeftCtrl: return "LeftControl";
+                case Key.RightCtrl: return "RightControl";
+                case Key.Digit0: return "Alpha0";
+                case Key.Digit1: return "Alpha1";
+                case Key.Digit2: return "Alpha2";
+                case Key.Digit3: return "Alpha3";
+                case Key.Digit4: return "Alpha4";
+                case Key.Digit5: return "Alpha5";
+                case Key.Digit6: return "Alpha6";
+                case Key.Digit7: return "Alpha7";
+                case Key.Digit8: return "Alpha8";
+                case Key.Digit9: return "Alpha9";
+                case Key.Numpad0: return "Keypad0";
+                case Key.Numpad1: return "Keypad1";
+                case Key.Numpad2: return "Keypad2";
+                case Key.Numpad3: return "Keypad3";
+                case Key.Numpad4: return "Keypad4";
+                case Key.Numpad5: return "Keypad5";
+                case Key.Numpad6: return "Keypad6";
+                case Key.Numpad7: return "Keypad7";
+                case Key.Numpad8: return "Keypad8";
+                case Key.Numpad9: return "Keypad9";
+                default: return key.ToString();
+            }
         }
     }
 }

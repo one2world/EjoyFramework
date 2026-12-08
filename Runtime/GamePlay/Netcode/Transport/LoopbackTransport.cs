@@ -41,12 +41,14 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public readonly EventKind Kind;
             public readonly int ConnectionId;
             public readonly byte[] Payload;
+            public readonly NetDisconnectReason Reason;
 
-            public QueuedEvent(EventKind kind, int connectionId, byte[] payload)
+            public QueuedEvent(EventKind kind, int connectionId, byte[] payload, NetDisconnectReason reason = NetDisconnectReason.None)
             {
                 Kind = kind;
                 ConnectionId = connectionId;
                 Payload = payload;
+                Reason = reason;
             }
         }
 
@@ -96,6 +98,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         private bool m_IsServer;
         private bool m_IsClient;
         private NetConnectionState m_ClientState = NetConnectionState.Disconnected;
+        private NetDisconnectReason m_LastDisconnectReason = NetDisconnectReason.None;
 
         // 本地（客户端角色）connectionId，连接成功后由路由器分配；服务器角色下恒为 -1。
         private int m_LocalConnectionId = -1;
@@ -119,7 +122,16 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         }
 
         /// <inheritdoc />
+        public NetDisconnectReason LastDisconnectReason
+        {
+            get { return m_LastDisconnectReason; }
+        }
+
+        /// <inheritdoc />
         public event Action<int> OnClientConnected;
+
+        /// <inheritdoc />
+        public event Action<int, NetDisconnectReason> OnClientDisconnectedWithReason;
 
         /// <inheritdoc />
         public event Action<int> OnClientDisconnected;
@@ -179,6 +191,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         {
             // 回环服务器无需监听端口：CreatePair 时已就绪，此处仅作幂等确认。
             m_IsServer = true;
+            m_LastDisconnectReason = NetDisconnectReason.None;
         }
 
         /// <inheritdoc />
@@ -188,6 +201,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             {
                 return;
             }
+
+            m_LastDisconnectReason = NetDisconnectReason.LocalRequest;
 
             // 断开所有客户端：服务器侧入队 Disconnected，并通知各客户端入队 Disconnected。
             // 先快照，避免在遍历中修改集合。
@@ -200,11 +215,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     continue;
                 }
 
-                Enqueue(new QueuedEvent(EventKind.Disconnected, id, null));
+                Enqueue(new QueuedEvent(EventKind.Disconnected, id, null, NetDisconnectReason.LocalRequest));
 
                 client.m_ClientState = NetConnectionState.Disconnected;
+                client.m_LastDisconnectReason = NetDisconnectReason.RemoteClosed;
                 client.m_LocalConnectionId = -1;
-                client.Enqueue(new QueuedEvent(EventKind.Disconnected, id, null));
+                client.Enqueue(new QueuedEvent(EventKind.Disconnected, id, null, NetDisconnectReason.RemoteClosed));
             }
         }
 
@@ -224,12 +240,15 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 return;
             }
 
+            m_LastDisconnectReason = NetDisconnectReason.None;
+
             LoopbackTransport server = m_Router.Server;
             if (server == null)
             {
                 // 没有配对服务器：连接失败，客户端入队断开事件。
                 m_ClientState = NetConnectionState.Disconnected;
-                Enqueue(new QueuedEvent(EventKind.Disconnected, -1, null));
+                m_LastDisconnectReason = NetDisconnectReason.ConnectTimeout;
+                Enqueue(new QueuedEvent(EventKind.Disconnected, -1, null, NetDisconnectReason.ConnectTimeout));
                 return;
             }
 
@@ -252,16 +271,17 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
             int id = m_Router.UnregisterClient(this);
             m_ClientState = NetConnectionState.Disconnected;
+            m_LastDisconnectReason = NetDisconnectReason.LocalRequest;
             m_LocalConnectionId = -1;
 
             // 服务器侧入队该连接的 Disconnected；客户端自身也入队 Disconnected。
             LoopbackTransport server = m_Router.Server;
             if (server != null && id >= 0)
             {
-                server.Enqueue(new QueuedEvent(EventKind.Disconnected, id, null));
+                server.Enqueue(new QueuedEvent(EventKind.Disconnected, id, null, NetDisconnectReason.RemoteClosed));
             }
 
-            Enqueue(new QueuedEvent(EventKind.Disconnected, id, null));
+            Enqueue(new QueuedEvent(EventKind.Disconnected, id, null, NetDisconnectReason.LocalRequest));
         }
 
         /// <inheritdoc />
@@ -285,11 +305,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
 
             // 服务器侧入队该连接的 Disconnected；并通知该客户端入队 Disconnected 并复位其状态。
-            Enqueue(new QueuedEvent(EventKind.Disconnected, id, null));
+            Enqueue(new QueuedEvent(EventKind.Disconnected, id, null, NetDisconnectReason.LocalRequest));
 
             client.m_ClientState = NetConnectionState.Disconnected;
+            client.m_LastDisconnectReason = NetDisconnectReason.RemoteClosed;
             client.m_LocalConnectionId = -1;
-            client.Enqueue(new QueuedEvent(EventKind.Disconnected, id, null));
+            client.Enqueue(new QueuedEvent(EventKind.Disconnected, id, null, NetDisconnectReason.RemoteClosed));
         }
 
         /// <inheritdoc />
@@ -453,12 +474,28 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     break;
 
                 case EventKind.Disconnected:
+                    m_LastDisconnectReason = evt.Reason;
+                    SafeInvokeReason(OnClientDisconnectedWithReason, evt.ConnectionId, evt.Reason, evt.Kind);
                     SafeInvoke(OnClientDisconnected, evt.ConnectionId, evt.Kind);
                     break;
 
                 case EventKind.Data:
                     SafeInvoke(OnData, evt.ConnectionId, new ArraySegment<byte>(evt.Payload), evt.Kind);
                     break;
+            }
+        }
+
+        private static void SafeInvokeReason(Action<int, NetDisconnectReason> handlers, int connId, NetDisconnectReason reason, EventKind kind)
+        {
+            if (handlers == null) return;
+            Delegate[] list = handlers.GetInvocationList();
+            for (int i = 0; i < list.Length; i++)
+            {
+                try { ((Action<int, NetDisconnectReason>)list[i])(connId, reason); }
+                catch (Exception ex)
+                {
+                    FrameworkLog.Error("LoopbackTransport handler threw on event kind={0}, connId={1}: {2}", kind, connId, ex);
+                }
             }
         }
 

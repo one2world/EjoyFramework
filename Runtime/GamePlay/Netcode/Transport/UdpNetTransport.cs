@@ -38,7 +38,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public Assembly Reliable, Loose;
             public readonly PeerTelemetry Telemetry = new PeerTelemetry();
         }
-        private struct Event { public Kind Kind; public int Id; public byte[] Data; }
+        private struct Event { public Kind Kind; public int Id; public byte[] Data; public NetDisconnectReason Reason; }
         private readonly int m_Owner = Environment.CurrentManagedThreadId;
         private readonly IPAddress m_BindAddress;
         private readonly double m_Retry, m_Timeout;
@@ -57,11 +57,13 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         public bool IsServer { get; private set; }
         public bool IsClient { get; private set; }
         public NetConnectionState ClientState { get; private set; }
+        public NetDisconnectReason LastDisconnectReason { get; private set; }
         public int LocalPort => m_Socket == null ? 0 : ((IPEndPoint)m_Socket.LocalEndPoint).Port;
         public long Retransmissions { get; private set; }
         public long RejectedDatagrams { get; private set; }
         public long CallbackFailures { get; private set; }
         public event Action<int> OnClientConnected;
+        public event Action<int, NetDisconnectReason> OnClientDisconnectedWithReason;
         public event Action<int> OnClientDisconnected;
         public event Action<int, ArraySegment<byte>> OnData;
 
@@ -90,14 +92,14 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         public void StartServer(int port)
         {
             Owner(); if (m_Socket != null) throw new InvalidOperationException("Transport is already started.");
-            Open(port); IsServer = true;
+            Open(port); IsServer = true; LastDisconnectReason = NetDisconnectReason.None;
         }
         public void Connect(string host, int port)
         {
             Owner(); if (m_Socket != null) throw new InvalidOperationException("Transport is already started.");
             if (!IPAddress.TryParse(host, out var address) || address.AddressFamily != AddressFamily.InterNetwork || port < 1 || port > 65535)
                 throw new ArgumentException("An IPv4 literal and valid destination port are required.");
-            Open(0); IsClient = true; ClientState = NetConnectionState.Connecting;
+            Open(0); IsClient = true; ClientState = NetConnectionState.Connecting; LastDisconnectReason = NetDisconnectReason.None;
             double now = Now;
             m_Client = new Peer { Id = NextId(), Endpoint = new IPEndPoint(address, port), Nonce = RandomId(), Seen = now, HelloSent = now };
             m_Client.Telemetry.Reset(now);
@@ -141,30 +143,32 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             Owner(); if (!IsServer) throw new InvalidOperationException("Server role required.");
             foreach (var peer in m_Peers.Values) if (peer.Connected) Send(peer.Id, data, method);
         }
-        public void Kick(int connectionId) { Owner(); if (IsServer && m_Peers.TryGetValue(connectionId, out var peer)) Drop(peer, true); }
+        public void Kick(int connectionId) { Owner(); if (IsServer && m_Peers.TryGetValue(connectionId, out var peer)) Drop(peer, true, NetDisconnectReason.LocalRequest); }
         public void Disconnect()
         {
             Owner(); if (!IsClient) return;
-            if (m_Client != null) Drop(m_Client, true);
+            LastDisconnectReason = NetDisconnectReason.LocalRequest;
+            if (m_Client != null) Drop(m_Client, true, NetDisconnectReason.LocalRequest);
             CloseSocket();
         }
         public void StopServer()
         {
             Owner(); if (!IsServer) return;
-            SnapshotPeers(); foreach (var peer in m_Scratch) Drop(peer, true);
+            SnapshotPeers(); foreach (var peer in m_Scratch) Drop(peer, true, NetDisconnectReason.LocalRequest);
             m_EndpointEpochs.Clear();
             CloseSocket();
         }
         public void Shutdown() { Owner(); StopServer(); Disconnect(); m_EndpointEpochs.Clear(); m_Events.Clear(); m_QueuedBytes = 0; m_Epoch++; }
         public void Dispose() => Shutdown();
         private void CloseSocket() { m_Socket?.Dispose(); m_Socket = null; IsServer = IsClient = false; ClientState = NetConnectionState.Disconnected; }
-        private void Drop(Peer peer, bool notifyRemote)
+        private void Drop(Peer peer, bool notifyRemote, NetDisconnectReason reason = NetDisconnectReason.KeepAliveTimeout)
         {
             if (!m_Peers.Remove(peer.Id)) return;
             bool connected = peer.Connected; peer.Connected = false;
+            LastDisconnectReason = reason;
             if (IsServer && connected) AdvanceEndpointEpoch(peer.Endpoint);
             if (notifyRemote && (connected || (peer == m_Client && peer.Token != 0))) Control(peer, Kind.Bye);
-            if (connected || peer == m_Client) Enqueue(new Event { Kind = Kind.Bye, Id = peer.Id }, allowReserve: true);
+            if (connected || peer == m_Client) Enqueue(new Event { Kind = Kind.Bye, Id = peer.Id, Reason = reason }, allowReserve: true);
             if (peer == m_Client) { m_Client = null; CloseSocket(); }
         }
         private void SnapshotPeers() { m_Scratch.Clear(); foreach (var peer in m_Peers.Values) m_Scratch.Add(peer); }
@@ -198,7 +202,11 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 SnapshotPeers(); double now = Now;
                 foreach (var peer in m_Scratch)
                 {
-                    if (now - peer.Seen > m_Timeout) { Drop(peer, true); continue; }
+                    if (now - peer.Seen > m_Timeout)
+                    {
+                        Drop(peer, true, peer.Connected ? NetDisconnectReason.KeepAliveTimeout : NetDisconnectReason.ConnectTimeout);
+                        continue;
+                    }
                     double pingInterval = peer.Telemetry.RttSampleCount == 0 ? Math.Min(0.02, m_Retry) : Math.Min(0.25, m_Timeout / 4);
                     if (now - peer.ControlSent >= (peer.Connected ? pingInterval : m_Retry))
                     {
@@ -210,7 +218,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                         }
                     }
                     if (peer.Outgoing.Count > 0 && peer.Outgoing.Peek().FirstSent >= 0 && now - peer.Outgoing.Peek().FirstSent > m_Timeout)
-                    { Drop(peer, true); continue; }
+                    { Drop(peer, true, NetDisconnectReason.KeepAliveTimeout); continue; }
                     if (peer.Connected && peer.Outgoing.Count > 0 && now - peer.Outgoing.Peek().Sent >= m_Retry)
                     { Retransmissions++; peer.Telemetry.RecordOutcome(false); Transmit(peer, peer.Outgoing.Peek(), NetDeliveryMethod.ReliableOrdered); }
                 }
@@ -226,6 +234,20 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         }
         private void Dispatch(Event evt)
         {
+            if (evt.Kind == Kind.Bye)
+            {
+                LastDisconnectReason = evt.Reason;
+                var reasonHandlers = OnClientDisconnectedWithReason;
+                if (reasonHandlers != null)
+                {
+                    foreach (var handler in reasonHandlers.GetInvocationList())
+                    {
+                        try { ((Action<int, NetDisconnectReason>)handler)(evt.Id, evt.Reason); }
+                        catch { CallbackFailures++; }
+                    }
+                }
+            }
+
             Delegate handlers = evt.Kind == Kind.Data ? (Delegate)OnData : evt.Kind == Kind.Ready ? OnClientConnected : OnClientDisconnected;
             if (handlers == null) return;
             foreach (var handler in handlers.GetInvocationList())

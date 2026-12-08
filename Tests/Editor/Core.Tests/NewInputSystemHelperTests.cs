@@ -135,6 +135,34 @@ namespace EjoyFramework.Tests
             InputSystem.QueueStateEvent(keyboard, new KeyboardState(Key.Enter)); InputSystem.Update();
             Assert.That(helper.GetKeyDown("Return"), Is.True);
         }
+
+        [Test] public void RebindableCapture_NormalizesKeyboardAndMouseButtonsAndRoundTripsGetKey()
+        {
+            var helper = new NewInputSystemHelper();
+            var keyboard = InputSystem.AddDevice<Keyboard>();
+            var mouse = InputSystem.AddDevice<Mouse>();
+
+            Assert.That(helper.TryCaptureTriggeredKey(out _), Is.False);
+
+            InputSystem.QueueStateEvent(keyboard, new KeyboardState(Key.Enter));
+            InputSystem.Update();
+            Assert.That(helper.TryCaptureTriggeredKey(out string enterName), Is.True);
+            Assert.That(enterName, Is.EqualTo("Return"));
+            Assert.That(helper.GetKey(enterName), Is.True);
+
+            InputSystem.QueueStateEvent(keyboard, new KeyboardState(Key.Digit1));
+            InputSystem.Update();
+            Assert.That(helper.TryCaptureTriggeredKey(out string digitName), Is.True);
+            Assert.That(digitName, Is.EqualTo("Alpha1"));
+            Assert.That(helper.GetKey(digitName), Is.True);
+
+            InputSystem.QueueStateEvent(keyboard, new KeyboardState());
+            InputSystem.QueueStateEvent(mouse, new MouseState().WithButton(MouseButton.Forward));
+            InputSystem.Update();
+            Assert.That(helper.TryCaptureTriggeredKey(out string mouseName), Is.True);
+            Assert.That(mouseName, Is.EqualTo("Mouse3"));
+            Assert.That(helper.GetKey(mouseName), Is.True);
+        }
     }
 }
 #endif

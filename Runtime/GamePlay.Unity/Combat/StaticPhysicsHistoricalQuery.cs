@@ -17,12 +17,25 @@ namespace EjoyFramework.GamePlay.Unity.Combat
     /// All buffers are allocated at construction; sweeps do not mutate live physics or allocate.</summary>
     public sealed class StaticPhysicsHistoricalQuery : IHistoricalSweepQuery
     {
+        public const int MaxStaticColliders = ushort.MaxValue;
+
+        private sealed class SharedMeshSurface
+        {
+            public readonly Vector3[] LocalVertices;
+            public readonly int[] Triangles;
+
+            public SharedMeshSurface(Vector3[] localVertices, int[] triangles)
+            {
+                LocalVertices = localVertices;
+                Triangles = triangles;
+            }
+        }
+
         private readonly HistoricalHitWorld history;
         private readonly PhysicsScene scene;
         private readonly Collider[] geometry,overlaps;
         private readonly Matrix4x4[] poses;
-        private readonly Vector3[][] meshVertices;
-        private readonly int[][] meshTriangles;
+        private readonly SharedMeshSurface[] meshSurfaces;
         // Keep Unity object identity as the key; shape IDs are explicit registration indices.
         // GetInstanceID is unavailable in Unity 6000.6+, and no EntityId conversion is needed.
         private readonly Dictionary<Collider,ushort> ids;
@@ -32,14 +45,17 @@ namespace EjoyFramework.GamePlay.Unity.Combat
         private uint validatedTick;
         private ulong validatedEpoch;
         public uint LatestTick=>history.LatestTick;
+        public int ColliderCount=>geometry.Length;
+        public int CachedSharedMeshCount { get; }
         public StaticPhysicsHistoricalQuery(HistoricalHitWorld history,PhysicsScene scene,Collider[] staticGeometry,int layerMask,ulong owner,uint categoryMask)
         {
             this.history=history??throw new ArgumentNullException(nameof(history));
-            if(!scene.IsValid()||staticGeometry==null||staticGeometry.Length==0||staticGeometry.Length>4096||layerMask==0||owner==0||categoryMask==0)throw new ArgumentException("Bounded static geometry and explicit layer/identity required.");
+            if(!scene.IsValid()||staticGeometry==null||staticGeometry.Length==0||staticGeometry.Length>MaxStaticColliders||layerMask==0||owner==0||categoryMask==0)throw new ArgumentException("Bounded static geometry and explicit layer/identity required.");
             // Registration and pose checks establish runtime immutability. GameObject.isStatic is a bake/editor flag, not a player contract.
             this.scene=scene;this.owner=owner;mask=categoryMask;layers=layerMask;
             geometry=(Collider[])staticGeometry.Clone();overlaps=new Collider[geometry.Length+1];poses=new Matrix4x4[geometry.Length];ids=new Dictionary<Collider,ushort>(geometry.Length);
-            meshVertices=new Vector3[geometry.Length][];meshTriangles=new int[geometry.Length][];
+            meshSurfaces=new SharedMeshSurface[geometry.Length];
+            var sharedMeshCache=new Dictionary<Mesh,SharedMeshSurface>();
             for(int i=0;i<geometry.Length;i++)
             {
                 var c=geometry[i];
@@ -47,11 +63,16 @@ namespace EjoyFramework.GamePlay.Unity.Combat
                 ids.Add(c,(ushort)i);poses[i]=c.transform.localToWorldMatrix;
                 if(c is MeshCollider mesh&&!mesh.convex&&mesh.sharedMesh&&mesh.sharedMesh.isReadable)
                 {
-                    var vertices=mesh.sharedMesh.vertices;
-                    for(int v=0;v<vertices.Length;v++)vertices[v]=poses[i].MultiplyPoint3x4(vertices[v]);
-                    meshVertices[i]=vertices;meshTriangles[i]=mesh.sharedMesh.triangles;
+                    var sharedMesh=mesh.sharedMesh;
+                    if(!sharedMeshCache.TryGetValue(sharedMesh,out var surface))
+                    {
+                        surface=new SharedMeshSurface(sharedMesh.vertices,sharedMesh.triangles);
+                        sharedMeshCache.Add(sharedMesh,surface);
+                    }
+                    meshSurfaces[i]=surface;
                 }
             }
+            CachedSharedMeshCount=sharedMeshCache.Count;
         }
         public HistoricalQueryStatus Sweep(ulong epoch,uint tick,V origin,V direction,float distance,float radius,uint queryMask,ulong excludedOwner,out HistoricalHit hit)
         {
@@ -84,10 +105,11 @@ namespace EjoyFramework.GamePlay.Unity.Combat
                 if(count==overlaps.Length)throw new InvalidOperationException("Static overlap budget exhausted.");
                 if(count>0)
                 {
-                    ushort best=ushort.MaxValue;Collider selected=null;
+                    int best=int.MaxValue;Collider selected=null;
                     for(int i=0;i<count;i++){ushort id=Identity(overlaps[i]);if(id<best){best=id;selected=overlaps[i];}}
-                    var point=ClosestPoint(best,selected,start);var normal=start-point;if(normal.sqrMagnitude<.000001f)normal=-dir;
-                    hit=HistoricalHit.StaticGeometry(owner,1,best,mask,0,0,N(point),N(normal));return HistoricalQueryStatus.Hit;
+                    ushort bestId=(ushort)best;
+                    var point=ClosestPoint(bestId,selected,start);var normal=start-point;if(normal.sqrMagnitude<.000001f)normal=-dir;
+                    hit=HistoricalHit.StaticGeometry(owner,1,bestId,mask,0,0,N(point),N(normal));return HistoricalQueryStatus.Hit;
                 }
             }
             RaycastHit staticHit;
@@ -103,13 +125,18 @@ namespace EjoyFramework.GamePlay.Unity.Combat
         private ushort Identity(Collider c)=>ids.TryGetValue(c,out var id)?id:throw new InvalidOperationException("Unexpected collider in the static query layer.");
         private Vector3 ClosestPoint(ushort id,Collider collider,Vector3 point)
         {
-            var vertices=meshVertices[id];
-            if(vertices==null)return collider is MeshCollider mesh&&!mesh.convex?point:collider.ClosestPoint(point);
-            var triangles=meshTriangles[id];var best=point;float distance=float.PositiveInfinity;
+            var surface=meshSurfaces[id];
+            if(surface==null)return collider is MeshCollider mesh&&!mesh.convex?point:collider.ClosestPoint(point);
+            var localVertices=surface.LocalVertices;var triangles=surface.Triangles;
+            var pose=poses[id];
+            var best=point;float distance=float.PositiveInfinity;
             for(int i=0;i<triangles.Length;i+=3)
             {
-                if(Vector3.Cross(vertices[triangles[i+1]]-vertices[triangles[i]],vertices[triangles[i+2]]-vertices[triangles[i]]).sqrMagnitude==0)continue;
-                var candidate=ClosestTrianglePoint(point,vertices[triangles[i]],vertices[triangles[i+1]],vertices[triangles[i+2]]);
+                Vector3 a=pose.MultiplyPoint3x4(localVertices[triangles[i]]);
+                Vector3 b=pose.MultiplyPoint3x4(localVertices[triangles[i+1]]);
+                Vector3 c=pose.MultiplyPoint3x4(localVertices[triangles[i+2]]);
+                if(Vector3.Cross(b-a,c-a).sqrMagnitude==0)continue;
+                var candidate=ClosestTrianglePoint(point,a,b,c);
                 float squared=(point-candidate).sqrMagnitude;
                 if(squared<distance){distance=squared;best=candidate;}
             }

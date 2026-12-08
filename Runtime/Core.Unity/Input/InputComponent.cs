@@ -3,6 +3,7 @@
 // Copyright (c) 2024-2026 EjoyGame. All rights reserved.
 //------------------------------------------------------------
 
+using System.Collections.Generic;
 using EjoyFramework.Core.Input;
 using UnityEngine;
 
@@ -51,6 +52,15 @@ namespace EjoyFramework.Core.Unity
         }
 
         public void SetBinding(string actionName, InputBinding binding) => m_InputManager.SetBinding(actionName, binding);
+        public void SetDefaultBinding(string actionName, InputBinding defaultBinding, bool applyIfUnbound = true) => m_InputManager.SetDefaultBinding(actionName, defaultBinding, applyIfUnbound);
+        public InputBinding GetBinding(string actionName) => m_InputManager.GetBinding(actionName);
+        public IReadOnlyDictionary<string, InputBinding> GetAllBindings() => m_InputManager.GetAllBindings();
+        public bool ResetBinding(string actionName) => m_InputManager.ResetBinding(actionName);
+        public void ResetToDefaults() => m_InputManager.ResetToDefaults();
+        public bool TryCaptureTriggeredKey(out string keyName) => m_InputManager.TryCaptureTriggeredKey(out keyName);
+        public bool TryFindConflict(string keyName, string ignoreActionName, out string conflictingActionName) => m_InputManager.TryFindConflict(keyName, ignoreActionName, out conflictingActionName);
+        public string ExportBindingsText() => m_InputManager.ExportBindingsText();
+        public void ImportBindingsText(string text) => m_InputManager.ImportBindingsText(text);
         public float GetAxis(string actionName) => m_InputManager.GetAxis(actionName);
         public bool GetButton(string actionName) => m_InputManager.GetButton(actionName);
         public bool GetButtonDown(string actionName) => m_InputManager.GetButtonDown(actionName);

@@ -257,5 +257,85 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
             Assert.That(clientStats.PacketsOutPerSec, Is.GreaterThan(0f));
             Assert.That(serverStats.PacketsInPerSec, Is.GreaterThan(0f));
         }
+
+        [Test] public void DisconnectReasonsDistinguishConnectTimeoutRemoteClosedLocalRequestAndProtocolMismatch()
+        {
+            // 1. RemoteClosed when server kicks connected client; LocalRequest on server side
+            NetDisconnectReason clientReason = NetDisconnectReason.None;
+            NetDisconnectReason serverReason = NetDisconnectReason.None;
+            client.OnClientDisconnectedWithReason += (_, r) => clientReason = r;
+            server.OnClientDisconnectedWithReason += (_, r) => serverReason = r;
+
+            server.Kick(peer);
+            var sw = Stopwatch.StartNew();
+            while ((clientReason == NetDisconnectReason.None || serverReason == NetDisconnectReason.None) && sw.Elapsed.TotalSeconds < 2)
+            {
+                server.Poll();
+                client.Poll();
+                Thread.Sleep(2);
+            }
+            Assert.That(serverReason, Is.EqualTo(NetDisconnectReason.LocalRequest));
+            Assert.That(clientReason, Is.EqualTo(NetDisconnectReason.RemoteClosed));
+            Assert.That(client.LastDisconnectReason, Is.EqualTo(NetDisconnectReason.RemoteClosed));
+
+            // 2. ConnectTimeout when connecting to an unresponsive UDP endpoint
+            using (var silentEndpoint = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var timeoutClient = new UdpNetTransport(retrySeconds: 0.02, timeoutSeconds: 0.12))
+            {
+                int silentPort = ((IPEndPoint)silentEndpoint.Client.LocalEndPoint).Port;
+                NetDisconnectReason timeoutReason = NetDisconnectReason.None;
+                int legacyDisconnectCount = 0;
+                timeoutClient.OnClientDisconnectedWithReason += (_, r) => timeoutReason = r;
+                timeoutClient.OnClientDisconnected += _ => legacyDisconnectCount++;
+
+                timeoutClient.Connect("127.0.0.1", silentPort);
+                Assert.That(timeoutClient.ClientState, Is.EqualTo(NetConnectionState.Connecting));
+
+                sw.Restart();
+                while (timeoutReason == NetDisconnectReason.None && sw.Elapsed.TotalSeconds < 2)
+                {
+                    timeoutClient.Poll();
+                    Thread.Sleep(5);
+                }
+                Assert.That(timeoutReason, Is.EqualTo(NetDisconnectReason.ConnectTimeout));
+                Assert.That(timeoutClient.LastDisconnectReason, Is.EqualTo(NetDisconnectReason.ConnectTimeout));
+                Assert.That(timeoutClient.ClientState, Is.EqualTo(NetConnectionState.Disconnected));
+                Assert.That(legacyDisconnectCount, Is.EqualTo(1));
+            }
+
+            // 3. ProtocolMismatch when remote replies with incompatible protocol version byte
+            using (var versionMismatchEndpoint = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var mismatchClient = new UdpNetTransport(retrySeconds: 0.02, timeoutSeconds: 1.0))
+            {
+                int port = ((IPEndPoint)versionMismatchEndpoint.Client.LocalEndPoint).Port;
+                NetDisconnectReason mismatchReason = NetDisconnectReason.None;
+                mismatchClient.OnClientDisconnectedWithReason += (_, r) => mismatchReason = r;
+
+                mismatchClient.Connect("127.0.0.1", port);
+                sw.Restart();
+                while (versionMismatchEndpoint.Available == 0 && sw.Elapsed.TotalSeconds < 1)
+                {
+                    mismatchClient.Poll();
+                    Thread.Sleep(2);
+                }
+                IPEndPoint clientEp = null;
+                byte[] hello = versionMismatchEndpoint.Receive(ref clientEp);
+                var badReply = new byte[40];
+                Buffer.BlockCopy(BitConverter.GetBytes(0x554A5945u), 0, badReply, 0, 4);
+                badReply[4] = 99; // unsupported protocol version
+                badReply[5] = 2;
+                Buffer.BlockCopy(hello, 8, badReply, 8, 8);
+                versionMismatchEndpoint.Send(badReply, badReply.Length, clientEp);
+
+                sw.Restart();
+                while (mismatchReason == NetDisconnectReason.None && sw.Elapsed.TotalSeconds < 1)
+                {
+                    mismatchClient.Poll();
+                    Thread.Sleep(2);
+                }
+                Assert.That(mismatchReason, Is.EqualTo(NetDisconnectReason.ProtocolMismatch));
+                Assert.That(mismatchClient.LastDisconnectReason, Is.EqualTo(NetDisconnectReason.ProtocolMismatch));
+            }
+        }
     }
 }

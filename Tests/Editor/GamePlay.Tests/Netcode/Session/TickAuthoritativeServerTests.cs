@@ -606,7 +606,9 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         public bool IsServer { get; private set; }
         public bool IsClient => false;
         public NetConnectionState ClientState => NetConnectionState.Disconnected;
+        public NetDisconnectReason LastDisconnectReason => NetDisconnectReason.None;
         public event Action<int> OnClientConnected;
+        public event Action<int, NetDisconnectReason> OnClientDisconnectedWithReason;
         public event Action<int> OnClientDisconnected;
         public event Action<int, ArraySegment<byte>> OnData;
         public int SubscriberCount => (OnClientConnected?.GetInvocationList().Length ?? 0)
@@ -646,7 +648,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
                 try
                 {
                     if (item.Kind == 1) OnClientConnected?.Invoke(item.Id);
-                    else if (item.Kind == 2) OnClientDisconnected?.Invoke(item.Id);
+                    else if (item.Kind == 2) { OnClientDisconnectedWithReason?.Invoke(item.Id, NetDisconnectReason.RemoteClosed); OnClientDisconnected?.Invoke(item.Id); }
                     else { bytes += item.Data.Count; OnData?.Invoke(item.Id, item.Data); }
                 }
                 catch { SwallowedExceptions++; }

@@ -95,6 +95,9 @@ namespace EjoyFramework.Core.Unity
                 m_UnityApplier.ApplyLodBias = m_ApplyUnitySettings;
                 m_UnityApplier.ApplyTextureMipLimit = m_ApplyUnitySettings;
                 m_UnityApplier.ApplyTargetFrameRate = m_ApplyUnitySettings;
+                m_UnityApplier.ApplyVSyncCount = m_ApplyUnitySettings;
+                m_UnityApplier.ApplyAntiAliasing = m_ApplyUnitySettings;
+                m_UnityApplier.ApplyAnisotropicMode = m_ApplyUnitySettings;
                 m_UnityApplier.ApplyRenderScale = m_ApplyRenderScaleViaScalableBuffer;
                 m_Quality.AddApplier(m_UnityApplier);
             }
@@ -167,6 +170,12 @@ namespace EjoyFramework.Core.Unity
                 PlayerPrefs.SetInt(PrefsUserLevel, level);
                 PlayerPrefs.Save();
             }
+        }
+
+        /// <summary>安全切换桌面端分辨率、全屏模式及可选垂直同步（VSyncCount &gt;= 0 时更新）。</summary>
+        public void SetDisplayMode(int width, int height, FullScreenMode mode, int vSyncCount = -1)
+        {
+            UnityQualityApplier.SetDisplayMode(width, height, mode, vSyncCount);
         }
 
         /// <summary>从 SystemInfo 读取分级用的设备信息。</summary>

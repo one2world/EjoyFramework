@@ -512,7 +512,7 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
             {
                 csType = "bool";
             }
-            else if (binder is DropdownBinder)
+            else if (binder is DropdownBinder || binder is TMPDropdownBinder)
             {
                 csType = "int";
             }
@@ -564,8 +564,12 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
                     return ConfigureBinder<SliderBinder>(go, memberName, mode == BindingMode.OneWay ? BindingMode.TwoWay : mode);
                 case UIWidgetBindingKind.Dropdown:
                     return ConfigureBinder<DropdownBinder>(go, memberName, mode == BindingMode.OneWay ? BindingMode.TwoWay : mode);
+                case UIWidgetBindingKind.TMPDropdown:
+                    return ConfigureBinder<TMPDropdownBinder>(go, memberName, mode == BindingMode.OneWay ? BindingMode.TwoWay : mode, "m_OptionsPropertyPath", formatOrParam);
                 case UIWidgetBindingKind.InputField:
                     return ConfigureBinder<InputFieldBinder>(go, memberName, mode == BindingMode.OneWay ? BindingMode.TwoWay : mode);
+                case UIWidgetBindingKind.TMPInputField:
+                    return ConfigureBinder<TMPInputFieldBinder>(go, memberName, mode == BindingMode.OneWay ? BindingMode.TwoWay : mode);
                 case UIWidgetBindingKind.Visibility:
                     return ConfigureBinder<VisibilityBinder>(go, memberName, BindingMode.OneWay);
                 case UIWidgetBindingKind.Interactable:
@@ -651,7 +655,9 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
             if (go.GetComponent<Button>() != null) return UIWidgetBindingKind.ButtonCommand;
             if (go.GetComponent<Toggle>() != null) return UIWidgetBindingKind.Toggle;
             if (go.GetComponent<Slider>() != null) return UIWidgetBindingKind.Slider;
+            if (go.GetComponent<TMP_Dropdown>() != null) return UIWidgetBindingKind.TMPDropdown;
             if (go.GetComponent<Dropdown>() != null) return UIWidgetBindingKind.Dropdown;
+            if (go.GetComponent<TMP_InputField>() != null) return UIWidgetBindingKind.TMPInputField;
             if (go.GetComponent<InputField>() != null) return UIWidgetBindingKind.InputField;
             if (go.GetComponent<TMP_Text>() != null) return UIWidgetBindingKind.TMPText;
             if (go.GetComponent<UnityEngine.UI.Text>() != null) return UIWidgetBindingKind.Text;
@@ -667,7 +673,9 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
             if (go.GetComponent<Button>() != null) { kind = UIWidgetBindingKind.ButtonCommand; return true; }
             if (go.GetComponent<Toggle>() != null) { kind = UIWidgetBindingKind.Toggle; mode = BindingMode.TwoWay; return true; }
             if (go.GetComponent<Slider>() != null) { kind = UIWidgetBindingKind.Slider; mode = BindingMode.TwoWay; return true; }
+            if (go.GetComponent<TMP_Dropdown>() != null) { kind = UIWidgetBindingKind.TMPDropdown; mode = BindingMode.TwoWay; return true; }
             if (go.GetComponent<Dropdown>() != null) { kind = UIWidgetBindingKind.Dropdown; mode = BindingMode.TwoWay; return true; }
+            if (go.GetComponent<TMP_InputField>() != null) { kind = UIWidgetBindingKind.TMPInputField; mode = BindingMode.TwoWay; return true; }
             if (go.GetComponent<InputField>() != null) { kind = UIWidgetBindingKind.InputField; mode = BindingMode.TwoWay; return true; }
             kind = UIWidgetBindingKind.Auto;
             return false;
@@ -719,12 +727,23 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
                     memberName = SanitizeIdentifier(rawProp, "Progress");
                     return true;
                 case "dropdown":
-                    kind = UIWidgetBindingKind.Dropdown; mode = BindingMode.TwoWay;
+                    kind = go.GetComponent<TMP_Dropdown>() != null ? UIWidgetBindingKind.TMPDropdown : UIWidgetBindingKind.Dropdown;
+                    mode = BindingMode.TwoWay;
+                    memberName = SanitizeIdentifier(rawProp, "SelectedIndex");
+                    return true;
+                case "tmpdropdown":
+                    kind = UIWidgetBindingKind.TMPDropdown; mode = BindingMode.TwoWay;
                     memberName = SanitizeIdentifier(rawProp, "SelectedIndex");
                     return true;
                 case "input":
                 case "inputfield":
-                    kind = UIWidgetBindingKind.InputField; mode = BindingMode.TwoWay;
+                    kind = go.GetComponent<TMP_InputField>() != null ? UIWidgetBindingKind.TMPInputField : UIWidgetBindingKind.InputField;
+                    mode = BindingMode.TwoWay;
+                    memberName = SanitizeIdentifier(rawProp, "InputText");
+                    return true;
+                case "tmpinput":
+                case "tmpinputfield":
+                    kind = UIWidgetBindingKind.TMPInputField; mode = BindingMode.TwoWay;
                     memberName = SanitizeIdentifier(rawProp, "InputText");
                     return true;
                 case "visible":
@@ -758,7 +777,9 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
             if (b is ButtonBinder) return UIWidgetBindingKind.ButtonCommand;
             if (b is ToggleBinder) return UIWidgetBindingKind.Toggle;
             if (b is SliderBinder) return UIWidgetBindingKind.Slider;
+            if (b is TMPDropdownBinder) return UIWidgetBindingKind.TMPDropdown;
             if (b is DropdownBinder) return UIWidgetBindingKind.Dropdown;
+            if (b is TMPInputFieldBinder) return UIWidgetBindingKind.TMPInputField;
             if (b is InputFieldBinder) return UIWidgetBindingKind.InputField;
             if (b is VisibilityBinder) return UIWidgetBindingKind.Visibility;
             if (b is InteractableBinder) return UIWidgetBindingKind.Interactable;

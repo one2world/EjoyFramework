@@ -30,6 +30,8 @@ namespace EjoyFramework.Core.Unity
         RecyclableList = 15,
         RedDot = 16,
         ComponentRefOnly = 17,
+        TMPDropdown = 18,
+        TMPInputField = 19,
     }
 
     /// <summary>

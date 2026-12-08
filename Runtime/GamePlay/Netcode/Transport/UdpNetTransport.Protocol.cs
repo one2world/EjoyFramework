@@ -86,10 +86,19 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (peer.Connected) return;
             peer.Connected = true;
             if (peer == m_Client) ClientState = NetConnectionState.Connected;
-            if (!Enqueue(new Event { Kind = Kind.Ready, Id = peer.Id })) Drop(peer, true);
+            if (!Enqueue(new Event { Kind = Kind.Ready, Id = peer.Id })) Drop(peer, true, NetDisconnectReason.TransportError);
         }
         private void Receive(IPEndPoint endpoint, int length)
         {
+            if (length >= HeaderBytes && Read32(m_Receive, 0) == Magic && m_Receive[4] != 1)
+            {
+                RejectedDatagrams++;
+                if (IsClient && m_Client != null && !m_Client.Connected && m_Client.Endpoint.Equals(endpoint))
+                {
+                    Drop(m_Client, false, NetDisconnectReason.ProtocolMismatch);
+                }
+                return;
+            }
             if (length < HeaderBytes || Read32(m_Receive, 0) != Magic || m_Receive[4] != 1 ||
                 m_Receive[7] != 0 || m_Receive[33] != 0 || m_Receive[35] != 0 || m_Receive[38] != 0 || m_Receive[39] != 0)
             { RejectedDatagrams++; return; }
@@ -137,7 +146,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     // Queue its disconnect before the new connect.
                     SnapshotPeers();
                     foreach (var previous in m_Scratch)
-                        if (previous.Endpoint.Equals(endpoint)) Drop(previous, true);
+                        if (previous.Endpoint.Equals(endpoint)) Drop(previous, true, NetDisconnectReason.RemoteClosed);
                 }
                 else
                 {
@@ -176,7 +185,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 return;
             }
             if (kind == Kind.Ready && IsClient) { peer.Seen = now; Connected(peer); return; }
-            if (kind == Kind.Bye) { Drop(peer, false); return; }
+            if (kind == Kind.Bye) { Drop(peer, false, NetDisconnectReason.RemoteClosed); return; }
             if (!peer.Connected) return;
             if (kind == Kind.Ping)
             {

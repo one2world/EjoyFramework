@@ -44,12 +44,14 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public readonly EventKind Kind;
             public readonly int ConnectionId;
             public readonly byte[] Payload;
+            public readonly NetDisconnectReason Reason;
 
-            public QueuedEvent(EventKind kind, int connectionId, byte[] payload)
+            public QueuedEvent(EventKind kind, int connectionId, byte[] payload, NetDisconnectReason reason = NetDisconnectReason.None)
             {
                 Kind = kind;
                 ConnectionId = connectionId;
                 Payload = payload;
+                Reason = reason;
             }
         }
 
@@ -60,6 +62,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public TcpClient Client;
             public NetworkStream Stream;
             public Thread ReceiveThread;
+            public volatile NetDisconnectReason CloseReason = NetDisconnectReason.RemoteClosed;
 
             // 发送锁：保证同一连接上的写入串行化，避免帧交错。
             public readonly object SendLock = new object();
@@ -92,6 +95,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         private volatile bool m_IsClient;
         private volatile bool m_Running;
         private volatile NetConnectionState m_ClientState = NetConnectionState.Disconnected;
+        private volatile NetDisconnectReason m_LastDisconnectReason = NetDisconnectReason.None;
 
         private int m_NextConnectionId;
 
@@ -114,7 +118,16 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         }
 
         /// <inheritdoc />
+        public NetDisconnectReason LastDisconnectReason
+        {
+            get { return m_LastDisconnectReason; }
+        }
+
+        /// <inheritdoc />
         public event Action<int> OnClientConnected;
+
+        /// <inheritdoc />
+        public event Action<int, NetDisconnectReason> OnClientDisconnectedWithReason;
 
         /// <inheritdoc />
         public event Action<int> OnClientDisconnected;
@@ -213,6 +226,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             m_IsClient = true;
             m_Running = true;
             m_ClientState = NetConnectionState.Connecting;
+            m_LastDisconnectReason = NetDisconnectReason.None;
 
             // 不在调用线程上做阻塞 connect：起一个一次性后台线程完成连接（镜像 AcceptLoop 的线程模型）。
             Thread connectThread = new Thread(() => ConnectLoop(host, port))
@@ -239,7 +253,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 m_Running = false;
                 m_IsClient = false;
                 m_ClientState = NetConnectionState.Disconnected;
-                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null));
+                m_LastDisconnectReason = NetDisconnectReason.ConnectTimeout;
+                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null, NetDisconnectReason.ConnectTimeout));
                 return;
             }
 
@@ -249,7 +264,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 SafeCloseClient(client);
                 m_IsClient = false;
                 m_ClientState = NetConnectionState.Disconnected;
-                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null));
+                m_LastDisconnectReason = NetDisconnectReason.LocalRequest;
+                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null, NetDisconnectReason.LocalRequest));
                 return;
             }
 
@@ -283,12 +299,14 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
             m_Running = false;
             m_ClientState = NetConnectionState.Disconnected;
+            m_LastDisconnectReason = NetDisconnectReason.LocalRequest;
 
             Connection conn = m_ClientConnection;
             m_ClientConnection = null;
 
             if (conn != null)
             {
+                conn.CloseReason = NetDisconnectReason.LocalRequest;
                 CloseConnectionSocket(conn);
                 JoinThread(conn.ReceiveThread);
             }
@@ -317,6 +335,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
             // 关闭套接字即可：该连接的接收线程会解除阻塞、走 HandleConnectionClosed，
             // 从表中移除并入队一次 Disconnected（经 Poll 在调用线程触发），无需在此重复入队。
+            conn.CloseReason = NetDisconnectReason.LocalRequest;
             CloseConnectionSocket(conn);
         }
 
@@ -484,6 +503,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     if (length < 0 || length > MaxMessageLength)
                     {
                         // 非法长度：视为协议错误，断开该连接。
+                        conn.CloseReason = NetDisconnectReason.ProtocolMismatch;
                         break;
                     }
 
@@ -543,7 +563,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
             if (wasTracked)
             {
-                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, conn.Id, null));
+                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, conn.Id, null, conn.CloseReason));
             }
         }
 
@@ -627,12 +647,28 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     break;
 
                 case EventKind.Disconnected:
+                    m_LastDisconnectReason = evt.Reason;
+                    SafeInvokeReason(OnClientDisconnectedWithReason, evt.ConnectionId, evt.Reason, evt.Kind);
                     SafeInvoke(OnClientDisconnected, evt.ConnectionId, evt.Kind);
                     break;
 
                 case EventKind.Data:
                     SafeInvoke(OnData, evt.ConnectionId, new ArraySegment<byte>(evt.Payload), evt.Kind);
                     break;
+            }
+        }
+
+        private static void SafeInvokeReason(Action<int, NetDisconnectReason> handlers, int connId, NetDisconnectReason reason, EventKind kind)
+        {
+            if (handlers == null) return;
+            Delegate[] list = handlers.GetInvocationList();
+            for (int i = 0; i < list.Length; i++)
+            {
+                try { ((Action<int, NetDisconnectReason>)list[i])(connId, reason); }
+                catch (Exception ex)
+                {
+                    FrameworkLog.Error("TcpNetTransport handler threw on event kind={0}, connId={1}: {2}", kind, connId, ex);
+                }
             }
         }
 

@@ -130,7 +130,9 @@ namespace EjoyFramework.Core.Unity.Editor.AssetPipeline
             if (binder is ToggleBinder && go.GetComponent<Toggle>() == null) { expectedWidget = "Toggle"; return false; }
             if (binder is SliderBinder && go.GetComponent<Slider>() == null) { expectedWidget = "Slider"; return false; }
             if (binder is DropdownBinder && go.GetComponent<Dropdown>() == null) { expectedWidget = "Dropdown"; return false; }
+            if (binder is TMPDropdownBinder && go.GetComponent<TMP_Dropdown>() == null) { expectedWidget = "TMP_Dropdown"; return false; }
             if (binder is InputFieldBinder && go.GetComponent<InputField>() == null) { expectedWidget = "InputField"; return false; }
+            if (binder is TMPInputFieldBinder && go.GetComponent<TMP_InputField>() == null) { expectedWidget = "TMP_InputField"; return false; }
             if (binder is RecyclableListBinder && go.GetComponent<RecyclableScrollList>() == null) { expectedWidget = "RecyclableScrollList"; return false; }
             return true;
         }
