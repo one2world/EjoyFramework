@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using EjoyFramework.Core.Resource;
+using EjoyFramework.Core.Streaming;
 
 namespace EjoyFramework.Core.Sound
 {
@@ -73,7 +74,10 @@ namespace EjoyFramework.Core.Sound
                 if (m_PlayingSounds.TryGetValue(serialId, out var playing))
                 {
                     m_PlayingSounds.Remove(serialId);
-                    UnloadClipAsset(playing.ClipAsset);
+                    if (playing.OwnsClipAsset)
+                    {
+                        UnloadClipAsset(playing.ClipAsset);
+                    }
                 }
             }
             m_CompletedScratch.Clear();
@@ -149,8 +153,14 @@ namespace EjoyFramework.Core.Sound
 
             if (!m_SoundGroups.ContainsKey(groupName))
             {
+                if (playSoundParams != null) ReferencePool.Release(playSoundParams);
                 FrameworkLog.Warning("PlaySound: group '{0}' does not exist.", groupName);
                 return 0;
+            }
+
+            if (playSoundParams != null && playSoundParams.Priority == 0 && priority != 0)
+            {
+                playSoundParams.Priority = priority;
             }
 
             int serial = ++m_Serial;
@@ -169,6 +179,114 @@ namespace EjoyFramework.Core.Sound
             entry.LoadHandle = handle;
             handle.Completed += OnSoundLoadCompleted;
             return serial;
+        }
+
+        public int PlaySoundClip(object clipAsset, string groupName, int priority = 0, PlaySoundParams playSoundParams = null, object userData = null)
+        {
+            Framework.EnsureMainThread(nameof(PlaySoundClip));
+            if (m_SoundHelper == null) throw new FrameworkException("Sound helper is not set.");
+            if (clipAsset == null) throw new FrameworkException("Sound clip asset is invalid.");
+            if (string.IsNullOrEmpty(groupName)) throw new FrameworkException("Sound group name is invalid.");
+
+            if (!m_SoundGroups.ContainsKey(groupName))
+            {
+                if (playSoundParams != null) ReferencePool.Release(playSoundParams);
+                FrameworkLog.Warning("PlaySoundClip: group '{0}' does not exist.", groupName);
+                return 0;
+            }
+
+            PlaySoundParams effectiveParams = playSoundParams;
+            bool acquiredTempParams = false;
+            if (effectiveParams == null && priority != 0)
+            {
+                effectiveParams = PlaySoundParams.Create();
+                effectiveParams.Priority = priority;
+                acquiredTempParams = true;
+            }
+            else if (effectiveParams != null && effectiveParams.Priority == 0 && priority != 0)
+            {
+                effectiveParams.Priority = priority;
+            }
+
+            int serial = ++m_Serial;
+            const string kPreloadedName = "<PreloadedClip>";
+            bool ok;
+            try
+            {
+                ok = m_SoundHelper.PlaySound(serial, groupName, clipAsset, effectiveParams);
+            }
+            catch (Exception ex)
+            {
+                if (effectiveParams != null && (playSoundParams != null || acquiredTempParams))
+                {
+                    ReferencePool.Release(effectiveParams);
+                }
+                FireFailure(serial, kPreloadedName, groupName, "SoundHelper.PlaySound threw: " + ex.Message, userData);
+                return 0;
+            }
+
+            if (effectiveParams != null && (playSoundParams != null || acquiredTempParams))
+            {
+                ReferencePool.Release(effectiveParams);
+            }
+
+            if (!ok)
+            {
+                FireFailure(serial, kPreloadedName, groupName, "No available sound agent in group.", userData);
+                return 0;
+            }
+
+            m_PlayingSounds[serial] = new PlayingSoundInfo
+            {
+                AssetName = kPreloadedName,
+                GroupName = groupName,
+                ClipAsset = clipAsset,
+                OwnsClipAsset = false,
+                UserData = userData,
+            };
+
+            var h = PlaySoundSuccess;
+            if (h != null)
+            {
+                var args = PlaySoundSuccessEventArgs.Create(serial, kPreloadedName, groupName, 0f, userData);
+                try { h(this, args); }
+                catch (Exception ex) { FrameworkLog.Error("PlaySoundSuccess threw: {0}", ex); }
+                ReferencePool.Release(args);
+            }
+            return serial;
+        }
+
+        public bool UpdateSoundPosition(int serialId, Vector3Lite position)
+        {
+            Framework.EnsureMainThread(nameof(UpdateSoundPosition));
+            if (serialId <= 0 || m_SoundHelper == null) return false;
+
+            if (m_LoadingSounds.TryGetValue(serialId, out var loading))
+            {
+                if (loading.Params == null)
+                {
+                    loading.Params = PlaySoundParams.Create();
+                    loading.Params.Priority = loading.Priority;
+                    loading.Params.SpatialBlend = 1f;
+                }
+                loading.Params.Is3D = true;
+                loading.Params.Position = position;
+                return true;
+            }
+
+            if (m_SoundHelper is ISoundSpatialHelper spatialHelper)
+            {
+                try
+                {
+                    return spatialHelper.UpdateSoundPosition(serialId, position);
+                }
+                catch (Exception ex)
+                {
+                    FrameworkLog.Error("SoundHelper.UpdateSoundPosition threw: {0}", ex);
+                    return false;
+                }
+            }
+            return false;
         }
 
         public bool StopSound(int serialId, float fadeOutSeconds)
@@ -195,7 +313,10 @@ namespace EjoyFramework.Core.Sound
             {
                 FrameworkLog.Error("SoundHelper.StopSound threw: {0}", ex);
             }
-            UnloadClipAsset(playing.ClipAsset);
+            if (playing.OwnsClipAsset)
+            {
+                UnloadClipAsset(playing.ClipAsset);
+            }
             return stopped;
         }
 
@@ -232,7 +353,10 @@ namespace EjoyFramework.Core.Sound
 
             foreach (var kv in m_PlayingSounds)
             {
-                UnloadClipAsset(kv.Value.ClipAsset);
+                if (kv.Value.OwnsClipAsset)
+                {
+                    UnloadClipAsset(kv.Value.ClipAsset);
+                }
             }
             m_PlayingSounds.Clear();
         }
@@ -319,6 +443,7 @@ namespace EjoyFramework.Core.Sound
                 AssetName = info.AssetName,
                 GroupName = info.GroupName,
                 ClipAsset = asset,
+                OwnsClipAsset = true,
                 UserData = info.UserData,
             };
 
@@ -371,6 +496,7 @@ namespace EjoyFramework.Core.Sound
             public string AssetName;
             public string GroupName;
             public object ClipAsset;
+            public bool OwnsClipAsset;
             public object UserData;
         }
 

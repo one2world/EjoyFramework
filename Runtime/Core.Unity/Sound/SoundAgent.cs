@@ -4,6 +4,7 @@
 //------------------------------------------------------------
 
 using System.Collections;
+using EjoyFramework.Core.Sound;
 using UnityEngine;
 using UnityEngine.Audio;
 
@@ -26,6 +27,8 @@ namespace EjoyFramework.Core.Unity
         private bool m_GroupMute;
         private bool m_InstanceMute;
         private bool m_Paused;
+        private Transform m_FollowTarget;
+        private Vector3 m_FollowOffset;
 
         public void Init(AudioMixerGroup mixerGroup)
         {
@@ -41,10 +44,12 @@ namespace EjoyFramework.Core.Unity
             UpdateEffectiveVolume();
         }
 
-        public bool Play(int serialId, string groupName, AudioClip clip, EjoyFramework.Core.Sound.PlaySoundParams p)
+        public bool Play(int serialId, string groupName, AudioClip clip, PlaySoundParams p)
         {
             if (clip == null) return false;
             m_Paused = false;
+            m_FollowTarget = null;
+            m_FollowOffset = Vector3.zero;
             SerialId = serialId;
             GroupName = groupName;
             Priority = p != null ? p.Priority : 0;
@@ -53,7 +58,13 @@ namespace EjoyFramework.Core.Unity
             m_AudioSource.pitch = p != null ? p.Pitch : 1f;
             m_AudioSource.panStereo = p != null ? p.PanStereo : 0f;
             m_AudioSource.spatialBlend = p != null ? p.SpatialBlend : 0f;
-            m_AudioSource.maxDistance = p != null ? p.MaxDistance : 100f;
+            float minDist = Mathf.Max(0f, p != null ? p.MinDistance : 1f);
+            float maxDist = Mathf.Max(minDist, p != null ? p.MaxDistance : 100f);
+            m_AudioSource.minDistance = minDist;
+            m_AudioSource.maxDistance = maxDist;
+            m_AudioSource.rolloffMode = p != null && p.RolloffMode == SoundRolloffMode.Linear
+                ? AudioRolloffMode.Linear
+                : AudioRolloffMode.Logarithmic;
             m_AudioSource.time = p != null ? p.Time : 0f;
 
             // 3D 音效：把 agent transform 移动到指定世界坐标（Vector3Lite → UnityEngine.Vector3）。
@@ -105,12 +116,44 @@ namespace EjoyFramework.Core.Unity
             StartFade(fadeInSeconds, ComputeEffectiveVolume(), null);
         }
 
+        public void SetPosition(Vector3 worldPosition)
+        {
+            m_FollowTarget = null;
+            m_FollowOffset = Vector3.zero;
+            transform.position = worldPosition;
+        }
+
+        public void SetFollowTarget(Transform target, Vector3 localOffset)
+        {
+            m_FollowTarget = target;
+            m_FollowOffset = localOffset;
+            if (m_FollowTarget != null)
+            {
+                transform.position = m_FollowTarget.TransformPoint(m_FollowOffset);
+            }
+        }
+
         private void Update()
         {
             // 非循环音效自然播放结束时及时清空 clip 与 SerialId 并失活，使 SoundManager 回收底层资源引用。
             if (SerialId != 0 && !IsBusy)
             {
                 ClearAndDeactivate();
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (SerialId == 0) return;
+            if (!ReferenceEquals(m_FollowTarget, null))
+            {
+                if (m_FollowTarget == null)
+                {
+                    m_FollowTarget = null;
+                    m_FollowOffset = Vector3.zero;
+                    return;
+                }
+                transform.position = m_FollowTarget.TransformPoint(m_FollowOffset);
             }
         }
 
@@ -164,6 +207,8 @@ namespace EjoyFramework.Core.Unity
                 m_AudioSource.clip = null;
             }
             m_Paused = false;
+            m_FollowTarget = null;
+            m_FollowOffset = Vector3.zero;
             SerialId = 0;
             gameObject.SetActive(false);
         }

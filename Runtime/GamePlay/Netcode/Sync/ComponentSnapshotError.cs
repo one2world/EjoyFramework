@@ -36,6 +36,10 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
         EntityOrderViolation,
         NonCanonicalPadding,
         StateRejected,
-        CodecBitCountMismatch
+        CodecBitCountMismatch,
+        BaselineTickMismatch,
+        DespawnOrderViolation,
+        InvalidDeltaRecordMode,
+        BaselineEntityMissing
     }
 }

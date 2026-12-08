@@ -5,36 +5,67 @@
 
 using System;
 using System.Collections.Generic;
+using EjoyFramework.Core.Input;
 
 namespace EjoyFramework.Core.Debugger
 {
     internal sealed class DebuggerManager : FrameworkModule, IDebuggerManager
     {
         private readonly Dictionary<string, IDebuggerWindow> m_Windows = new Dictionary<string, IDebuggerWindow>(StringComparer.Ordinal);
-        // GM 命令表（命令名大小写不敏感）。
-        private readonly Dictionary<string, CommandEntry> m_Commands = new Dictionary<string, CommandEntry>(StringComparer.OrdinalIgnoreCase);
-        private static readonly char[] s_CmdSep = { ' ', '\t', '\r', '\n' };
+        private readonly ConfigVarRegistry m_ConfigVars = new ConfigVarRegistry();
+        private readonly CommandConsole m_Console;
         private bool m_Active;
 
         public DebuggerManager()
         {
-            RegisterBuiltInCommands();
+            m_Console = new CommandConsole(m_ConfigVars);
         }
 
+        public ConfigVarRegistry ConfigVars => m_ConfigVars;
+        public CommandConsole Console => m_Console;
+
         // Priority 0：调试模块，独立于业务依赖图。
-        public override int Priority { get { return 0; } }
-        public override void Update(float a, float b)
+        public override int Priority => 0;
+
+        public override void Update(float elapseSeconds, float realElapseSeconds)
         {
+            // 始终推进 wait 延迟命令队列（即使调试窗口处于收起状态）
+            m_Console.TickFrame();
+
             if (!m_Active) return;
-            foreach (var kv in m_Windows) try { kv.Value.OnUpdate(a, b); } catch (Exception e) { FrameworkLog.Error("Debugger window '{0}' OnUpdate: {1}", kv.Key, e); }
+            foreach (var kv in m_Windows)
+            {
+                try { kv.Value.OnUpdate(elapseSeconds, realElapseSeconds); }
+                catch (Exception e) { FrameworkLog.Error("Debugger window '{0}' OnUpdate: {1}", kv.Key, e); }
+            }
         }
+
         public override void Shutdown()
         {
-            foreach (var kv in m_Windows) try { kv.Value.Shutdown(); } catch (Exception e) { FrameworkLog.Error("Debugger window '{0}' Shutdown: {1}", kv.Key, e); }
+            m_Active = false;
+            m_Console.Shutdown();
+            foreach (var kv in m_Windows)
+            {
+                try { kv.Value.Shutdown(); }
+                catch (Exception e) { FrameworkLog.Error("Debugger window '{0}' Shutdown: {1}", kv.Key, e); }
+            }
             m_Windows.Clear();
         }
 
-        public bool ActiveWindow { get { return m_Active; } set { m_Active = value; } }
+        public bool ActiveWindow
+        {
+            get => m_Active;
+            set
+            {
+                if (m_Active == value) return;
+                m_Active = value;
+                if (value && Framework.HasModule<IInputManager>())
+                {
+                    m_Console.BindInputManager(Framework.GetModule<IInputManager>());
+                }
+                m_Console.IsOpen = value;
+            }
+        }
 
         public void RegisterDebuggerWindow(string path, IDebuggerWindow w)
         {
@@ -48,8 +79,7 @@ namespace EjoyFramework.Core.Debugger
         public void UnregisterDebuggerWindow(string path)
         {
             Framework.EnsureMainThread(nameof(UnregisterDebuggerWindow));
-            IDebuggerWindow w;
-            if (m_Windows.TryGetValue(path, out w))
+            if (m_Windows.TryGetValue(path, out var w))
             {
                 try { w.Shutdown(); } catch (Exception e) { FrameworkLog.Error("Debugger window '{0}' Shutdown: {1}", path, e); }
                 m_Windows.Remove(path);
@@ -58,97 +88,31 @@ namespace EjoyFramework.Core.Debugger
 
         public IDebuggerWindow GetDebuggerWindow(string path)
         {
-            IDebuggerWindow w;
-            return path != null && m_Windows.TryGetValue(path, out w) ? w : null;
+            return path != null && m_Windows.TryGetValue(path, out var w) ? w : null;
         }
 
-        // ===== GM / 作弊命令台 =====
+        // ===== GM / 控制台命令转发 =====
 
         public void RegisterCommand(string name, Func<string[], string> handler, string help = "")
         {
             Framework.EnsureMainThread(nameof(RegisterCommand));
-            if (string.IsNullOrEmpty(name)) throw new FrameworkException("Command name is invalid.");
-            if (handler == null) throw new FrameworkException("Command handler is invalid.");
-            m_Commands[name] = new CommandEntry { Name = name, Handler = handler, Help = help ?? string.Empty };
+            m_Console.RegisterCommand(name, handler, help);
         }
 
         public bool UnregisterCommand(string name)
         {
             Framework.EnsureMainThread(nameof(UnregisterCommand));
-            return name != null && m_Commands.Remove(name);
+            return m_Console.UnregisterCommand(name);
         }
 
         public string ExecuteCommand(string commandLine)
         {
             Framework.EnsureMainThread(nameof(ExecuteCommand));
-            if (string.IsNullOrWhiteSpace(commandLine)) return string.Empty;
-
-            string[] tokens = commandLine.Split(s_CmdSep, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length == 0) return string.Empty;
-
-            string name = tokens[0];
-            string[] args = tokens.Length > 1 ? new string[tokens.Length - 1] : Array.Empty<string>();
-            for (int i = 1; i < tokens.Length; i++) args[i - 1] = tokens[i];
-
-            if (!m_Commands.TryGetValue(name, out CommandEntry entry))
-                return Utility.Text.Format("Unknown command: '{0}'. Type 'help' for the list.", name);
-
-            try
-            {
-                return entry.Handler(args) ?? string.Empty;
-            }
-            catch (Exception ex)
-            {
-                FrameworkLog.Error("GM command '{0}' threw: {1}", name, ex);
-                return Utility.Text.Format("Command '{0}' error: {1}", name, ex.Message);
-            }
+            return m_Console.ExecuteCommand(commandLine);
         }
 
-        public IReadOnlyList<string> GetCommandNames()
-        {
-            var names = new List<string>(m_Commands.Count);
-            foreach (var kv in m_Commands) names.Add(kv.Value.Name);
-            names.Sort(StringComparer.OrdinalIgnoreCase);
-            return names;
-        }
+        public IReadOnlyList<string> GetCommandNames() => m_Console.GetCommandNames();
 
-        public string GetCommandHelp(string name)
-        {
-            return name != null && m_Commands.TryGetValue(name, out CommandEntry e) ? e.Help : null;
-        }
-
-        private void RegisterBuiltInCommands()
-        {
-            m_Commands["help"] = new CommandEntry
-            {
-                Name = "help",
-                Help = "help [command] — 列出所有命令，或显示某命令的帮助。",
-                Handler = args =>
-                {
-                    if (args.Length > 0)
-                    {
-                        string h = GetCommandHelp(args[0]);
-                        return h != null ? args[0] + ": " + h : Utility.Text.Format("No such command: '{0}'.", args[0]);
-                    }
-                    var names = GetCommandNames();
-                    var sb = new System.Text.StringBuilder("Commands (" + names.Count + "): ");
-                    for (int i = 0; i < names.Count; i++) { if (i > 0) sb.Append(", "); sb.Append(names[i]); }
-                    return sb.ToString();
-                },
-            };
-            m_Commands["echo"] = new CommandEntry
-            {
-                Name = "echo",
-                Help = "echo <text...> — 原样返回参数。",
-                Handler = args => string.Join(" ", args),
-            };
-        }
-
-        private sealed class CommandEntry
-        {
-            public string Name;
-            public Func<string[], string> Handler;
-            public string Help;
-        }
+        public string GetCommandHelp(string name) => m_Console.GetCommandHelp(name);
     }
 }

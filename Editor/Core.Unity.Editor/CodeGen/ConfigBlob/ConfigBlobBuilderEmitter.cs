@@ -110,17 +110,41 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
             cb.Outdent();
             cb.BlankLine();
 
-            cb.Line("/// <summary>读源表文件并解析成中间行；路径会带进报错消息。</summary>");
-            cb.Line("public static List<" + rowType + "> ParseFile(string path)");
+            cb.Line("/// <summary>读源表文件（自动识别 .csv 与 TAB .txt）并解析成中间行；路径会带进报错消息。</summary>");
+            cb.BeginBlock("public static List<" + rowType + "> ParseFile(string path)");
+            cb.Line("string content = File.ReadAllText(path, Encoding.UTF8);");
+            cb.Line("if (path != null && path.EndsWith(\".csv\", System.StringComparison.OrdinalIgnoreCase))");
             cb.Indent();
-            cb.Line("=> ParseText(File.ReadAllText(path, Encoding.UTF8), path);");
+            cb.Line("return ParseCsvText(content, path);");
             cb.Outdent();
+            cb.Line("return ParseText(content, path);");
+            cb.EndBlock();
+            cb.BlankLine();
+
+            cb.Line("/// <summary>解析 CSV 源表（第 0 行字段名、第 1 行类型、第 2 行起数据）。</summary>");
+            cb.BeginBlock("public static List<" + rowType + "> ParseCsvText(string text, string origin = null)");
+            cb.Line("var rows = new List<" + rowType + ">();");
+            cb.Line("string where = string.IsNullOrEmpty(origin) ? TableName : origin;");
+            cb.Line("if (string.IsNullOrEmpty(text)) return rows;");
+            cb.Line("List<string[]> csvRows = SplitCsvRows(text);");
+            cb.Line("if (csvRows.Count < 2) throw new EjoyFramework.Core.FrameworkException(\"" + builderType + "：\" + where + \" 缺少 CSV 表头行与类型行。\");");
+            cb.Line("string[] header = csvRows[0];");
+            cb.Line("if (header.Length != SourceColumns.Length) throw new EjoyFramework.Core.FrameworkException(\"" + builderType + "：\" + where + \" CSV 表头列数不匹配。\");");
+            cb.BeginBlock("for (int c = 0; c < header.Length; c++)");
+            cb.BeginBlock("if (!string.Equals(header[c].Trim(), SourceColumns[c], System.StringComparison.Ordinal))");
+            cb.Line("throw new EjoyFramework.Core.FrameworkException(\"" + builderType + "：\" + where + \" CSV 第 \" + c + \" 列名 '\" + header[c] + \"' 与生成代码 '\" + SourceColumns[c] + \"' 不一致，请重跑配置导出。\");");
+            cb.EndBlock();
+            cb.EndBlock();
+            cb.BeginBlock("for (int r = 2; r < csvRows.Count; r++)");
+            cb.Line("rows.Add(ParseColumns(csvRows[r], where, r + 1));");
+            cb.EndBlock();
+            cb.Line("return rows;");
+            cb.EndBlock();
             cb.BlankLine();
 
             cb.Line("/// <summary>");
-            cb.Line("/// 解析表文本：跳过空行，注释行里找出字段名头做列序校验，其余按 TAB 切列");
-            cb.Line("/// （与 DataTableTextParser 约定一致）。找不到字段名头同样视为错误——");
-            cb.Line("/// 无法确认列序时宁可停下，也不能按烘焙下标硬取。");
+            cb.Line("/// 解析 TAB 表文本：跳过空行，注释行里找出字段名头做列序校验，其余按 TAB 切列。");
+            cb.Line("/// 找不到字段名头同样视为错误——无法确认列序时宁可停下，也不能按烘焙下标硬取。");
             cb.Line("/// </summary>");
             cb.BeginBlock("public static List<" + rowType + "> ParseText(string text, string origin = null)");
             cb.Line("var rows = new List<" + rowType + ">();");
@@ -195,6 +219,12 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
             cb.Line("/// <summary>解析单行（TAB 分隔；数值一律 InvariantCulture，避免机器区域设置影响构建产物）。</summary>");
             cb.BeginBlock("public static " + rowType + " ParseRow(string line, string where = null, int lineNumber = 0)");
             cb.Line("string[] cols = line.Split('\\t');");
+            cb.Line("return ParseColumns(cols, where, lineNumber);");
+            cb.EndBlock();
+            cb.BlankLine();
+
+            cb.Line("/// <summary>将已切分好的列数组解析为强类型中间行。</summary>");
+            cb.BeginBlock("public static " + rowType + " ParseColumns(string[] cols, string where = null, int lineNumber = 0)");
             cb.BeginBlock("if (cols.Length != ColumnCount)");
             cb.Line("throw new EjoyFramework.Core.FrameworkException(\"" + builderType +
                     "：\" + Describe(where, lineNumber) + \"期望 \" + ColumnCount + \" 列，实际 \" + cols.Length + \" 列。\");");
@@ -207,6 +237,40 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
                         ParseCall(field.Kind, "cols[" + field.SourceColumnIndex + "]", field.Name) + ";");
             }
             cb.Line("return row;");
+            cb.EndBlock();
+            cb.BlankLine();
+
+            cb.BeginBlock("private static List<string[]> SplitCsvRows(string text)");
+            cb.Line("var rows = new List<string[]>();");
+            cb.Line("var fields = new List<string>();");
+            cb.Line("var cell = new StringBuilder();");
+            cb.Line("bool inQuotes = false;");
+            cb.Line("int i = 0;");
+            cb.Line("if (text.Length > 0 && text[0] == '\\uFEFF') i = 1;");
+            cb.BeginBlock("while (i < text.Length)");
+            cb.Line("char c = text[i];");
+            cb.BeginBlock("if (inQuotes)");
+            cb.BeginBlock("if (c == '\"')");
+            cb.Line("if (i + 1 < text.Length && text[i + 1] == '\"') { cell.Append('\"'); i += 2; continue; }");
+            cb.Line("inQuotes = false; i++; continue;");
+            cb.EndBlock();
+            cb.Line("cell.Append(c); i++; continue;");
+            cb.EndBlock();
+            cb.Line("if (c == '\"') { inQuotes = true; i++; continue; }");
+            cb.Line("if (c == ',') { fields.Add(cell.ToString()); cell.Length = 0; i++; continue; }");
+            cb.BeginBlock("if (c == '\\r' || c == '\\n')");
+            cb.Line("if (c == '\\r' && i + 1 < text.Length && text[i + 1] == '\\n') i++;");
+            cb.Line("fields.Add(cell.ToString()); cell.Length = 0;");
+            cb.Line("if (fields.Count > 1 || fields[0].Length > 0) rows.Add(fields.ToArray());");
+            cb.Line("fields.Clear(); i++; continue;");
+            cb.EndBlock();
+            cb.Line("cell.Append(c); i++;");
+            cb.EndBlock();
+            cb.BeginBlock("if (cell.Length > 0 || fields.Count > 0)");
+            cb.Line("fields.Add(cell.ToString());");
+            cb.Line("if (fields.Count > 1 || fields[0].Length > 0) rows.Add(fields.ToArray());");
+            cb.EndBlock();
+            cb.Line("return rows;");
             cb.EndBlock();
             cb.BlankLine();
 

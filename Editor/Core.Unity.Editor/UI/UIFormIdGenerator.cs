@@ -3,6 +3,7 @@
 // Copyright (c) 2024-2026 EjoyGame. All rights reserved.
 //------------------------------------------------------------
 
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using EjoyFramework.Core.Unity;
@@ -12,13 +13,8 @@ using UnityEngine;
 namespace EjoyFramework.Core.Unity.Editor
 {
     /// <summary>
-    /// 从场景内 UIComponent 的 UIFormDefConfig 数组生成强类型 UIFormId 静态类。
-    /// 解决"业务调 OpenUIForm 时硬编码字符串"的问题：
-    ///
-    ///   GameEntry.UI.Open(UIFormId.MainMenu);
-    ///
-    /// Inspector 在 UIComponent 上配置 (Id=1001, AssetPath="UI/MainMenu", GroupName="Default", ...) 后，
-    /// 菜单 → EjoyFramework.Core → UI → Generate UIFormId 一键生成 Assets/GameMain/Scripts/UI/UIFormId.cs。
+    /// 从所有 <see cref="UIFormCatalog"/> 资产以及当前打开场景内 <see cref="UIComponent"/> 生成强类型 <c>UIFormId</c> 静态类。
+    /// 支持完全离线运行（无需打开启动场景即可基于 <c>UIFormCatalog.asset</c> 一键重生成）。
     /// </summary>
     public static class UIFormIdGenerator
     {
@@ -28,82 +24,118 @@ namespace EjoyFramework.Core.Unity.Editor
         [MenuItem("EjoyFramework/Core/UI/Generate UIFormId")]
         public static void Generate()
         {
-            UIComponent[] uiComponents = Object.FindObjectsByType<UIComponent>(FindObjectsSortMode.None);
-            if (uiComponents == null || uiComponents.Length == 0)
+            int count = GenerateInternal(showDialogs: true);
+            if (count >= 0)
             {
                 EditorUtility.DisplayDialog("Generate UIFormId",
-                    "No UIComponent found in any open scene.\n\n" +
-                    "Open the scene that contains your UIComponent first.", "OK");
-                return;
+                    string.Format("Generated {0} UIFormId entries to:\n{1}", count, DefaultOutputPath), "OK");
+            }
+        }
+
+        public static int GenerateSilent(string outputPath = DefaultOutputPath)
+        {
+            return GenerateInternal(showDialogs: false, outputPath: outputPath);
+        }
+
+        private static int GenerateInternal(bool showDialogs, string outputPath = DefaultOutputPath)
+        {
+            var collected = new List<UIComponent.UIFormDefConfig>();
+
+            // 1) 优先扫描工程中所有独立的 UIFormCatalog 资产（多人协作推荐主路径）
+            string[] catalogGuids = AssetDatabase.FindAssets("t:UIFormCatalog");
+            for (int i = 0; i < catalogGuids.Length; i++)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(catalogGuids[i]);
+                var catalog = AssetDatabase.LoadAssetAtPath<UIFormCatalog>(path);
+                if (catalog != null && catalog.Forms != null)
+                {
+                    for (int f = 0; f < catalog.Forms.Count; f++)
+                    {
+                        if (catalog.Forms[f] != null) collected.Add(catalog.Forms[f]);
+                    }
+                }
             }
 
-            // 收集所有 form def
+            // 2) 兼容补充当前打开场景中 UIComponent 上的内联配置
+            UIComponent[] uiComponents = Object.FindObjectsByType<UIComponent>(FindObjectsInactive.Include);
+            if (uiComponents != null)
+            {
+                foreach (var ui in uiComponents)
+                {
+                    var so = new SerializedObject(ui);
+                    var defsProp = so.FindProperty("m_UIFormDefs");
+                    if (defsProp == null || !defsProp.isArray) continue;
+                    for (int i = 0; i < defsProp.arraySize; i++)
+                    {
+                        var elem = defsProp.GetArrayElementAtIndex(i);
+                        collected.Add(new UIComponent.UIFormDefConfig
+                        {
+                            Id = elem.FindPropertyRelative("Id").intValue,
+                            AssetPath = elem.FindPropertyRelative("AssetPath").stringValue,
+                            GroupName = elem.FindPropertyRelative("GroupName").stringValue,
+                        });
+                    }
+                }
+            }
+
+            if (collected.Count == 0)
+            {
+                if (showDialogs)
+                {
+                    EditorUtility.DisplayDialog("Generate UIFormId",
+                        "No UIFormCatalog asset or scene UIComponent entries found.", "OK");
+                }
+                return -1;
+            }
+
             var sb = new StringBuilder();
             sb.AppendLine("//------------------------------------------------------------");
             sb.AppendLine("// EjoyGame - Auto-generated. Do NOT edit manually.");
-            sb.AppendLine("// Source: UIComponent inspector → UIFormDefs.");
-            sb.AppendLine("// Regenerate via menu: EjoyFramework.Core → UI → Generate UIFormId.");
+            sb.AppendLine("// Source: UIFormCatalog assets + UIComponent inspector.");
+            sb.AppendLine("// Regenerate via menu: EjoyFramework/Core/UI/Generate UIFormId.");
             sb.AppendLine("//------------------------------------------------------------");
             sb.AppendLine();
             sb.AppendLine("namespace " + DefaultNamespace);
             sb.AppendLine("{");
-            sb.AppendLine("    /// <summary>");
-            sb.AppendLine("    /// UIForm 强类型 ID。业务用 GameEntry.UI.Open(UIFormId.Xxx) 替代字符串路径。");
-            sb.AppendLine("    /// </summary>");
             sb.AppendLine("    public static class UIFormId");
             sb.AppendLine("    {");
 
             int formCount = 0;
-            var seenIds = new System.Collections.Generic.HashSet<int>();
+            var seenIds = new HashSet<int>();
+            var seenNames = new HashSet<string>(System.StringComparer.Ordinal);
 
-            foreach (var ui in uiComponents)
+            for (int i = 0; i < collected.Count; i++)
             {
-                var so = new SerializedObject(ui);
-                var defsProp = so.FindProperty("m_UIFormDefs");
-                if (defsProp == null || !defsProp.isArray) continue;
-                for (int i = 0; i < defsProp.arraySize; i++)
-                {
-                    var elem = defsProp.GetArrayElementAtIndex(i);
-                    int id = elem.FindPropertyRelative("Id").intValue;
-                    string assetPath = elem.FindPropertyRelative("AssetPath").stringValue;
-                    string groupName = elem.FindPropertyRelative("GroupName").stringValue;
-                    if (id == 0 || string.IsNullOrEmpty(assetPath)) continue;
-                    if (!seenIds.Add(id))
-                    {
-                        Debug.LogWarning(string.Format("Duplicate UIFormDef id={0} skipped.", id));
-                        continue;
-                    }
+                var cfg = collected[i];
+                if (cfg == null || cfg.Id == 0 || string.IsNullOrEmpty(cfg.AssetPath)) continue;
+                if (!seenIds.Add(cfg.Id)) continue;
 
-                    string name = DeriveIdentifier(assetPath);
-                    sb.AppendFormat("        /// <summary>{0} (group: {1})</summary>", assetPath, groupName).AppendLine();
-                    sb.AppendFormat("        public const int {0} = {1};", name, id).AppendLine();
-                    formCount++;
+                string name = DeriveIdentifier(cfg.AssetPath);
+                if (!seenNames.Add(name))
+                {
+                    name = name + "_" + cfg.Id;
+                    seenNames.Add(name);
                 }
+
+                sb.AppendFormat("        /// <summary>{0} (group: {1})</summary>", cfg.AssetPath, cfg.GroupName).AppendLine();
+                sb.AppendFormat("        public const int {0} = {1};", name, cfg.Id).AppendLine();
+                formCount++;
             }
 
             sb.AppendLine("    }");
             sb.AppendLine("}");
 
-            string dir = Path.GetDirectoryName(DefaultOutputPath);
-            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(DefaultOutputPath, sb.ToString());
-            AssetDatabase.Refresh();
-
-            EditorUtility.DisplayDialog("Generate UIFormId",
-                string.Format("Generated {0} UIFormId entries to:\n{1}", formCount, DefaultOutputPath), "OK");
+            string dir = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(outputPath, sb.ToString());
+            if (showDialogs) AssetDatabase.Refresh();
+            return formCount;
         }
 
-        /// <summary>
-        /// 资源路径 → C# 标识符。
-        /// "UI/MainMenu/MainMenuForm" → "MainMenuForm"
-        /// "UI/Hud/HpBar" → "HpBar"
-        /// 已存在重名则附加上层目录。
-        /// </summary>
         private static string DeriveIdentifier(string assetPath)
         {
             if (string.IsNullOrEmpty(assetPath)) return "Unknown";
             string fileName = Path.GetFileNameWithoutExtension(assetPath);
-            // 替换非法字符
             var sb = new StringBuilder(fileName.Length);
             foreach (var c in fileName)
             {

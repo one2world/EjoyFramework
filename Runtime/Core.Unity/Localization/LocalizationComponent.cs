@@ -56,7 +56,14 @@ namespace EjoyFramework.Core.Unity
         public Language Language
         {
             get { return m_LocalizationManager != null ? m_LocalizationManager.Language : Language.Unspecified; }
-            set { if (m_LocalizationManager != null) m_LocalizationManager.Language = value; }
+            set
+            {
+                if (m_LocalizationManager != null && m_LocalizationManager.Language != value)
+                {
+                    m_LocalizationManager.Language = value;
+                    UILocalizedText.NotifyLanguageChanged();
+                }
+            }
         }
 
         public int DictionaryCount { get { return m_LocalizationManager != null ? m_LocalizationManager.DictionaryCount : 0; } }
@@ -79,11 +86,17 @@ namespace EjoyFramework.Core.Unity
 
         public bool ParseDictionary(string text, object userData = null)
         {
-            return m_LocalizationManager != null && m_LocalizationManager.ParseDictionary(text, userData);
+            bool ok = m_LocalizationManager != null && m_LocalizationManager.ParseDictionary(text, userData);
+            if (ok)
+            {
+                UILocalizedText.NotifyLanguageChanged();
+            }
+            return ok;
         }
 
         private void OnLoadSuccess(object sender, LoadDictionarySuccessEventArgs e)
         {
+            UILocalizedText.NotifyLanguageChanged();
             try { LoadDictionarySuccess?.Invoke(e.DictionaryAssetName, e.Duration, e.UserData); }
             catch (Exception ex) { Log.Error("LocalizationComponent.LoadDictionarySuccess threw: {0}", ex); }
         }

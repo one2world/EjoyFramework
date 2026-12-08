@@ -5,6 +5,7 @@
 
 using System.Collections.Generic;
 using EjoyFramework.Core.Sound;
+using EjoyFramework.Core.Streaming;
 using UnityEngine;
 using UnityEngine.Audio;
 
@@ -14,7 +15,7 @@ namespace EjoyFramework.Core.Unity
     /// 默认声音 helper：每组维护 N 个 AudioSource SoundAgent，按 serialId → agent 反查。
     /// 业务可注入自定义 helper 替换。
     /// </summary>
-    public sealed class DefaultSoundHelper : ISoundHelper, ISoundPlaybackInspector
+    public sealed class DefaultSoundHelper : ISoundHelper, ISoundPlaybackInspector, ISoundSpatialHelper
     {
         private readonly Transform m_AgentRoot;
         private readonly AudioMixer m_AudioMixer;
@@ -134,6 +135,27 @@ namespace EjoyFramework.Core.Unity
         {
             var agent = FindAgent(serialId);
             return agent != null && agent.IsBusy;
+        }
+
+        public bool UpdateSoundPosition(int serialId, Vector3Lite position)
+        {
+            return UpdateSoundPosition(serialId, new Vector3(position.X, position.Y, position.Z));
+        }
+
+        public bool UpdateSoundPosition(int serialId, Vector3 position)
+        {
+            var agent = FindAgent(serialId);
+            if (agent == null || !agent.IsBusy) return false;
+            agent.SetPosition(position);
+            return true;
+        }
+
+        public bool AttachSoundToTransform(int serialId, Transform target, Vector3 localOffset = default)
+        {
+            var agent = FindAgent(serialId);
+            if (agent == null || !agent.IsBusy) return false;
+            agent.SetFollowTarget(target, localOffset);
+            return true;
         }
 
         public void OnGroupVolumeChanged(string groupName, float volume)

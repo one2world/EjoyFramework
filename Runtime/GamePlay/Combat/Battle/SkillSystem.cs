@@ -9,7 +9,7 @@ using System.Collections.Generic;
 using EjoyFramework.Core;
 namespace EjoyFramework.GamePlay.Battle
 {
-    /// <summary>技能配置定义（业务通过 DataTable 配置）。</summary>
+    /// <summary>技能配置定义（业务通过 ConfigBlob 或 SkillSetAsset 配置）。</summary>
     [Serializable]
     public sealed class SkillDef
     {

@@ -79,12 +79,23 @@ namespace EjoyFramework.Core.Resource
         /// 任何下游校验都拦不住。每次 Start 每条资产多一次小对象分配（加载期行为，非每帧），
         /// 换绝不张冠李戴，这笔交易划算。Consumed 则用来防同一请求被结算两次。
         /// </summary>
-        private sealed class BatchRequest
+        /// <summary>
+        /// 供诊断观察者识别“本次 LoadAsset 来自 AssetBatch 批量预载”的公开标记接口。
+        /// </summary>
+        public interface BatchRequestMarker
+        {
+            int BatchVersion { get; }
+            string AssetName { get; }
+        }
+
+        private sealed class BatchRequest : BatchRequestMarker
         {
             public AssetBatch Batch;
             public int Version;
             public int Index;
             public bool Consumed;
+            int BatchRequestMarker.BatchVersion => Version;
+            string BatchRequestMarker.AssetName => Batch != null && Index >= 0 && Index < Batch.m_Entries.Count ? Batch.m_Entries[Index].AssetName : string.Empty;
         }
 
         // 静态回调集：整个进程只有一份，任何批次的任何请求都复用它，杜绝 per-request 委托分配。
@@ -452,6 +463,10 @@ namespace EjoyFramework.Core.Resource
                 object redundant;
                 bool pinned = m_Cache.Pin(entry.AssetName, asset, out redundant);
                 entry.Pinned = pinned;
+                if (pinned)
+                {
+                    m_Cache.DiagnosticObserver?.OnBatchPinned(m_Version, entry.AssetName, asset, m_Cache.GetPinCount(entry.AssetName));
+                }
                 if (redundant != null) UnloadOrphan(redundant);
 
                 // 没 Pin 住（缓存已封存 / 同名异实例）时资产已被退还卸载，本条按失败计，
@@ -534,6 +549,7 @@ namespace EjoyFramework.Core.Resource
                 object released;
                 if (m_Cache.Unpin(entry.AssetName, out released))
                 {
+                    m_Cache.DiagnosticObserver?.OnBatchUnpinned(m_Version, entry.AssetName, released, m_Cache.GetPinCount(entry.AssetName));
                     UnloadOrphan(released);
                 }
             }

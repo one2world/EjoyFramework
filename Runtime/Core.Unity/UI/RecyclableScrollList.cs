@@ -49,9 +49,48 @@ namespace EjoyFramework.Core.Unity
 
         private void Awake()
         {
-            m_Content = m_ScrollRect.content;
-            m_Viewport = m_ScrollRect.viewport != null ? m_ScrollRect.viewport : (RectTransform)m_ScrollRect.transform;
-            m_ScrollRect.onValueChanged.AddListener(_ => Refresh());
+            EnsureScrollReferences();
+            if (m_ScrollRect != null)
+            {
+                m_ScrollRect.onValueChanged.AddListener(_ => Refresh());
+            }
+        }
+
+        private void EnsureScrollReferences()
+        {
+            if (m_ScrollRect == null)
+            {
+                m_ScrollRect = GetComponent<ScrollRect>() ?? GetComponentInParent<ScrollRect>();
+            }
+            if (m_ScrollRect != null)
+            {
+                if (m_Content == null) m_Content = m_ScrollRect.content != null ? m_ScrollRect.content : (RectTransform)transform;
+                if (m_Viewport == null) m_Viewport = m_ScrollRect.viewport != null ? m_ScrollRect.viewport : (RectTransform)m_ScrollRect.transform;
+            }
+            else
+            {
+                if (m_Content == null) m_Content = (RectTransform)transform;
+                if (m_Viewport == null) m_Viewport = transform.parent as RectTransform ?? (RectTransform)transform;
+            }
+        }
+
+        public GameObject CellPrefab
+        {
+            get => m_CellPrefab;
+            set => m_CellPrefab = value;
+        }
+
+        public void SetItems(System.Collections.IList data, Action<GameObject, int, object> onBindCell = null)
+        {
+            EnsureScrollReferences();
+            if (onBindCell == null)
+            {
+                SetData(data, null);
+            }
+            else
+            {
+                SetData(data, (cell, idx, item) => onBindCell(cell.Go, idx, item));
+            }
         }
 
         /// <summary>
@@ -60,6 +99,7 @@ namespace EjoyFramework.Core.Unity
         /// </summary>
         internal void SetData(System.Collections.IList data, Action<RecycleCell, int, object> binder)
         {
+            EnsureScrollReferences();
             m_Data = data;
             m_Binder = binder;
             // 重置：所有 cell 回池
@@ -98,6 +138,23 @@ namespace EjoyFramework.Core.Unity
         /// <summary>仅刷新所有可视 cell（数据本身改了，业务调）。</summary>
         public void NotifyDataChanged()
         {
+            if (m_Data == null) return;
+            for (int i = 0; i < m_ActiveCells.Count; i++)
+            {
+                RecycleCell cell = m_ActiveCells[i];
+                if (cell.DataIndex < 0 || cell.DataIndex >= m_Data.Count) continue;
+                object item = m_Data[cell.DataIndex];
+                if (m_Binder != null)
+                {
+                    try { m_Binder(cell, cell.DataIndex, item); }
+                    catch (Exception ex) { FrameworkLog.Error("RecyclableScrollList binder threw at index {0}: {1}", cell.DataIndex, ex); }
+                }
+                else if (cell.CellComponent is IRecyclableCell rc)
+                {
+                    try { rc.OnBind(cell.DataIndex, item); }
+                    catch (Exception ex) { FrameworkLog.Error("RecyclableScrollList cell.OnBind threw at index {0}: {1}", cell.DataIndex, ex); }
+                }
+            }
             Refresh();
         }
 

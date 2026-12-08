@@ -3,8 +3,12 @@
 // Copyright (c) 2024-2026 EjoyGame. All rights reserved.
 //------------------------------------------------------------
 
+using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using NUnit.Framework;
+using EjoyFramework.Core.Blobs;
 using EjoyFramework.Core.Unity.Editor.Config;
 
 using EjoyFramework.Core;
@@ -124,44 +128,97 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
-        public void DataRowGenerator_ProducesCompilableSkeleton()
+        public void ConfigExporter_EndToEnd_CsvWithCrossTableForeignKey_EmitsBlobAndGeneratedCode()
         {
-            var schema = ConfigTableSchema.Parse("Hero", new List<string[]>
+            string tempRoot = Path.Combine(TestTempPaths.Root, "EjoyConfigExporter_" + Guid.NewGuid().ToString("N"));
+            string srcDir = Path.Combine(tempRoot, "src");
+            string runtimeCodeDir = Path.Combine(tempRoot, "runtime_gen");
+            string editorCodeDir = Path.Combine(tempRoot, "editor_gen");
+            string sidecarDir = Path.Combine(tempRoot, "sidecar");
+            string blobPath = Path.Combine(tempRoot, "out", "ConfigTables.ejcb");
+            Directory.CreateDirectory(srcDir);
+
+            try
             {
-                new[] { "Id", "Name", "Hp", "Speed" },
-                new[] { "int", "string", "int", "float" },
-            });
-            string code = DataRowGenerator.Generate(schema, "Game.Data");
-            StringAssert.Contains("public sealed class HeroDataRow : ISpanDataRow", code);
-            StringAssert.Contains("public int Id", code);
-            StringAssert.Contains("public string Name", code);
-            StringAssert.Contains("public float Speed", code);
-            StringAssert.Contains("public bool ParseDataRow", code);
+                string skillCsv = Path.Combine(srcDir, "Skill.csv");
+                string heroCsv = Path.Combine(srcDir, "Hero.csv");
+                File.WriteAllText(skillCsv, "Id,Name,Cooldown\nint,string,float\n10,Fireball,3.5\n20,Blink,8.0\n", Encoding.UTF8);
+                File.WriteAllText(heroCsv, "Id,Name,Hp,PrimarySkill\nint,string,int,reference:Skill\n1,\"Arthur, King\",500,10\n2,Merlin,320,20\n", Encoding.UTF8);
+
+                ConfigExporter.ExportReport report = ConfigExporter.Export(
+                    new[] { heroCsv, skillCsv },
+                    blobPath,
+                    runtimeCodeDir,
+                    editorCodeDir,
+                    sidecarDir,
+                    refreshAssetDatabase: false);
+
+                Assert.IsTrue(report.Success, string.Join("\n", report.Errors));
+                Assert.AreEqual(2, report.TableCount);
+                Assert.AreEqual(4, report.TotalRowCount);
+                Assert.IsTrue(File.Exists(blobPath));
+                Assert.IsTrue(File.Exists(Path.Combine(runtimeCodeDir, "HeroTable.g.cs")));
+                Assert.IsTrue(File.Exists(Path.Combine(runtimeCodeDir, "SkillTable.g.cs")));
+                Assert.IsTrue(File.Exists(Path.Combine(runtimeCodeDir, "ConfigBlobSchema.g.cs")));
+                Assert.IsTrue(File.Exists(Path.Combine(editorCodeDir, "ConfigBlobBuild.g.cs")));
+
+                string heroBuilderCode = File.ReadAllText(Path.Combine(editorCodeDir, "HeroTableBuilder.g.cs"), Encoding.UTF8);
+                StringAssert.Contains("ParseCsvText", heroBuilderCode);
+
+                ConfigBlob blob = ConfigBlobFile.OpenFile(blobPath, report.SchemaHash, allowMemoryMapping: false);
+                try
+                {
+                    Assert.AreEqual(2, blob.TableCount);
+                    Assert.IsTrue(blob.TryGetTable("Hero", out ConfigTableView heroView));
+                    Assert.AreEqual(2, heroView.RowCount);
+                    Assert.GreaterOrEqual(heroView.FindRowOffset(1), 0);
+                    Assert.GreaterOrEqual(heroView.FindRowOffset(2), 0);
+                }
+                finally
+                {
+                    blob.Release();
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+            }
         }
 
-        /// <summary>
-        /// 生成器输出与已编入测试程序集的 Generated/DataRow/SpanHeroDataRow.g.cs 逐字一致（忽略换行风格），
-        /// 因此 DataRowSpanParsingTests 对该类的运行期断言即是对生成代码的断言。
-        /// </summary>
         [Test]
-        public void DataRowGenerator_MatchesCompiledGoldenFile()
+        public void ConfigExporter_BrokenForeignKey_AbortsAtomicallyWithoutWritingBlobOrCode()
         {
-            var schema = ConfigTableSchema.Parse("SpanHero", new List<string[]>
-            {
-                new[] { "Id", "Name", "Hp", "Speed", "Enabled", "Big", "Skill" },
-                new[] { "int", "string", "int", "float", "bool", "long", "reference:Skill" },
-            });
-            string code = DataRowGenerator.Generate(schema, "EjoyFramework.Tests.GeneratedRows");
-            string goldenPath = System.IO.Path.Combine(
-                UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(ConfigToolchainTests).Assembly).resolvedPath,
-                "Tests/Editor/Core.Tests/Generated/DataRow/SpanHeroDataRow.g.cs");
-            string golden = System.IO.File.ReadAllText(goldenPath, System.Text.Encoding.UTF8);
-            Assert.AreEqual(Normalize(golden), Normalize(code));
-        }
+            string tempRoot = Path.Combine(TestTempPaths.Root, "EjoyConfigExporterFail_" + Guid.NewGuid().ToString("N"));
+            string srcDir = Path.Combine(tempRoot, "src");
+            string runtimeCodeDir = Path.Combine(tempRoot, "runtime_gen");
+            string editorCodeDir = Path.Combine(tempRoot, "editor_gen");
+            string blobPath = Path.Combine(tempRoot, "out", "ConfigTables.ejcb");
+            Directory.CreateDirectory(srcDir);
 
-        private static string Normalize(string text)
-        {
-            return text.TrimStart('\uFEFF').Replace("\r\n", "\n").TrimEnd();
+            try
+            {
+                string skillCsv = Path.Combine(srcDir, "Skill.csv");
+                string heroCsv = Path.Combine(srcDir, "Hero.csv");
+                File.WriteAllText(skillCsv, "Id,Name\nint,string\n10,Fireball\n", Encoding.UTF8);
+                File.WriteAllText(heroCsv, "Id,SkillId\nint,reference:Skill\n1,999\n", Encoding.UTF8);
+
+                ConfigExporter.ExportReport report = ConfigExporter.Export(
+                    new[] { heroCsv, skillCsv },
+                    blobPath,
+                    runtimeCodeDir,
+                    editorCodeDir,
+                    sidecarDir: Path.Combine(tempRoot, "sidecar"),
+                    refreshAssetDatabase: false);
+
+                Assert.IsFalse(report.Success);
+                StringAssert.Contains("Skill.999", string.Join("\n", report.Errors));
+                Assert.IsFalse(File.Exists(blobPath));
+                Assert.IsFalse(Directory.Exists(runtimeCodeDir));
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+            }
         }
     }
 }

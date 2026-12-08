@@ -31,14 +31,14 @@ namespace EjoyFramework.Core.Unity.Editor.Localization
         private string m_Status;
 
         private static readonly Regex KeyCallRegex = new Regex(
-            @"\.(GetRawString|Format|FormatNamed|GetPlural)\s*\(\s*""([^""\\]+)""",
+            @"\.(GetString|GetRawString|Format|FormatNamed|GetPlural)\s*\(\s*""([^""\\]+)""",
             RegexOptions.Compiled);
 
         private static readonly Regex TCallRegex = new Regex(
             @"\bt\s*\(\s*""([^""\\]+)""",
             RegexOptions.Compiled);
 
-        [MenuItem("EjoyFramework/Core/Localization/Extract Keys from Code")]
+        [MenuItem("EjoyFramework/Core/Localization/Extract Keys from Code & Prefabs")]
         public static void Open() => GetWindow<LocalizationKeyExtractor>("Loc Key Extractor").Show();
 
         private void OnGUI()
@@ -70,6 +70,47 @@ namespace EjoyFramework.Core.Unity.Editor.Localization
             EditorGUILayout.EndScrollView();
         }
 
+        /// <summary>
+        /// 扫描指定目录下的 C# 源码与 UI Prefab（<see cref="UILocalizedText"/>），汇总所有静态多语言 Key。
+        /// </summary>
+        public static SortedSet<string> ExtractKeysFromDirectory(string scanRoot, out int csFilesScanned, out int prefabsScanned)
+        {
+            csFilesScanned = 0;
+            prefabsScanned = 0;
+            var keys = new SortedSet<string>(System.StringComparer.Ordinal);
+            if (string.IsNullOrEmpty(scanRoot) || !Directory.Exists(scanRoot))
+            {
+                return keys;
+            }
+
+            foreach (string path in Directory.GetFiles(scanRoot, "*.cs", SearchOption.AllDirectories))
+            {
+                string text = File.ReadAllText(path, Encoding.UTF8);
+                foreach (Match m in KeyCallRegex.Matches(text)) keys.Add(m.Groups[2].Value);
+                foreach (Match m in TCallRegex.Matches(text)) keys.Add(m.Groups[1].Value);
+                csFilesScanned++;
+            }
+
+            foreach (string rawPath in Directory.GetFiles(scanRoot, "*.prefab", SearchOption.AllDirectories))
+            {
+                string assetPath = rawPath.Replace('\\', '/');
+                GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+                if (prefab == null) continue;
+                prefabsScanned++;
+
+                UILocalizedText[] localizedTexts = prefab.GetComponentsInChildren<UILocalizedText>(true);
+                for (int i = 0; i < localizedTexts.Length; i++)
+                {
+                    if (localizedTexts[i] != null && !string.IsNullOrWhiteSpace(localizedTexts[i].Key))
+                    {
+                        keys.Add(localizedTexts[i].Key.Trim());
+                    }
+                }
+            }
+
+            return keys;
+        }
+
         private void Scan()
         {
             m_FoundKeys.Clear();
@@ -78,15 +119,18 @@ namespace EjoyFramework.Core.Unity.Editor.Localization
                 m_Status = "Directory not found: " + m_ScanRoot;
                 return;
             }
-            int filesScanned = 0;
-            foreach (var path in Directory.GetFiles(m_ScanRoot, "*.cs", SearchOption.AllDirectories))
+
+            int csCount;
+            int prefabCount;
+            SortedSet<string> extracted = ExtractKeysFromDirectory(m_ScanRoot, out csCount, out prefabCount);
+            foreach (string key in extracted)
             {
-                string text = File.ReadAllText(path, Encoding.UTF8);
-                foreach (Match m in KeyCallRegex.Matches(text)) m_FoundKeys.Add(m.Groups[2].Value);
-                foreach (Match m in TCallRegex.Matches(text)) m_FoundKeys.Add(m.Groups[1].Value);
-                filesScanned++;
+                m_FoundKeys.Add(key);
             }
-            m_Status = "Scanned " + filesScanned + " files; found " + m_FoundKeys.Count + " unique keys.";
+
+            m_Status = string.Format(
+                "Scanned {0} C# files + {1} Prefabs; found {2} unique keys.",
+                csCount, prefabCount, m_FoundKeys.Count);
         }
     }
 }

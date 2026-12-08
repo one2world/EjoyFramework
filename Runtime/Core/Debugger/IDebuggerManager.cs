@@ -53,6 +53,12 @@ namespace EjoyFramework.Core.Debugger
 
         /// <summary>获取命令的帮助文本；不存在返回 null。</summary>
         string GetCommandHelp(string name);
+
+        /// <summary>获取零反射配置变量注册表（支持 .cfg 持久化与启动参数覆盖）。</summary>
+        ConfigVarRegistry ConfigVars { get; }
+
+        /// <summary>获取交互式命令控制台调度器（支持 ; 串联、wait、exec、历史与 Tab 补全）。</summary>
+        CommandConsole Console { get; }
     }
 
     /// <summary>

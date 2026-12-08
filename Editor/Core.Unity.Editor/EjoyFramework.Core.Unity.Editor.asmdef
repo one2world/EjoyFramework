@@ -4,7 +4,8 @@
     "references": [
         "EjoyFramework.Core",
         "EjoyFramework.Core.Blobs",
-        "EjoyFramework.Core.Unity"
+        "EjoyFramework.Core.Unity",
+        "Unity.TextMeshPro"
     ],
     "includePlatforms": [
         "Editor"

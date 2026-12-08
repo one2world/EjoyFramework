@@ -38,6 +38,14 @@ namespace EjoyFramework.Core.Resource
 
         private readonly Dictionary<string, PinnedEntry> m_Entries = new Dictionary<string, PinnedEntry>(StringComparer.Ordinal);
         private bool m_Sealed;
+        private IResourceDiagnosticObserver m_Observer;
+
+        internal void SetDiagnosticObserver(IResourceDiagnosticObserver observer)
+        {
+            m_Observer = observer;
+        }
+
+        internal IResourceDiagnosticObserver DiagnosticObserver => m_Observer;
 
         /// <summary>
         /// 当前被 Pin 住的资产数量。
@@ -128,10 +136,16 @@ namespace EjoyFramework.Core.Resource
             if (string.IsNullOrEmpty(assetName)) return false;
 
             PinnedEntry entry;
-            if (!m_Entries.TryGetValue(assetName, out entry)) return false;
+            if (!m_Entries.TryGetValue(assetName, out entry))
+            {
+                m_Observer?.OnCacheAccessed(assetName, null, false);
+                return false;
+            }
 
             asset = entry.Asset as T;
-            return asset != null;
+            bool hit = asset != null;
+            m_Observer?.OnCacheAccessed(assetName, entry.Asset, hit);
+            return hit;
         }
 
         /// <summary>
@@ -144,6 +158,7 @@ namespace EjoyFramework.Core.Resource
             PinnedEntry entry;
             if (!m_Entries.TryGetValue(assetName, out entry))
             {
+                m_Observer?.OnCacheAccessed(assetName, null, false);
                 throw new FrameworkException(string.Format(
                     "Asset '{0}' is not preloaded. Add it to an AssetBatch and wait for the batch to complete before calling GetCachedAsset.",
                     assetName));
@@ -152,6 +167,7 @@ namespace EjoyFramework.Core.Resource
             T typed = entry.Asset as T;
             if (typed == null)
             {
+                m_Observer?.OnCacheAccessed(assetName, entry.Asset, false);
                 throw new FrameworkException(string.Format(
                     "Preloaded asset '{0}' is of type '{1}', which cannot be cast to '{2}'.",
                     assetName,
@@ -159,6 +175,7 @@ namespace EjoyFramework.Core.Resource
                     typeof(T).FullName));
             }
 
+            m_Observer?.OnCacheAccessed(assetName, typed, true);
             return typed;
         }
 

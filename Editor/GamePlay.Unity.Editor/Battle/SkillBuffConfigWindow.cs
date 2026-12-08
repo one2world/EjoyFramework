@@ -104,8 +104,4 @@ namespace EjoyFramework.GamePlay.Unity.Editor.Battle
             return asset;
         }
     }
-
-    /// <summary>容器 ScriptableObject。</summary>
-    public sealed class SkillSetAsset : ScriptableObject { public List<SkillDef> Skills = new List<SkillDef>(); }
-    public sealed class BuffSetAsset : ScriptableObject { public List<BuffDef> Buffs = new List<BuffDef>(); }
 }

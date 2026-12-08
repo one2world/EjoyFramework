@@ -36,6 +36,8 @@ namespace EjoyFramework.Core.Resource
         private int m_InFlightRequests;
         private long m_NextSequence;
         private bool m_Pumping;
+        private bool m_ForceSynchronousLoad;
+        private IResourceDiagnosticObserver m_Observer;
 
         public ResourceManager()
         {
@@ -60,6 +62,41 @@ namespace EjoyFramework.Core.Resource
 
         /// <summary>已派发给 loader、尚未完成的请求数。</summary>
         public int InFlightRequestCount { get { return m_InFlightRequests; } }
+
+        public bool ForceSynchronousLoad
+        {
+            get { return m_ForceSynchronousLoad; }
+            set
+            {
+                m_ForceSynchronousLoad = value;
+                if (m_Loader is ISynchronousResourceLoader syncLoader)
+                {
+                    syncLoader.ForceSynchronousLoad = value;
+                }
+                if (value)
+                {
+                    PumpQueue();
+                }
+            }
+        }
+
+        public bool IsSynchronousExecution
+        {
+            get
+            {
+                return m_Loader is ISynchronousResourceLoader syncLoader && syncLoader.IsSynchronousExecution;
+            }
+        }
+
+        public void SetDiagnosticObserver(IResourceDiagnosticObserver observer)
+        {
+            m_Observer = observer;
+            m_AssetCache.SetDiagnosticObserver(observer);
+            if (m_Loader is ISynchronousResourceLoader syncLoader)
+            {
+                syncLoader.SetDiagnosticObserver(observer);
+            }
+        }
 
         // Priority 60：IO keystone；高于 ObjectPool (50) 与所有上层业务 Manager (0)，
         // 确保 Framework.Shutdown 升序关闭时所有持有资源引用的模块与对象池先完成 UnloadAsset，最后再关闭底层 Loader。
@@ -153,6 +190,11 @@ namespace EjoyFramework.Core.Resource
             if (loader == null) throw new FrameworkException("Resource loader is invalid.");
             if (m_LoaderInitialized) throw new FrameworkException("Cannot replace loader after initialization.");
             m_Loader = loader;
+            if (m_Loader is ISynchronousResourceLoader syncLoader)
+            {
+                syncLoader.ForceSynchronousLoad = m_ForceSynchronousLoad;
+                syncLoader.SetDiagnosticObserver(m_Observer);
+            }
         }
 
         public void InitializeAsync(AssetManifest manifest, Action onComplete, Action<string> onFailure)
@@ -281,7 +323,7 @@ namespace EjoyFramework.Core.Resource
 
         private bool CanDispatch()
         {
-            return m_MaxConcurrentRequests <= 0 || m_InFlightRequests < m_MaxConcurrentRequests;
+            return m_ForceSynchronousLoad || m_MaxConcurrentRequests <= 0 || m_InFlightRequests < m_MaxConcurrentRequests;
         }
 
         /// <summary>从堆顶补派。m_Pumping 挡住"同步完成的 loader → 完成回调 → 再 Pump"的递归，由外层循环接着派。</summary>
@@ -314,6 +356,15 @@ namespace EjoyFramework.Core.Resource
         {
             m_InFlightRequests++;
             if (request.Handle != null) request.Handle.MarkLoading();
+            long seq = request.Sequence;
+            string assetName = request.AssetName;
+            IResourceDiagnosticObserver obs = m_Observer;
+            if (obs != null)
+            {
+                object rawUserData = request.UserData;
+                if (rawUserData is AssetBatch.BatchRequestMarker marker) rawUserData = marker;
+                obs.OnLoadRequestEnter(seq, assetName, request.AssetType, IsSynchronousExecution, rawUserData);
+            }
             try
             {
                 m_Loader.LoadAssetAsync(request.AssetName, request.AssetType, request.Priority, m_RequestCallbacks, request);
@@ -325,6 +376,15 @@ namespace EjoyFramework.Core.Resource
                     CompleteFailure(request, LoadResourceStatus.AssetError, "Loader.LoadAssetAsync threw: " + ex.Message);
                 }
             }
+            finally
+            {
+                if (obs != null)
+                {
+                    // If completed synchronously, request was either marked Completed or already cleared & returned to ReferencePool (Sequence reset to 0 or reused with a new Sequence).
+                    bool completedNow = request.Sequence != seq || request.Completed;
+                    obs.OnLoadRequestExit(seq, assetName, completedNow);
+                }
+            }
         }
 
         private void OnRequestSuccess(string assetName, object asset, float duration, object userData)
@@ -333,6 +393,7 @@ namespace EjoyFramework.Core.Resource
             if (request.Completed) return;
             request.Completed = true;
             m_InFlightRequests--;
+            m_Observer?.OnLoadRequestCompleted(request.Sequence, assetName, asset, true, LoadResourceStatus.Success, null);
 
             if (request.Cancelled)
             {
@@ -365,6 +426,7 @@ namespace EjoyFramework.Core.Resource
         {
             request.Completed = true;
             m_InFlightRequests--;
+            m_Observer?.OnLoadRequestCompleted(request.Sequence, request.AssetName, null, false, status, message);
             if (!request.Cancelled)
             {
                 if (request.Handle != null)
@@ -664,6 +726,8 @@ namespace EjoyFramework.Core.Resource
             {
                 AssetName = null;
                 AssetType = null;
+                Priority = 0;
+                Sequence = 0;
                 Handle = null;
                 Callbacks = null;
                 UserData = null;

@@ -1,4 +1,5 @@
 using System;
+using EjoyFramework.GamePlay.Netcode.Transport;
 
 namespace EjoyFramework.GamePlay.Netcode.Session
 {
@@ -64,9 +65,14 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             diagnostics = default;
             if (!Matches(handle)) return false;
             ref PeerSlot peer = ref m_Peers[handle.SlotIndex];
+            NetConnectionStats transportStats = default;
+            if (peer.Connected && m_Transport is INetDiagnosticsTransport diagTransport)
+            {
+                diagTransport.TryGetConnectionStats(peer.ConnectionId, out transportStats);
+            }
             diagnostics = new TickPeerDiagnostics(handle, peer.Connected, peer.Authorized, peer.PendingRevoke,
                 peer.ProcessedCommandTick, peer.Inbox == null ? 0 : peer.Inbox.PendingCommandCount,
-                peer.Packets, peer.Bytes, peer.QuotaDrops, peer.LastAdmission);
+                peer.Packets, peer.Bytes, peer.QuotaDrops, peer.LastAdmission, in transportStats);
             return true;
         }
 

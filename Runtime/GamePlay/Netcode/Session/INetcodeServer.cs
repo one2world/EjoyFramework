@@ -102,5 +102,10 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// </summary>
         /// <param name="serverTimeSec">当前服务器时间（秒），写入快照作为客户端插值的时间轴。</param>
         void Tick(double serverTimeSec);
+
+        /// <summary>
+        /// 查询指定已连接客户端的传输层实时诊断指标（RTT、抖动、丢包率与每秒收发速率）。
+        /// </summary>
+        bool TryGetConnectionStats(int connectionId, out NetConnectionStats stats);
     }
 }

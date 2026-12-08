@@ -140,4 +140,78 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         /// </summary>
         event Action<int, ArraySegment<byte>> OnData;
     }
+
+    /// <summary>
+    /// 单连接传输层实时诊断指标快照（OPS01：平滑 RTT、抖动、丢包率与 1 秒滚动窗口收发吞吐）。
+    /// </summary>
+    public readonly struct NetConnectionStats
+    {
+        /// <summary>平滑往返时延（毫秒，EWMA）。尚未完成首次探测时为 0。</summary>
+        public float RttMs { get; }
+
+        /// <summary>往返时延抖动（毫秒，RFC 3550 EWMA）。</summary>
+        public float JitterMs { get; }
+
+        /// <summary>滑动窗口估算丢包率（[0, 1]）。</summary>
+        public float PacketLossRate { get; }
+
+        /// <summary>滚动 1 秒窗口入站字节速率（Bytes/s，含传输头）。</summary>
+        public float BytesInPerSec { get; }
+
+        /// <summary>滚动 1 秒窗口出站字节速率（Bytes/s，含传输头）。</summary>
+        public float BytesOutPerSec { get; }
+
+        /// <summary>滚动 1 秒窗口入站报文速率（Packets/s）。</summary>
+        public float PacketsInPerSec { get; }
+
+        /// <summary>滚动 1 秒窗口出站报文速率（Packets/s）。</summary>
+        public float PacketsOutPerSec { get; }
+
+        /// <summary>累计入站总字节数。</summary>
+        public long TotalBytesIn { get; }
+
+        /// <summary>累计出站总字节数。</summary>
+        public long TotalBytesOut { get; }
+
+        /// <summary>累计入站报文总数。</summary>
+        public long TotalPacketsIn { get; }
+
+        /// <summary>累计出站报文总数。</summary>
+        public long TotalPacketsOut { get; }
+
+        public NetConnectionStats(
+            float rttMs,
+            float jitterMs,
+            float packetLossRate,
+            float bytesInPerSec,
+            float bytesOutPerSec,
+            float packetsInPerSec,
+            float packetsOutPerSec,
+            long totalBytesIn = 0,
+            long totalBytesOut = 0,
+            long totalPacketsIn = 0,
+            long totalPacketsOut = 0)
+        {
+            RttMs = rttMs;
+            JitterMs = jitterMs;
+            PacketLossRate = packetLossRate;
+            BytesInPerSec = bytesInPerSec;
+            BytesOutPerSec = bytesOutPerSec;
+            PacketsInPerSec = packetsInPerSec;
+            PacketsOutPerSec = packetsOutPerSec;
+            TotalBytesIn = totalBytesIn;
+            TotalBytesOut = totalBytesOut;
+            TotalPacketsIn = totalPacketsIn;
+            TotalPacketsOut = totalPacketsOut;
+        }
+    }
+
+    /// <summary>
+    /// 可选的传输层实时诊断查询接口。
+    /// 服务器角色按 <c>connectionId</c> 查询对应客户端连接；客户端角色忽略 <c>connectionId</c>（传 0 即可）返回本机连接指标。
+    /// </summary>
+    public interface INetDiagnosticsTransport : INetTransport
+    {
+        bool TryGetConnectionStats(int connectionId, out NetConnectionStats stats);
+    }
 }

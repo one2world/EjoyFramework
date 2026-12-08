@@ -57,13 +57,20 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
             int wiredCount = 0;
             try
             {
-                Wire(root.transform, ref wiredCount);
+                wiredCount = WireHierarchy(root.transform);
                 PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
             }
             finally
             {
                 PrefabUtility.UnloadPrefabContents(root);
             }
+            return wiredCount;
+        }
+
+        internal static int WireHierarchy(Transform root)
+        {
+            int wiredCount = 0;
+            Wire(root, ref wiredCount);
             return wiredCount;
         }
 
@@ -126,6 +133,8 @@ namespace EjoyFramework.Core.Unity.Editor.UI.Mvvm
                 case "color":
                     return WireBinder<EjoyFramework.Core.Unity.ColorBinder>(go, propertyName, twoWay: false);
                 case "list":
+                    if (go.GetComponent<EjoyFramework.Core.Unity.RecyclableScrollList>() != null)
+                        return WireBinder<EjoyFramework.Core.Unity.RecyclableListBinder>(go, propertyName, twoWay: false);
                     return WireBinder<EjoyFramework.Core.Unity.ListBinder>(go, propertyName, twoWay: false);
                 default:
                     return false;

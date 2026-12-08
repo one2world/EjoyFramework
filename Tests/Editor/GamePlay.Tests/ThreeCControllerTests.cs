@@ -48,5 +48,47 @@ namespace EjoyFramework.GamePlay.Tests
             Assert.That(state.Pitch, Is.EqualTo(75f));
             Assert.That(state.Distance, Is.EqualTo(1.5f));
         }
+
+        [Test]
+        public void FirstPersonCamera_DampsSprintAndAdsFov_AndSettlesRecoilSpring()
+        {
+            var fp = new FirstPersonCameraController(baseFov: 90f, sprintFovMultiplier: 1.1f, defaultAdsFov: 60f, fovSmoothTime: 0.05f);
+            fp.ApplyRecoilImpulse(pitchUpDegrees: 30f, yawSideDegrees: 8f, rollDegrees: 4f, kickbackZ: -0.2f);
+
+            var kicked = fp.Step(0f, 0f, isSprinting: false, isAiming: true, deltaSeconds: 0.016f);
+            Assert.That(kicked.EffectivePitch, Is.LessThan(0f), "Upward recoil kick produces negative Unity X pitch.");
+            Assert.That(kicked.LocalPositionOffset.Z, Is.LessThan(0f));
+            Assert.That(kicked.FieldOfView, Is.LessThan(90f));
+
+            FirstPersonCameraState settled = default;
+            for (int i = 0; i < 120; i++)
+            {
+                settled = fp.Step(0f, 0f, isSprinting: false, isAiming: true, deltaSeconds: 0.016f);
+            }
+            Assert.That(settled.EffectivePitch, Is.EqualTo(0f).Within(0.05f));
+            Assert.That(settled.FieldOfView, Is.EqualTo(60f).Within(0.1f));
+
+            for (int i = 0; i < 120; i++)
+            {
+                settled = fp.Step(0f, 0f, isSprinting: true, isAiming: false, deltaSeconds: 0.016f);
+            }
+            Assert.That(settled.FieldOfView, Is.EqualTo(99f).Within(0.1f));
+        }
+
+        [Test]
+        public void SpectatorFreeFlyAndCarousel_AdvanceAndWrapCleanly()
+        {
+            var fly = new SpectatorFreeFlyMotor(baseSpeed: 10f, boostMultiplier: 2f, acceleration: 200f);
+            var p = fly.Step(moveRight: 0f, moveForward: 1f, moveUp: 0f, lookYawDeltaDegrees: 0f, lookPitchDeltaDegrees: 0f, boostHeld: true, deltaSeconds: 0.1f);
+            Assert.That(p.Position.Z, Is.GreaterThan(1f));
+
+            var carousel = new SpectatorFixedPointCarousel { AutoCycleIntervalSeconds = 1f };
+            carousel.AddPoint(new SpectatorCameraPose(new ThreeCVector3(1f, 2f, 3f), 0f, 0f, 90f));
+            carousel.AddPoint(new SpectatorCameraPose(new ThreeCVector3(4f, 5f, 6f), 90f, 10f, 80f));
+            Assert.That(carousel.CurrentIndex, Is.EqualTo(0));
+            Assert.That(carousel.Next().Yaw, Is.EqualTo(90f));
+            Assert.That(carousel.Next().Yaw, Is.EqualTo(0f));
+            Assert.That(carousel.Step(1.1f).Yaw, Is.EqualTo(90f));
+        }
     }
 }

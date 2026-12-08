@@ -568,6 +568,16 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_LastProcessedInput[connectionId] = message.Sequence;
         }
 
+        public bool TryGetConnectionStats(int connectionId, out NetConnectionStats stats)
+        {
+            stats = default;
+            if (!m_Connections.Contains(connectionId) || !(m_Transport is INetDiagnosticsTransport diag))
+            {
+                return false;
+            }
+            return diag.TryGetConnectionStats(connectionId, out stats);
+        }
+
         // —— 发送辅助 ——
 
         private void SendTo(int connectionId, INetMessage message)

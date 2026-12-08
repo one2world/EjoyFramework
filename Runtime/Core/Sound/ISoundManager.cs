@@ -44,6 +44,18 @@ namespace EjoyFramework.Core.Sound
         int PlaySound(string soundAssetName, string soundGroupName, int priority, PlaySoundParams playSoundParams, object userData);
 
         /// <summary>
+        /// 同步播放外部已预加载的音频资产（例如 SoundBank 直接持有的 AudioClip）。
+        /// 停止、自然播完或 Shutdown 时不会对该外部资产调用 ResourceManager.UnloadAsset。
+        /// 返回 SerialId（&gt;0 有效；0 表示声音组不存在或无可用声道）。
+        /// </summary>
+        int PlaySoundClip(object clipAsset, string soundGroupName, int priority = 0, PlaySoundParams playSoundParams = null, object userData = null);
+
+        /// <summary>
+        /// 更新在播（或异步加载中）声音的 3D 世界坐标。
+        /// </summary>
+        bool UpdateSoundPosition(int serialId, Vector3Lite position);
+
+        /// <summary>
         /// 停止播放声音。
         /// </summary>
         bool StopSound(int serialId, float fadeOutSeconds);
@@ -173,6 +185,26 @@ namespace EjoyFramework.Core.Sound
     }
 
     /// <summary>
+    /// 可选的 3D 空间声音位置更新接口。实现此接口的 <see cref="ISoundHelper"/> 支持在播期间动态刷新声源坐标。
+    /// </summary>
+    public interface ISoundSpatialHelper
+    {
+        /// <summary>
+        /// 更新指定在播声音的世界坐标。成功命中活跃声道返回 true。
+        /// </summary>
+        bool UpdateSoundPosition(int serialId, Vector3Lite position);
+    }
+
+    /// <summary>
+    /// 3D 声音距离衰减曲线模式（无引擎依赖，映射到 Unity AudioRolloffMode）。
+    /// </summary>
+    public enum SoundRolloffMode : byte
+    {
+        Logarithmic = 0,
+        Linear = 1,
+    }
+
+    /// <summary>
     /// 播放声音参数。
     /// </summary>
     public sealed class PlaySoundParams : IReference
@@ -183,7 +215,9 @@ namespace EjoyFramework.Core.Sound
         private float m_Pitch;
         private float m_PanStereo;
         private float m_SpatialBlend;
+        private float m_MinDistance;
         private float m_MaxDistance;
+        private SoundRolloffMode m_RolloffMode;
         private float m_Time;
         private bool m_MuteInSoundGroup;
         private int m_Priority;
@@ -198,7 +232,9 @@ namespace EjoyFramework.Core.Sound
             m_Pitch = 1f;
             m_PanStereo = 0f;
             m_SpatialBlend = 0f;
+            m_MinDistance = 1f;
             m_MaxDistance = 100f;
+            m_RolloffMode = SoundRolloffMode.Logarithmic;
             m_Time = 0f;
             m_MuteInSoundGroup = false;
             m_Priority = 0;
@@ -212,7 +248,9 @@ namespace EjoyFramework.Core.Sound
         public float Pitch { get { return m_Pitch; } set { m_Pitch = value; } }
         public float PanStereo { get { return m_PanStereo; } set { m_PanStereo = value; } }
         public float SpatialBlend { get { return m_SpatialBlend; } set { m_SpatialBlend = value; } }
+        public float MinDistance { get { return m_MinDistance; } set { m_MinDistance = value; } }
         public float MaxDistance { get { return m_MaxDistance; } set { m_MaxDistance = value; } }
+        public SoundRolloffMode RolloffMode { get { return m_RolloffMode; } set { m_RolloffMode = value; } }
         public float Time { get { return m_Time; } set { m_Time = value; } }
         public bool MuteInSoundGroup { get { return m_MuteInSoundGroup; } set { m_MuteInSoundGroup = value; } }
         public int Priority { get { return m_Priority; } set { m_Priority = value; } }
@@ -237,7 +275,9 @@ namespace EjoyFramework.Core.Sound
             m_Pitch = 1f;
             m_PanStereo = 0f;
             m_SpatialBlend = 0f;
+            m_MinDistance = 1f;
             m_MaxDistance = 100f;
+            m_RolloffMode = SoundRolloffMode.Logarithmic;
             m_Time = 0f;
             m_MuteInSoundGroup = false;
             m_Priority = 0;

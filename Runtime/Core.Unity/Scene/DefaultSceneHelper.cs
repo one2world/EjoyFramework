@@ -73,6 +73,21 @@ namespace EjoyFramework.Core.Unity
                     asset =>
                     {
                         m_BundleLoading.Remove(asset);
+                        if (m_ResourceManager.ForceSynchronousLoad)
+                        {
+                            try
+                            {
+                                UnityEngine.SceneManagement.SceneManager.LoadScene(asset, UnityEngine.SceneManagement.LoadSceneMode.Additive);
+                                onProgress?.Invoke(1f);
+                                onSuccess?.Invoke(asset);
+                            }
+                            catch (Exception ex)
+                            {
+                                ReleaseBundleRefOnMountFailure(asset, releaseBundleOnFailure: true);
+                                onFailure?.Invoke(asset, "SceneManager.LoadScene(sync) threw: " + ex.Message);
+                            }
+                            return;
+                        }
                         m_Coroutines.Run(
                             MountSceneCoroutine(asset,
                                 p => onProgress?.Invoke(0.5f + p * 0.5f),

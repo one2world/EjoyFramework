@@ -28,13 +28,15 @@ namespace EjoyFramework.Core.Unity.Resource
     ///   - 热更下载（应由独立 PatchManager + 复制到 ReadWritePath 后再触发 Initialize）
     ///   - 加密/压缩自定义（用 Unity 原生 LZ4/LZMA + AssetBundle 自带）
     /// </summary>
-    public sealed class AssetBundleLoader : IResourceLoader
+    public sealed class AssetBundleLoader : IResourceLoader, ISynchronousResourceLoader
     {
         // 配置：协程驱动由 ICoroutineManager 承担（解耦 MonoBehaviour，便于测试与单元化）
         private const string CoroutineTag = "AssetBundleLoader";
         private readonly ICoroutineManager m_Coroutine;
         private readonly int m_MaxConcurrentLoads;
-        private readonly float m_BundleUnloadDelay;
+        private float m_BundleUnloadDelay;
+        private bool m_ForceSynchronousLoad;
+        private IResourceDiagnosticObserver m_Observer;
         private readonly ResidentBudget m_Budget = new ResidentBudget();
         private readonly List<string> m_EvictionScratch = new List<string>();
 
@@ -71,6 +73,26 @@ namespace EjoyFramework.Core.Unity.Resource
         public int LoadedBundleCount { get { return m_LoadedBundles.Count; } }
         public int LoadedAssetCount { get { return m_LoadedAssets.Count; } }
         public int LoadingTaskCount { get { return m_LoadingAssets.Count + m_LoadingBundles.Count; } }
+
+        /// <summary>强制同步加载开关：开启后 AssetBundle 与资产均通过 LoadFromFile / LoadAsset 在当前调用栈同步完成。</summary>
+        public bool ForceSynchronousLoad
+        {
+            get { return m_ForceSynchronousLoad; }
+            set { m_ForceSynchronousLoad = value; }
+        }
+
+        public bool IsSynchronousExecution { get { return m_ForceSynchronousLoad; } }
+
+        public float BundleUnloadDelay
+        {
+            get { return m_BundleUnloadDelay; }
+            set { m_BundleUnloadDelay = Math.Max(0f, value); }
+        }
+
+        public void SetDiagnosticObserver(IResourceDiagnosticObserver observer)
+        {
+            m_Observer = observer;
+        }
 
         /// <summary>常驻 bundle 总字节（按 manifest 的 BundleInfo.Size 计）。</summary>
         public long ResidentBytes { get { return m_Budget.ResidentBytes; } }
@@ -163,6 +185,12 @@ namespace EjoyFramework.Core.Unity.Resource
             { Fail(callbacks, assetName, LoadResourceStatus.NotExist, "Asset not in manifest: " + assetName, userData); return; }
             if (assetInfo.IsScene)
             { Fail(callbacks, assetName, LoadResourceStatus.AssetError, "Use LoadScene for scene assets.", userData); return; }
+
+            if (m_ForceSynchronousLoad && m_LoadingAssets.Count == 0 && m_LoadingBundles.Count == 0)
+            {
+                LoadAssetSync(assetName, assetInfo, assetType, callbacks, userData);
+                return;
+            }
 
             // 同 (assetName, assetType) 已在加载中：合并请求（同名不同类型各自独立加载，互不干扰）。
             var loadKey = (assetName, assetType);
@@ -270,6 +298,170 @@ namespace EjoyFramework.Core.Unity.Resource
             {
                 m_LoadedAssets.Remove(asset);
                 ReleaseBundleRefs(rec.RefBundles);
+            }
+            else if (succeeded > 0)
+            {
+                m_Observer?.OnAssetLoaded(task.AssetName, asset, bundleInfo.Name, rec.RefCount, recExisted, false);
+            }
+        }
+
+        private void LoadAssetSync(string assetName, AssetInfo assetInfo, Type assetType, LoadAssetCallbacks callbacks, object userData)
+        {
+            float startTime = Time.realtimeSinceStartup;
+            BundleInfo bundleInfo;
+            if (!m_BundleByName.TryGetValue(assetInfo.BundleName, out bundleInfo))
+            {
+                Fail(callbacks, assetName, LoadResourceStatus.DependencyError, "Bundle not in manifest: " + assetInfo.BundleName, userData);
+                return;
+            }
+
+            var refdBundles = new List<BundleHandle>();
+            if (!EnsureBundleLoadedSync(bundleInfo, refdBundles, new HashSet<string>(StringComparer.Ordinal)))
+            {
+                ReleaseBundleRefs(refdBundles);
+                Fail(callbacks, assetName, LoadResourceStatus.DependencyError, "Bundle load failed: " + bundleInfo.Name, userData);
+                return;
+            }
+
+            BundleHandle handle;
+            if (!m_LoadedBundles.TryGetValue(bundleInfo.Name, out handle) || handle.Bundle == null)
+            {
+                ReleaseBundleRefs(refdBundles);
+                Fail(callbacks, assetName, LoadResourceStatus.DependencyError, "Bundle handle missing after sync load: " + bundleInfo.Name, userData);
+                return;
+            }
+
+            UnityEngine.Object asset;
+            try
+            {
+                asset = assetType != null
+                    ? handle.Bundle.LoadAsset(assetName, assetType)
+                    : handle.Bundle.LoadAsset(assetName);
+            }
+            catch (Exception ex)
+            {
+                ReleaseBundleRefs(refdBundles);
+                Fail(callbacks, assetName, LoadResourceStatus.AssetError, "AssetBundle.LoadAsset(sync) threw: " + ex.Message, userData);
+                return;
+            }
+
+            if (asset == null)
+            {
+                ReleaseBundleRefs(refdBundles);
+                Fail(callbacks, assetName, LoadResourceStatus.AssetError, "Asset returned null from bundle: " + assetName, userData);
+                return;
+            }
+
+            if (assetType != null && !assetType.IsInstanceOfType(asset))
+            {
+                ReleaseBundleRefs(refdBundles);
+                string msg = Utility.Text.Format("Asset '{0}' is {1}, expected {2}.", assetName, asset.GetType().FullName, assetType.FullName);
+                Fail(callbacks, assetName, LoadResourceStatus.TypeError, msg, userData);
+                return;
+            }
+
+            AssetRecord rec;
+            bool recExisted = m_LoadedAssets.TryGetValue(asset, out rec);
+            if (recExisted)
+            {
+                ReleaseBundleRefs(refdBundles);
+                rec.RefCount++;
+            }
+            else
+            {
+                rec = new AssetRecord { Asset = asset, AssetName = assetName, OwnerBundle = handle, RefBundles = refdBundles, RefCount = 1 };
+                m_LoadedAssets.Add(asset, rec);
+            }
+
+            m_Observer?.OnAssetLoaded(assetName, asset, bundleInfo.Name, rec.RefCount, recExisted, true);
+
+            float duration = Time.realtimeSinceStartup - startTime;
+            var successCb = callbacks != null ? callbacks.LoadAssetSuccessCallback : null;
+            if (successCb != null)
+            {
+                try { successCb(assetName, asset, duration, userData); }
+                catch (Exception ex) { FrameworkLog.Error("LoadAssetSuccessCallback threw for '{0}': {1}", assetName, ex); }
+            }
+        }
+
+        private bool EnsureBundleLoadedSync(BundleInfo info, List<BundleHandle> refdBundles, HashSet<string> activeStack)
+        {
+            for (int i = 0; i < refdBundles.Count; i++)
+            {
+                if (refdBundles[i] != null && refdBundles[i].Info != null &&
+                    string.Equals(refdBundles[i].Info.Name, info.Name, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            if (!activeStack.Add(info.Name))
+            {
+                return true;
+            }
+
+            try
+            {
+                if (info.Dependencies != null)
+                {
+                    for (int i = 0; i < info.Dependencies.Count; i++)
+                    {
+                        string depName = info.Dependencies[i];
+                        if (activeStack.Contains(depName)) continue;
+                        BundleInfo depInfo;
+                        if (!m_BundleByName.TryGetValue(depName, out depInfo))
+                        {
+                            FrameworkLog.Error("Missing dependency bundle '{0}' for '{1}' — aborting sync load.", depName, info.Name);
+                            return false;
+                        }
+                        if (!EnsureBundleLoadedSync(depInfo, refdBundles, activeStack) || !m_LoadedBundles.ContainsKey(depInfo.Name))
+                        {
+                            FrameworkLog.Error("Dependency '{0}' of '{1}' failed to load synchronously — aborting load.", depInfo.Name, info.Name);
+                            return false;
+                        }
+                    }
+                }
+
+                BundleHandle existing;
+                if (m_LoadedBundles.TryGetValue(info.Name, out existing))
+                {
+                    existing.AddRef();
+                    refdBundles.Add(existing);
+                    return true;
+                }
+
+                string filePath = ResolveBundleFilePath(info);
+                if (string.IsNullOrEmpty(filePath))
+                {
+                    FrameworkLog.Error("Bundle file not found (sync): {0}", info.RelativePath ?? info.Name);
+                    return false;
+                }
+
+                AssetBundle bundle;
+                try { bundle = AssetBundle.LoadFromFile(filePath); }
+                catch (Exception ex)
+                {
+                    FrameworkLog.Error("AssetBundle.LoadFromFile threw for '{0}': {1}", filePath, ex);
+                    return false;
+                }
+
+                if (bundle == null)
+                {
+                    FrameworkLog.Error("AssetBundle.LoadFromFile returned null: {0}", filePath);
+                    return false;
+                }
+
+                var handle = new BundleHandle(info, bundle, this);
+                handle.AddRef();
+                m_LoadedBundles.Add(info.Name, handle);
+                m_Budget.OnLoaded(info.Name, info.Size, true);
+                refdBundles.Add(handle);
+                m_Observer?.OnBundleLoaded(info.Name, info.Hash, info.Size, info.Dependencies, bundle, true);
+                return true;
+            }
+            finally
+            {
+                activeStack.Remove(info.Name);
             }
         }
 
@@ -408,6 +600,7 @@ namespace EjoyFramework.Core.Unity.Resource
                 refdBundles.Add(handle);
                 newTask.Result = handle;
                 newTask.IsDone = true;
+                m_Observer?.OnBundleLoaded(info.Name, info.Hash, info.Size, info.Dependencies, req.assetBundle, false);
             }
             finally
             {
@@ -457,6 +650,24 @@ namespace EjoyFramework.Core.Unity.Resource
             if (!m_BundleByName.TryGetValue(info.BundleName, out bundleInfo))
             { if (onFailure != null) onFailure(sceneAssetName, "Scene bundle not in manifest: " + info.BundleName); return; }
 
+            if (m_ForceSynchronousLoad && m_LoadingBundles.Count == 0)
+            {
+                var refdBundles = new List<BundleHandle>();
+                if (!EnsureBundleLoadedSync(bundleInfo, refdBundles, new HashSet<string>(StringComparer.Ordinal)) ||
+                    !m_LoadedBundles.ContainsKey(bundleInfo.Name))
+                {
+                    ReleaseBundleRefs(refdBundles);
+                    if (onFailure != null) onFailure(sceneAssetName, "Scene bundle sync load failed: " + bundleInfo.Name);
+                    return;
+                }
+                List<BundleHandle> existing;
+                if (m_SceneBundleRefs.TryGetValue(sceneAssetName, out existing)) existing.AddRange(refdBundles);
+                else m_SceneBundleRefs[sceneAssetName] = refdBundles;
+                if (onProgress != null) onProgress(1f);
+                if (onSuccess != null) onSuccess(sceneAssetName);
+                return;
+            }
+
             m_Coroutine.Run(LoadSceneRoutine(sceneAssetName, bundleInfo, onProgress, onSuccess, onFailure), CoroutineTag, this);
         }
 
@@ -492,6 +703,17 @@ namespace EjoyFramework.Core.Unity.Resource
             Action<string> onSuccess, Action<string, string> onFailure, object userData)
         {
             if (string.IsNullOrEmpty(sceneAssetName)) { if (onFailure != null) onFailure(sceneAssetName, "Scene asset name is invalid."); return; }
+            if (m_ForceSynchronousLoad)
+            {
+                List<BundleHandle> refs;
+                if (m_SceneBundleRefs.TryGetValue(sceneAssetName, out refs))
+                {
+                    m_SceneBundleRefs.Remove(sceneAssetName);
+                    ReleaseBundleRefs(refs);
+                }
+                if (onSuccess != null) onSuccess(sceneAssetName);
+                return;
+            }
             m_Coroutine.Run(UnloadSceneRoutine(sceneAssetName, onSuccess, onFailure), CoroutineTag, this);
         }
 
@@ -519,6 +741,8 @@ namespace EjoyFramework.Core.Unity.Resource
             AssetRecord rec;
             if (!m_LoadedAssets.TryGetValue(uo, out rec)) return;
             rec.RefCount--;
+            string bundleName = rec.OwnerBundle != null && rec.OwnerBundle.Info != null ? rec.OwnerBundle.Info.Name : string.Empty;
+            m_Observer?.OnAssetUnloaded(rec.AssetName, uo, bundleName, rec.RefCount);
             if (rec.RefCount > 0) return;
             m_LoadedAssets.Remove(uo);
             // 引用计数对称卸载：对加载时 ref 过的完整集合（owner + 依赖闭包）逐个 RemoveRef。
@@ -564,6 +788,7 @@ namespace EjoyFramework.Core.Unity.Resource
                 Resources.UnloadUnusedAssets();
                 GC.Collect();
             }
+            m_Observer?.OnUnloadUnusedAssets(performGCCollect);
         }
 
         public void Shutdown()
@@ -575,6 +800,7 @@ namespace EjoyFramework.Core.Unity.Resource
 
             foreach (var kv in m_LoadedBundles)
             {
+                m_Observer?.OnBundleUnloaded(kv.Key, kv.Value.Bundle, true);
                 try { if (kv.Value.Bundle != null) kv.Value.Bundle.Unload(true); }
                 catch (Exception ex) { FrameworkLog.Error("Bundle.Unload threw for '{0}': {1}", kv.Key, ex); }
             }
@@ -621,6 +847,7 @@ namespace EjoyFramework.Core.Unity.Resource
             string name = handle.Info.Name;
             if (!m_LoadedBundles.Remove(name)) return;
             m_Budget.OnUnloaded(name);
+            m_Observer?.OnBundleUnloaded(name, handle.Bundle, false);
             try { if (handle.Bundle != null) handle.Bundle.Unload(false); }
             catch (Exception ex) { FrameworkLog.Error("Bundle.Unload threw for '{0}': {1}", name, ex); }
             FrameworkLog.Debug("Unloaded bundle: {0}", name);

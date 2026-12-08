@@ -191,6 +191,24 @@ namespace EjoyFramework.Core.Resource
         /// 仅用于调用方能确信资产已由批次预载完成的路径。
         /// </summary>
         T GetCachedAsset<T>(string assetName) where T : class;
+
+        // ===== 强制同步加载开关与独立诊断挂钩 =====
+
+        /// <summary>
+        /// 强制同步加载开关。开启后调度队列立即派发，并驱动支持同步加载的 Loader（如 AssetBundleLoader）
+        /// 在同一调用栈内同步完成冷加载与回调。
+        /// </summary>
+        bool ForceSynchronousLoad { get; set; }
+
+        /// <summary>
+        /// 当前资源模块底层是否处于同步完成模式（EditorSimulation 恒为 true；AssetBundle 随 ForceSynchronousLoad 切换）。
+        /// </summary>
+        bool IsSynchronousExecution { get; }
+
+        /// <summary>
+        /// 挂载或卸载外部独立的资源生命周期诊断观察者（传 null 卸载）。
+        /// </summary>
+        void SetDiagnosticObserver(IResourceDiagnosticObserver observer);
     }
 
     /// <summary>

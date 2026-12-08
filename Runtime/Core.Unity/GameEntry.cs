@@ -58,8 +58,8 @@ namespace EjoyFramework.Core.Unity
         /// <summary>全局配置（key-value 读写）。</summary>
         public static ConfigComponent Config => ComponentRegistry.GetComponent<ConfigComponent>();
 
-        /// <summary>数据表（CSV/TSV/JSON 表驱动）。</summary>
-        public static DataTableComponent DataTable => ComponentRegistry.GetComponent<DataTableComponent>();
+        /// <summary>零解析二进制配置表容器（.ejcb 装载 / 热更替换 / 表视图查询）。</summary>
+        public static ConfigBlobComponent ConfigBlob => ComponentRegistry.GetComponent<ConfigBlobComponent>();
 
         /// <summary>层级数据节点（运行时配置树）。</summary>
         public static DataNodeComponent DataNode => ComponentRegistry.GetComponent<DataNodeComponent>();

@@ -40,7 +40,7 @@ namespace EjoyFramework.Core.Unity
         /// <summary>
         /// Configures the safe edge.
         /// </summary>
-        public void Configure(ViewportEdge edge, ViewportInsetSource source)
+        public void Configure(ViewportEdge edge, ViewportInsetSource source = ViewportInsetSource.SafeArea)
         {
             if (_edge == edge && _source == source)
             {

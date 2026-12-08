@@ -224,5 +224,38 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
                 }
             }
         }
+
+        [Test] public void ConnectionStatsReportSmoothedRttJitterLossAndThroughput()
+        {
+            var payload = new byte[256];
+            for (int i = 0; i < 6; i++)
+            {
+                client.Send(0, new ArraySegment<byte>(payload));
+            }
+            int received = 0;
+            server.OnData += (id, seg) => received++;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 80 || received < 6)
+            {
+                server.Poll();
+                client.Poll();
+                Thread.Sleep(5);
+                if (sw.Elapsed.TotalSeconds > 2) break;
+            }
+            Assert.That(received, Is.EqualTo(6));
+            Assert.That(client.TryGetConnectionStats(0, out var clientStats), Is.True);
+            Assert.That(server.TryGetConnectionStats(peer, out var serverStats), Is.True);
+
+            Assert.That(clientStats.RttMs, Is.GreaterThanOrEqualTo(0f).And.LessThan(1000f));
+            Assert.That(serverStats.RttMs, Is.GreaterThan(0f).And.LessThan(1000f));
+            Assert.That(clientStats.JitterMs, Is.GreaterThanOrEqualTo(0f));
+            Assert.That(serverStats.JitterMs, Is.GreaterThanOrEqualTo(0f));
+            Assert.That(clientStats.PacketLossRate, Is.InRange(0f, 1f));
+            Assert.That(serverStats.PacketLossRate, Is.InRange(0f, 1f));
+            Assert.That(clientStats.BytesOutPerSec, Is.GreaterThan(0f));
+            Assert.That(serverStats.BytesInPerSec, Is.GreaterThan(0f));
+            Assert.That(clientStats.PacketsOutPerSec, Is.GreaterThan(0f));
+            Assert.That(serverStats.PacketsInPerSec, Is.GreaterThan(0f));
+        }
     }
 }

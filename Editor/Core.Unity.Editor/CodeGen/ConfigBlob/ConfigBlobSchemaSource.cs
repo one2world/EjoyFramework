@@ -18,8 +18,8 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
     /// 1) CSV 源表（<c>Assets/Configs/Source/*.csv</c>）：第 0 行字段名、第 1 行类型、第 2 行起数据，
     ///    直接复用 <see cref="ConfigTableSchema"/> 与 <see cref="CsvParser"/>。
     ///
-    /// 2) 运行时 TAB 表（<c>Assets/GameMain/DataTables/**/*.txt</c>）：以 <c>#</c> 开头的注释行 + TAB 数据行，
-    ///    与 <see cref="Core.DataTable.DataTableTextParser"/> 的约定一致。该格式**没有**类型行，因此：
+    /// 2) TAB 源表（<c>Assets/Configs/Tables/**/*.txt</c>）：以 <c>#</c> 开头的注释行 + TAB 数据行。
+    ///    该格式默认没有独立类型行，因此：
     ///    - 字段名取"最后一条列数与数据行一致的注释行"（现有表的惯例就是这么写的）；
     ///    - 类型由全量数据行推断（bool → int → long → float → string，取能容纳所有取值的最窄类型）；
     ///    - 若某条注释行以 <c>#@types</c> 开头，则其余列被当作显式类型行，跳过推断。

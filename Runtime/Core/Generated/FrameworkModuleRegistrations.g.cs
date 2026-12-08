@@ -13,7 +13,6 @@ namespace EjoyFramework.Core.Generated
             global::EjoyFramework.Core.Framework.RegisterFactory(typeof(global::EjoyFramework.Core.Config.IConfigManager), static () => new global::EjoyFramework.Core.Config.ConfigManager());
             global::EjoyFramework.Core.Framework.RegisterFactory(typeof(global::EjoyFramework.Core.Coroutines.ICoroutineManager), static () => new global::EjoyFramework.Core.Coroutines.CoroutineManager());
             global::EjoyFramework.Core.Framework.RegisterFactory(typeof(global::EjoyFramework.Core.DataNode.IDataNodeManager), static () => new global::EjoyFramework.Core.DataNode.DataNodeManager());
-            global::EjoyFramework.Core.Framework.RegisterFactory(typeof(global::EjoyFramework.Core.DataTable.IDataTableManager), static () => new global::EjoyFramework.Core.DataTable.DataTableManager());
             global::EjoyFramework.Core.Framework.RegisterFactory(typeof(global::EjoyFramework.Core.Debugger.IDebuggerManager), static () => new global::EjoyFramework.Core.Debugger.DebuggerManager());
             global::EjoyFramework.Core.Framework.RegisterFactory(typeof(global::EjoyFramework.Core.Diagnostics.ICrashManager), static () => new global::EjoyFramework.Core.Diagnostics.CrashManager());
             global::EjoyFramework.Core.Framework.RegisterFactory(typeof(global::EjoyFramework.Core.Diagnostics.IDiagnosticsManager), static () => new global::EjoyFramework.Core.Diagnostics.DiagnosticsManager());

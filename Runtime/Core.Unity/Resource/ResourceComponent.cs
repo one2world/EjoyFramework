@@ -51,6 +51,10 @@ namespace EjoyFramework.Core.Unity
         [Tooltip("Awake 后是否自动 InitializeAsync（关闭则由 Procedure 决定时机）")]
         private bool m_AutoInitializeOnStart = false;
 
+        [SerializeField]
+        [Tooltip("强制同步加载开关：开启后 AssetBundle 与资产在调用栈内同步完成加载（用于确定性调用栈追踪或同步关卡加载）")]
+        private bool m_ForceSynchronousLoad = false;
+
         private IResourceManager m_ResourceManager;
         private IResourceLoader m_Loader;
         private bool m_InitTriggered;
@@ -64,6 +68,44 @@ namespace EjoyFramework.Core.Unity
         public int LoadedAssetCount { get { return m_ResourceManager != null ? m_ResourceManager.LoadedAssetCount : 0; } }
         public int LoadingTaskCount { get { return m_ResourceManager != null ? m_ResourceManager.LoadingTaskCount : 0; } }
         public int CachedAssetCount { get { return m_ResourceManager != null ? m_ResourceManager.CachedAssetCount : 0; } }
+
+        /// <summary>
+        /// 强制同步加载开关：控制底层 ResourceManager 与 AssetBundleLoader 在同步模式与默认异步协程模式间切换。
+        /// </summary>
+        public bool ForceSynchronousLoad
+        {
+            get { return m_ResourceManager != null ? m_ResourceManager.ForceSynchronousLoad : m_ForceSynchronousLoad; }
+            set
+            {
+                m_ForceSynchronousLoad = value;
+                if (m_ResourceManager != null) m_ResourceManager.ForceSynchronousLoad = value;
+            }
+        }
+
+        /// <summary>
+        /// 当前资源模块底层是否处于同步完成模式（EditorSimulation 恒为 true；AssetBundle 取决于 ForceSynchronousLoad）。
+        /// </summary>
+        public bool IsSynchronousExecution
+        {
+            get { return m_ResourceManager != null && m_ResourceManager.IsSynchronousExecution; }
+        }
+
+        /// <summary>
+        /// Bundle 引用计数归零后的延迟卸载秒数（仅 AssetBundle 模式有效）。
+        /// </summary>
+        public float BundleUnloadDelay
+        {
+            get { var l = m_Loader as AssetBundleLoader; return l != null ? l.BundleUnloadDelay : m_BundleUnloadDelay; }
+            set { m_BundleUnloadDelay = Mathf.Max(0f, value); var l = m_Loader as AssetBundleLoader; if (l != null) l.BundleUnloadDelay = m_BundleUnloadDelay; }
+        }
+
+        /// <summary>
+        /// 挂载或卸载外部独立的资源生命周期诊断观察者（框架与外部 Profiler SDK 零耦合）。
+        /// </summary>
+        public void SetDiagnosticObserver(IResourceDiagnosticObserver observer)
+        {
+            if (m_ResourceManager != null) m_ResourceManager.SetDiagnosticObserver(observer);
+        }
 
         protected override void Awake()
         {
@@ -99,6 +141,7 @@ namespace EjoyFramework.Core.Unity
             m_ResourceManager.SetReadWritePath(m_ReadWriteBundleRoot);
             if (!string.IsNullOrEmpty(m_CurrentVariant)) m_ResourceManager.SetCurrentVariant(m_CurrentVariant);
             m_ResourceManager.SetMode(m_ResourceMode);
+            m_ResourceManager.ForceSynchronousLoad = m_ForceSynchronousLoad;
 
             m_Loader = CreateLoader(m_ResourceMode);
             if (m_Loader != null) m_ResourceManager.SetLoader(m_Loader);
@@ -296,30 +339,52 @@ namespace EjoyFramework.Core.Unity
 
             if (manifestRequired || File.Exists(chosen))
             {
-                yield return LoadManifestRoutine(chosen, json =>
+                if (m_ForceSynchronousLoad && !IsUriLikePath(chosen) && File.Exists(chosen))
                 {
-                    if (string.IsNullOrEmpty(json))
+                    string syncJson = null;
+                    try { syncJson = File.ReadAllText(chosen); }
+                    catch (Exception ex) { error = "Manifest sync read failed: " + ex.Message; }
+                    if (error == null)
                     {
-                        if (manifestRequired)
+                        if (string.IsNullOrEmpty(syncJson))
                         {
-                            error = "AssetBundle manifest missing at '" + chosen + "'. " +
-                                    "Run EjoyFramework.Core > Build > Build AssetBundles (or Build All) before starting a player build.";
+                            if (manifestRequired) error = "AssetBundle manifest missing at '" + chosen + "'.";
                         }
-                        return;
+                        else
+                        {
+                            try { manifest = JsonUtility.FromJson<AssetManifest>(syncJson); }
+                            catch (Exception ex) { error = "Manifest parse failed: " + ex.Message; }
+                            if (error == null && manifestRequired && (manifest == null || manifest.Bundles == null || manifest.Bundles.Count == 0))
+                            {
+                                error = "AssetBundle manifest at '" + chosen + "' is EMPTY (0 bundles).";
+                            }
+                        }
                     }
-                    try { manifest = JsonUtility.FromJson<AssetManifest>(json); }
-                    catch (Exception ex) { error = "Manifest parse failed: " + ex.Message; return; }
-
-                    // Detect "manifest file exists but is empty / unserializable" — would otherwise
-                    // present as 'Asset not in manifest' errors deep in load callbacks with no
-                    // actionable hint. Required-mode loaders refuse to start with an empty manifest.
-                    if (manifestRequired && (manifest == null || manifest.Bundles == null || manifest.Bundles.Count == 0))
+                }
+                else
+                {
+                    yield return LoadManifestRoutine(chosen, json =>
                     {
-                        error = "AssetBundle manifest at '" + chosen + "' is EMPTY (0 bundles). " +
-                                "The shipped build either skipped the AB step or wrote an unserializable manifest. " +
-                                "Run EjoyFramework.Core > Build > Build AssetBundles (or Build All), then rebuild the player.";
-                    }
-                });
+                        if (string.IsNullOrEmpty(json))
+                        {
+                            if (manifestRequired)
+                            {
+                                error = "AssetBundle manifest missing at '" + chosen + "'. " +
+                                        "Run EjoyFramework.Core > Build > Build AssetBundles (or Build All) before starting a player build.";
+                            }
+                            return;
+                        }
+                        try { manifest = JsonUtility.FromJson<AssetManifest>(json); }
+                        catch (Exception ex) { error = "Manifest parse failed: " + ex.Message; return; }
+
+                        if (manifestRequired && (manifest == null || manifest.Bundles == null || manifest.Bundles.Count == 0))
+                        {
+                            error = "AssetBundle manifest at '" + chosen + "' is EMPTY (0 bundles). " +
+                                    "The shipped build either skipped the AB step or wrote an unserializable manifest. " +
+                                    "Run EjoyFramework.Core > Build > Build AssetBundles (or Build All), then rebuild the player.";
+                        }
+                    });
+                }
             }
 
             if (error != null)

@@ -104,5 +104,10 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <param name="localTimeSec">当前本地时间（秒）。</param>
         /// <param name="into">装载结果的列表，调用前会被清空；不可为 null。</param>
         void GetInterpolatedEntities(double localTimeSec, List<EntitySnapshot> into);
+
+        /// <summary>
+        /// 查询本机与服务器连接的实时传输层诊断指标（RTT、抖动、丢包率与每秒收发速率）。
+        /// </summary>
+        bool TryGetConnectionStats(out NetConnectionStats stats);
     }
 }

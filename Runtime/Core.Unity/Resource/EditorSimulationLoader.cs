@@ -24,14 +24,17 @@ namespace EjoyFramework.Core.Unity.Resource
     ///   - UnloadAsset：编辑期 AssetDatabase 加载的资产由 Editor 引用持有，无需手动卸载（noop）
     ///   - 引用计数：编辑器模式不做计数（与 AB Loader 行为不一致，仅用于功能性验证而非生命周期校验）
     /// </summary>
-    public sealed class EditorSimulationLoader : IResourceLoader
+    public sealed class EditorSimulationLoader : IResourceLoader, ISynchronousResourceLoader
     {
         private const string CoroutineTag = "EditorSimulationLoader";
         private readonly ICoroutineManager m_Coroutine;
         private readonly Dictionary<string, AssetInfo> m_Assets = new Dictionary<string, AssetInfo>(StringComparer.Ordinal);
+        private readonly Dictionary<UnityEngine.Object, (string Name, int RefCount)> m_RefCounts = new Dictionary<UnityEngine.Object, (string, int)>();
         private bool m_Initialized;
         private int m_LoadingTaskCount;
         private int m_LoadedAssetCount;
+        private bool m_ForceSynchronousLoad = true;
+        private IResourceDiagnosticObserver m_Observer;
 
         public EditorSimulationLoader(ICoroutineManager coroutine)
         {
@@ -44,6 +47,9 @@ namespace EjoyFramework.Core.Unity.Resource
         public int LoadedBundleCount { get { return 0; } }
         public int LoadedAssetCount { get { return m_LoadedAssetCount; } }
         public int LoadingTaskCount { get { return m_LoadingTaskCount; } }
+        public bool ForceSynchronousLoad { get { return m_ForceSynchronousLoad; } set { m_ForceSynchronousLoad = value; } }
+        public bool IsSynchronousExecution { get { return true; } }
+        public void SetDiagnosticObserver(IResourceDiagnosticObserver observer) { m_Observer = observer; }
 
         public void Initialize(string readOnlyPath, string readWritePath, string currentVariant,
             AssetManifest manifest, Action onComplete, Action<string> onFailure)
@@ -129,6 +135,11 @@ namespace EjoyFramework.Core.Unity.Resource
             }
 
             m_LoadedAssetCount++;
+            bool existed = m_RefCounts.TryGetValue(asset, out var cur);
+            int nextRef = existed ? cur.RefCount + 1 : 1;
+            m_RefCounts[asset] = (assetName, nextRef);
+            m_Observer?.OnAssetLoaded(assetName, asset, "EditorAssetDatabase", nextRef, existed, true);
+
             var success = callbacks.LoadAssetSuccessCallback;
             if (success != null)
             {
@@ -172,6 +183,13 @@ namespace EjoyFramework.Core.Unity.Resource
         {
             // 编辑期 AssetDatabase 加载的资产由 Unity 自身管理，无需主动卸载
             if (asset != null) m_LoadedAssetCount = Math.Max(0, m_LoadedAssetCount - 1);
+            if (asset is UnityEngine.Object uo && m_RefCounts.TryGetValue(uo, out var cur))
+            {
+                int rem = Math.Max(0, cur.RefCount - 1);
+                if (rem <= 0) m_RefCounts.Remove(uo);
+                else m_RefCounts[uo] = (cur.Name, rem);
+                m_Observer?.OnAssetUnloaded(cur.Name, uo, "EditorAssetDatabase", rem);
+            }
         }
 
         public void UnloadUnusedAssets(bool performGCCollect)
@@ -181,11 +199,13 @@ namespace EjoyFramework.Core.Unity.Resource
                 Resources.UnloadUnusedAssets();
                 GC.Collect();
             }
+            m_Observer?.OnUnloadUnusedAssets(performGCCollect);
         }
 
         public void Shutdown()
         {
             m_Assets.Clear();
+            m_RefCounts.Clear();
             m_LoadedAssetCount = 0;
             m_LoadingTaskCount = 0;
             m_Initialized = false;

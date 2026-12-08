@@ -5,6 +5,7 @@
 
 using System;
 using EjoyFramework.Core.Sound;
+using EjoyFramework.Core.Streaming;
 using UnityEngine;
 using UnityEngine.Audio;
 
@@ -113,6 +114,55 @@ namespace EjoyFramework.Core.Unity
         public int PlaySound(string assetName, string groupName, int priority, PlaySoundParams p, object userData)
         {
             return m_SoundManager.PlaySound(assetName, groupName, priority, p, userData);
+        }
+
+        public int PlaySoundClip(AudioClip clip, string groupName, int priority = 0, PlaySoundParams p = null, object userData = null)
+        {
+            return m_SoundManager.PlaySoundClip(clip, groupName, priority, p, userData);
+        }
+
+        public bool UpdateSoundPosition(int serialId, Vector3 position)
+        {
+            return m_SoundManager.UpdateSoundPosition(serialId, new Vector3Lite(position.x, position.y, position.z));
+        }
+
+        public bool UpdateSoundPosition(int serialId, Vector3Lite position)
+        {
+            return m_SoundManager.UpdateSoundPosition(serialId, position);
+        }
+
+        public bool AttachSoundToTransform(int serialId, Transform target, Vector3 localOffset = default)
+        {
+            return m_Helper != null && m_Helper.AttachSoundToTransform(serialId, target, localOffset);
+        }
+
+        public bool IsSoundActive(int serialId)
+        {
+            return m_Helper != null && m_Helper.IsSoundActive(serialId);
+        }
+
+        /// <summary>
+        /// 播放配置化 <see cref="SoundEventAsset"/>（自动应用随机切片、随机音量/音调、3D 衰减、冷却与最大并发控制）。
+        /// </summary>
+        public int PlayEvent(SoundEventAsset soundEvent, Vector3 worldPosition = default, object userData = null)
+        {
+            if (soundEvent == null || m_SoundManager == null) return 0;
+            return soundEvent.Play(m_SoundManager, m_Helper, worldPosition, null, userData);
+        }
+
+        /// <summary>
+        /// 播放配置化 <see cref="SoundEventAsset"/> 并将声源自动跟随绑定到目标 <see cref="Transform"/>。
+        /// </summary>
+        public int PlayEventAttached(SoundEventAsset soundEvent, Transform followTarget, Vector3 localOffset = default, object userData = null)
+        {
+            if (soundEvent == null || m_SoundManager == null) return 0;
+            Vector3 initialPos = followTarget != null ? followTarget.TransformPoint(localOffset) : localOffset;
+            int serialId = soundEvent.Play(m_SoundManager, m_Helper, initialPos, null, userData);
+            if (serialId > 0 && followTarget != null)
+            {
+                AttachSoundToTransform(serialId, followTarget, localOffset);
+            }
+            return serialId;
         }
 
         public bool StopSound(int serialId, float fadeOut = 0f)

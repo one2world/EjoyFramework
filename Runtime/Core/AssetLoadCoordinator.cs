@@ -10,7 +10,7 @@ using EjoyFramework.Core.Resource;
 namespace EjoyFramework.Core
 {
     /// <summary>
-    /// 资源加载协调器：抽取 Config / DataTable / Localization 三个数据模块共享的
+    /// 资源加载协调器：抽取 Config / Localization 数据模块共享的
     /// “LoadXxx → ResourceManager 异步加载 → Helper 解析 → 入库 → 触发成功/失败事件” 脚手架。
     ///
     /// 职责：

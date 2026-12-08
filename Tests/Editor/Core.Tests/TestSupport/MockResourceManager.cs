@@ -148,6 +148,10 @@ namespace EjoyFramework.Tests.TestSupport
             return asset;
         }
 
+        public bool ForceSynchronousLoad { get; set; }
+        public bool IsSynchronousExecution => !Async || ForceSynchronousLoad;
+        public void SetDiagnosticObserver(IResourceDiagnosticObserver observer) { }
+
         // ===== 异步 flush =====
 
         /// <summary>

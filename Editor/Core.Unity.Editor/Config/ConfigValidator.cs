@@ -105,12 +105,24 @@ namespace EjoyFramework.Core.Unity.Editor.Config
                     if (!long.TryParse(cell, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
                         return "[" + tableName + " row " + lineNo + "] column '" + col.Name + "' not long: '" + cell + "'";
                     break;
+                case "short":
+                    if (!short.TryParse(cell, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                        return "[" + tableName + " row " + lineNo + "] column '" + col.Name + "' not short: '" + cell + "'";
+                    break;
+                case "byte":
+                    if (!byte.TryParse(cell, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                        return "[" + tableName + " row " + lineNo + "] column '" + col.Name + "' not byte: '" + cell + "'";
+                    break;
                 case "float":
                     if (!float.TryParse(cell, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
                         return "[" + tableName + " row " + lineNo + "] column '" + col.Name + "' not float: '" + cell + "'";
                     break;
+                case "double":
+                    if (!double.TryParse(cell, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                        return "[" + tableName + " row " + lineNo + "] column '" + col.Name + "' not double: '" + cell + "'";
+                    break;
                 case "bool":
-                    if (!bool.TryParse(cell, out _))
+                    if (!bool.TryParse(cell != null ? cell.Trim() : cell, out _))
                         return "[" + tableName + " row " + lineNo + "] column '" + col.Name + "' not bool: '" + cell + "'";
                     break;
                 case "reference":

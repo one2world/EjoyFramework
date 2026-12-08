@@ -25,7 +25,7 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
     /// concurrently. Unexpected codec exceptions propagate, leaving success outputs reset.
     /// This does not authenticate, apply to a World, or establish a commit/ack transaction.
     /// </remarks>
-    public readonly struct ComponentSnapshotFrameCodec<TState, TCodec>
+    public readonly partial struct ComponentSnapshotFrameCodec<TState, TCodec>
         where TState : unmanaged
         where TCodec : struct, IComponentStateCodec<TState>
     {

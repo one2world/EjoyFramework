@@ -11,12 +11,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
     /// Reliable messages use stop-and-wait with fragmentation and retransmission; snapshots can use
     /// an independent sequenced channel. Session nonces reject stale traffic, not authenticate users.
     /// No encryption or Internet congestion control is provided.</summary>
-    public sealed partial class UdpNetTransport : IBudgetedNetTransport, IDisposable
+    public sealed partial class UdpNetTransport : IBudgetedNetTransport, INetDiagnosticsTransport, IDisposable
     {
         public const int MaximumMessageBytes = 65536;
         internal const int HeaderBytes = 40, FragmentBytes = 1100;
         private const uint Magic = 0x554A5945;
-        private enum Kind : byte { Hello = 1, Challenge, Confirm, Ready, Data, Ack, Ping, Bye }
+        private enum Kind : byte { Hello = 1, Challenge, Confirm, Ready, Data, Ack, Ping, Bye, Pong }
         private sealed class Assembly
         {
             public uint Sequence;
@@ -31,11 +31,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public IPEndPoint Endpoint;
             public ulong Nonce, Token;
             public bool Connected;
-            public double Seen, ControlSent = -1;
+            public double Seen, ControlSent = -1, HelloSent = -1;
             public uint SendReliable, ReceiveReliable, SendLoose, ReceiveLoose;
             public readonly Queue<Pending> Outgoing = new Queue<Pending>();
             public int OutgoingBytes;
             public Assembly Reliable, Loose;
+            public readonly PeerTelemetry Telemetry = new PeerTelemetry();
         }
         private struct Event { public Kind Kind; public int Id; public byte[] Data; }
         private readonly int m_Owner = Environment.CurrentManagedThreadId;
@@ -97,7 +98,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (!IPAddress.TryParse(host, out var address) || address.AddressFamily != AddressFamily.InterNetwork || port < 1 || port > 65535)
                 throw new ArgumentException("An IPv4 literal and valid destination port are required.");
             Open(0); IsClient = true; ClientState = NetConnectionState.Connecting;
-            m_Client = new Peer { Id = NextId(), Endpoint = new IPEndPoint(address, port), Nonce = RandomId(), Seen = Now };
+            double now = Now;
+            m_Client = new Peer { Id = NextId(), Endpoint = new IPEndPoint(address, port), Nonce = RandomId(), Seen = now, HelloSent = now };
+            m_Client.Telemetry.Reset(now);
             m_Peers.Add(m_Client.Id, m_Client); Control(m_Client, Kind.Hello);
         }
         private int NextId() { if (m_NextId == int.MaxValue) throw new InvalidOperationException("Connection ID space exhausted."); return ++m_NextId; }
@@ -196,15 +199,20 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 foreach (var peer in m_Scratch)
                 {
                     if (now - peer.Seen > m_Timeout) { Drop(peer, true); continue; }
-                    if (now - peer.ControlSent >= (peer.Connected ? Math.Min(0.25, m_Timeout / 4) : m_Retry))
+                    double pingInterval = peer.Telemetry.RttSampleCount == 0 ? Math.Min(0.02, m_Retry) : Math.Min(0.25, m_Timeout / 4);
+                    if (now - peer.ControlSent >= (peer.Connected ? pingInterval : m_Retry))
                     {
-                        if (peer.Connected) Control(peer, Kind.Ping);
-                        else if (IsClient) Control(peer, peer.Token == 0 ? Kind.Hello : Kind.Confirm);
+                        if (peer.Connected) SendPing(peer, now);
+                        else if (IsClient)
+                        {
+                            if (peer.Token == 0) peer.HelloSent = now;
+                            Control(peer, peer.Token == 0 ? Kind.Hello : Kind.Confirm);
+                        }
                     }
                     if (peer.Outgoing.Count > 0 && peer.Outgoing.Peek().FirstSent >= 0 && now - peer.Outgoing.Peek().FirstSent > m_Timeout)
                     { Drop(peer, true); continue; }
                     if (peer.Connected && peer.Outgoing.Count > 0 && now - peer.Outgoing.Peek().Sent >= m_Retry)
-                    { Retransmissions++; Transmit(peer, peer.Outgoing.Peek(), NetDeliveryMethod.ReliableOrdered); }
+                    { Retransmissions++; peer.Telemetry.RecordOutcome(false); Transmit(peer, peer.Outgoing.Peek(), NetDeliveryMethod.ReliableOrdered); }
                 }
             }
             finally { m_Polling = false; }

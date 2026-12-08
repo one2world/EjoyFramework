@@ -4,16 +4,17 @@
 //------------------------------------------------------------
 
 using NUnit.Framework;
+using EjoyFramework.Core.Blobs;
 using EjoyFramework.Core.Config;
-using EjoyFramework.Core.DataTable;
 using EjoyFramework.Core.Localization;
+using EjoyFramework.Core.Unity;
 using EjoyFramework.Tests.TestSupport;
+using UnityEngine;
 
 namespace EjoyFramework.Tests
 {
     /// <summary>
-    /// Phase 5.2 — 数据三件套加载链回归。
-    /// 直接验证 IConfigManager/ILocalizationManager/IDataTableManager 的 LoadXxx → Helper.ReadData → 入库 → 事件 链路。
+    /// 数据加载链回归：验证 IConfigManager / ILocalizationManager / ConfigBlobComponent 完整加载与释放闭环。
     /// </summary>
     public class DataTrioLoadingTests
     {
@@ -188,80 +189,56 @@ namespace EjoyFramework.Tests
             Assert.IsNotNull(err);
         }
 
-        // ===== DataTable =====
+        // ===== ConfigBlobComponent =====
 
-        private sealed class FakeRow : IDataRow
+        private static byte[] BuildSampleItemsBlob(out ulong schemaHash)
         {
-            public int Id { get; private set; }
-            public string Value { get; private set; }
-            public bool ParseDataRow(string s, object ud)
+            schemaHash = 0x123456789ABCDEF0UL;
+            var writer = new ConfigBlobWriter(schemaHash);
+            writer.BeginTable("Items", 8);
+            int r0 = writer.AddRow(1);
+            writer.SetInt32(r0, 0, 1);
+            writer.SetString(r0, 4, "one");
+            int r1 = writer.AddRow(2);
+            writer.SetInt32(r1, 0, 2);
+            writer.SetString(r1, 4, "two");
+            writer.EndTable();
+            return writer.Build();
+        }
+
+        [Test]
+        public void ConfigBlobComponent_OpenFromBytes_SwapsAndReleasesPreviousBlob()
+        {
+            var go = new GameObject("ConfigBlobHost");
+            try
             {
-                var c = s.Split('\t');
-                if (c.Length < 2) return false;
-                if (!int.TryParse(c[0], out int id)) return false;
-                Id = id; Value = c[1];
-                return true;
-            }
-        }
+                var comp = go.AddComponent<ConfigBlobComponent>();
+                byte[] bytesA = BuildSampleItemsBlob(out ulong hashA);
+                ConfigBlob reloaded = null;
+                comp.BlobReloaded += b => reloaded = b;
 
-        private sealed class StringTableHelper : IDataTableHelper
-        {
-            public bool ReadData<T>(IDataTable<T> table, string a, object asset, object ud) where T : class, IDataRow, new()
-                => ParseData<T>(table, (string)asset, ud);
-            public bool ParseData<T>(IDataTable<T> table, string text, object ud) where T : class, IDataRow, new()
+                ConfigBlob first = comp.OpenFromBytes(bytesA, hashA);
+                Assert.IsTrue(comp.IsLoaded);
+                Assert.AreSame(first, reloaded);
+                Assert.AreEqual(1, comp.TableCount);
+                Assert.IsTrue(comp.TryGetTable("Items", out ConfigTableView view));
+                Assert.AreEqual(2, view.RowCount);
+                Assert.AreEqual("two", first.ReadString(view.FindRowOffset(2) + 4).ToString());
+
+                byte[] bytesB = BuildSampleItemsBlob(out ulong hashB);
+                ConfigBlob second = comp.OpenFromBytes(bytesB, hashB);
+                Assert.AreSame(second, comp.Current);
+                Assert.AreEqual(0, first.ReferenceCount, "Swapping ConfigBlob must release previous native source.");
+
+                comp.Unload();
+                Assert.IsFalse(comp.IsLoaded);
+                Assert.AreEqual(0, second.ReferenceCount);
+            }
+            finally
             {
-                if (text == null) return false;
-                foreach (var line in text.Split('\n'))
-                {
-                    var s = line.TrimEnd();
-                    if (s.Length == 0 || s[0] == '#') continue;
-                    table.AddDataRow(line, ud);
-                }
-                return true;
+                Object.DestroyImmediate(go);
+                EjoyFramework.Core.Framework.Shutdown();
             }
-            public void ReleaseDataAsset(object a) { }
-        }
-
-        [Test]
-        public void DataTable_LoadDataTable_PopulatesAndFiresSuccess()
-        {
-            var res = new MockResourceManager { AssetFactory = _ => "1\tone\n2\ttwo\n3\tthree" };
-            var dm = new DataTableManager(res);
-            dm.SetDataTableHelper(new StringTableHelper());
-
-            string ok = null;
-            dm.LoadDataTableSuccess += (s, e) => ok = e.DataTableAssetName;
-
-            dm.LoadDataTable<FakeRow>("DT/Items.txt", 0, null);
-
-            Assert.AreEqual("DT/Items.txt", ok);
-            var table = dm.GetDataTable<FakeRow>();
-            Assert.IsNotNull(table);
-            Assert.AreEqual(3, table.Count);
-            Assert.AreEqual("two", table.GetDataRow(2).Value);
-        }
-
-        [Test]
-        public void DataTable_LoadDataTable_LoadFailure_FiresFailure()
-        {
-            var res = new MockResourceManager { SyncSucceed = false };
-            var dm = new DataTableManager(res);
-            dm.SetDataTableHelper(new StringTableHelper());
-
-            string err = null;
-            dm.LoadDataTableFailure += (s, e) => err = e.ErrorMessage;
-            dm.LoadDataTable<FakeRow>("DT/Bad.txt", 0, null);
-            Assert.IsNotNull(err);
-        }
-
-        [Test]
-        public void DataTable_ParseDataTable_InMemory_Works()
-        {
-            var dm = new DataTableManager(new MockResourceManager());
-            dm.SetDataTableHelper(new StringTableHelper());
-
-            Assert.IsTrue(dm.ParseDataTable<FakeRow>("10\tten\n20\ttwenty", null));
-            Assert.AreEqual(2, dm.GetDataTable<FakeRow>().Count);
         }
     }
 }

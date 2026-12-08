@@ -445,14 +445,29 @@ namespace EjoyFramework.GamePlay.Netcode.Session
 
             m_SnapshotBuffer.Add(world);
 
-            // 2) 喂网络时钟：以快照携带的服务器时间与当前本地时间估计偏移（回环 RTT≈0）。
-            m_Clock.OnServerTimeReceived(message.ServerTimeSec, m_LastLocalTimeSec, 0d);
+            // 2) 喂网络时钟：若底层传输提供实时 RTT，折算秒级往返时延补偿单向网络延迟；回环传输 RTT=0。
+            double rttSec = 0d;
+            if (m_Transport is INetDiagnosticsTransport diag && diag.TryGetConnectionStats(0, out var netStats) && netStats.RttMs > 0f)
+            {
+                rttSec = netStats.RttMs * 0.001d;
+            }
+            m_Clock.OnServerTimeReceived(message.ServerTimeSec, m_LastLocalTimeSec, rttSec);
 
             // 3) 和解本地预测：若快照含本地实体，用其权威状态 + 服务器已处理输入序号纠正预测。
             if (hasLocal && m_Prediction != null)
             {
                 m_Prediction.Reconcile(authoritativeLocalState, message.LastProcessedInputSequence);
             }
+        }
+
+        public bool TryGetConnectionStats(out NetConnectionStats stats)
+        {
+            stats = default;
+            if (!(m_Transport is INetDiagnosticsTransport diag))
+            {
+                return false;
+            }
+            return diag.TryGetConnectionStats(0, out stats);
         }
 
         private static float[] CopyValues(float[] source)

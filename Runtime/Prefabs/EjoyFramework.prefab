@@ -326,7 +326,7 @@ GameObject:
   - component: {fileID: 9125784971555450093}
   - component: {fileID: 1128193694354919279}
   m_Layer: 0
-  m_Name: DataTable
+  m_Name: ConfigBlob
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -356,7 +356,7 @@ MonoBehaviour:
   m_GameObject: {fileID: 1952955037186258620}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: e5ea621175d3b754788b9806925f6a28, type: 3}
+  m_Script: {fileID: 11500000, guid: 4d357e68f97a44cb56c345577de8f90a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
 --- !u!1 &2123871217287053703

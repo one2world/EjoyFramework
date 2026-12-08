@@ -12,9 +12,9 @@ using UnityEngine;
 namespace EjoyFramework.Core.Unity.Editor.CodeGen
 {
     /// <summary>
-    /// 配置表二进制（ConfigBlob）代码生成器 —— 框架第 7 条 codegen 线。
+    /// 配置表二进制（ConfigBlob）代码生成器 —— 框架统一配置表代码生成管线。
     ///
-    /// 输入：配置表源文件（<c>Assets/GameMain/DataTables/**/*.txt</c> 的 TAB 表，或 <c>Assets/Configs/Source/*.csv</c>），
+    /// 输入：配置表源文件（<c>Assets/Configs/Source/*.csv</c> 或 <c>Assets/Configs/Tables/**/*.txt</c>），
     /// 由 <see cref="ConfigBlobSchemaSource"/> 统一读成 schema + 数据行，再由 <see cref="ConfigBlobLayout"/> 编译成二进制布局。
     ///
     /// 输出两半，共用同一份布局常量，因此写侧与读侧天然同源：
@@ -26,8 +26,6 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
     /// <item>Builder（编辑器）：<c>Assets/Editor/Generated/ConfigBlob/</c>
     ///   —— 每表一个 <c>XxxSourceRow</c> + <c>XxxTableBuilder</c>（文本解析 → 按同一批常量写二进制）。</item>
     /// </list>
-    ///
-    /// 本生成器不触碰现有 DataTable 运行时路径，是并行的新链路。
     /// </summary>
     public sealed class ConfigBlobGenerator : ICodeGenerator
     {
@@ -51,8 +49,11 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
         /// <summary>运行时容器所在命名空间（生成代码 using 它）。</summary>
         public const string ContainerNamespace = "EjoyFramework.Core.Blobs";
 
-        /// <summary>默认扫描的 TAB 表根目录（递归）。</summary>
-        public const string DefaultTableRoot = "Assets/GameMain/DataTables";
+        /// <summary>默认扫描的配置表根目录（递归）。</summary>
+        public const string DefaultTableRoot = "Assets/Configs/Tables";
+
+        /// <summary>默认扫描的策划 CSV 源表目录（递归）。</summary>
+        public const string DefaultCsvSourceRoot = "Assets/Configs/Source";
 
         /// <summary>schema 常量类名。</summary>
         public const string SchemaClassName = "ConfigBlobSchema";
@@ -366,9 +367,11 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
             cb.EndBlock();
             cb.BlankLine();
 
-            cb.Line("/// <summary>定位某表的源文件：优先 sourceDirectory/表名.txt，否则用生成时记录的路径。</summary>");
+            cb.Line("/// <summary>定位某表的源文件：优先 sourceDirectory/表名(.csv|.txt)，否则用生成时记录的路径。</summary>");
             cb.BeginBlock("private static string ResolveSource(string sourceDirectory, string tableName, string recordedPath)");
             cb.BeginBlock("if (!string.IsNullOrEmpty(sourceDirectory))");
+            cb.Line("string csvCandidate = Path.Combine(sourceDirectory, tableName + \".csv\");");
+            cb.Line("if (File.Exists(csvCandidate)) return csvCandidate;");
             cb.Line("string candidate = Path.Combine(sourceDirectory, tableName + \".txt\");");
             cb.Line("if (File.Exists(candidate)) return candidate;");
             cb.EndBlock();
@@ -429,13 +432,28 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
             return cb;
         }
 
+        /// <summary>
+        /// 扫描工程默认配置源表目录（<see cref="DefaultCsvSourceRoot"/> 与 <see cref="DefaultTableRoot"/>）下的全部 <c>*.csv</c> 与 <c>*.txt</c>。
+        /// </summary>
+        public static string[] DiscoverProjectTableSources()
+        {
+            var results = new List<string>();
+            string[] roots = { DefaultCsvSourceRoot, DefaultTableRoot };
+            for (int r = 0; r < roots.Length; r++)
+            {
+                if (!Directory.Exists(roots[r])) continue;
+                string[] csvFiles = Directory.GetFiles(roots[r], "*.csv", SearchOption.AllDirectories);
+                for (int i = 0; i < csvFiles.Length; i++) results.Add(csvFiles[i].Replace('\\', '/'));
+                string[] txtFiles = Directory.GetFiles(roots[r], "*.txt", SearchOption.AllDirectories);
+                for (int i = 0; i < txtFiles.Length; i++) results.Add(txtFiles[i].Replace('\\', '/'));
+            }
+            results.Sort(StringComparer.Ordinal);
+            return results.ToArray();
+        }
+
         private static string[] DiscoverDefaultSources()
         {
-            if (!Directory.Exists(DefaultTableRoot)) return Array.Empty<string>();
-            string[] files = Directory.GetFiles(DefaultTableRoot, "*.txt", SearchOption.AllDirectories);
-            Array.Sort(files, StringComparer.Ordinal);
-            for (int i = 0; i < files.Length; i++) files[i] = files[i].Replace('\\', '/');
-            return files;
+            return DiscoverProjectTableSources();
         }
     }
 }

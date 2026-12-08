@@ -70,6 +70,8 @@ namespace EjoyFramework.Core.Unity
         };
 
         [Header("UIForm Registry (data-driven)")]
+        [Tooltip("推荐：引用独立的 UIFormCatalog.asset，避免多人新增界面修改启动场景引发冲突。")]
+        [SerializeField] private UIFormCatalog m_FormCatalog = null;
         [SerializeField] private UIFormDefConfig[] m_UIFormDefs = new UIFormDefConfig[0];
 
         private IUIManager m_UIManager;
@@ -137,6 +139,7 @@ namespace EjoyFramework.Core.Unity
         // ===== 高层 API =====
         public UIController Controller { get { return m_Controller; } }
         public UIFormRegistry Registry { get { return m_Registry; } }
+        public UIFormCatalog FormCatalog { get { return m_FormCatalog; } set { m_FormCatalog = value; } }
         public MvvmRouteRegistry Routes { get { return m_RouteRegistry; } }
         public UIRouter Router { get { return m_Router; } }
 
@@ -172,20 +175,33 @@ namespace EjoyFramework.Core.Unity
         private void InitializeHighLevelApi()
         {
             m_Registry = new UIFormRegistry();
+            if (m_FormCatalog != null && m_FormCatalog.Forms != null)
+            {
+                var catalogForms = m_FormCatalog.Forms;
+                for (int i = 0; i < catalogForms.Count; i++)
+                {
+                    RegisterDefConfig(catalogForms[i]);
+                }
+            }
             if (m_UIFormDefs != null)
             {
                 foreach (UIFormDefConfig cfg in m_UIFormDefs)
                 {
-                    if (cfg == null || cfg.Id == 0 || string.IsNullOrEmpty(cfg.AssetPath)) continue;
-                    var def = new UIFormDef(cfg.Id, cfg.AssetPath, cfg.GroupName,
-                        cfg.Priority, cfg.PauseCoveredUIForm, cfg.Modal, cfg.AllowMultiple, cfg.Reusable);
-                    m_Registry.Register(def);
+                    RegisterDefConfig(cfg);
                 }
             }
 
             m_Controller = new UIController(m_UIManager, m_Registry);
             m_RouteRegistry = new MvvmRouteRegistry(m_Registry);
             m_Router = new UIRouter(m_Controller, m_RouteRegistry, false);
+        }
+
+        private void RegisterDefConfig(UIFormDefConfig cfg)
+        {
+            if (cfg == null || cfg.Id == 0 || string.IsNullOrEmpty(cfg.AssetPath)) return;
+            var def = new UIFormDef(cfg.Id, cfg.AssetPath, cfg.GroupName,
+                cfg.Priority, cfg.PauseCoveredUIForm, cfg.Modal, cfg.AllowMultiple, cfg.Reusable);
+            m_Registry.Register(def);
         }
 
         /// <summary>

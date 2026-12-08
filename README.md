@@ -56,7 +56,7 @@ The independently owned ECS worlds are documented in [Self-authored ECS](Runtime
 | Scene | Async scene load/unload |
 | Config | Key-value game configs |
 | Localization | Multi-language with PluralRules |
-| DataTable | Strongly-typed config tables (with code-gen from CSV) |
+| ConfigBlob | Zero-parse, zero-GC binary config tables (`.ejcb` + strong-typed reader/builder code-gen from CSV/TAB) |
 | DataNode | Hierarchical data tree |
 | Setting | Player settings (PlayerPrefs / encrypted file) |
 | Network | TCP channel + heartbeat + Packet/Rpc registry |
@@ -175,8 +175,8 @@ Single prefab brings up all 19 module components (on the `BaseComponent` root) A
 ├─ Scene                         SceneComponent
 ├─ Sound                         SoundComponent
 ├─ Config                        ConfigComponent
+├─ ConfigBlob                    ConfigBlobComponent
 ├─ Localization                  LocalizationComponent
-├─ DataTable                     DataTableComponent
 ├─ DataNode                      DataNodeComponent
 ├─ Setting                       SettingComponent
 ├─ Save                          SaveComponent

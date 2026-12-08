@@ -224,5 +224,151 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Sync
             Assert.That(count, Is.EqualTo(2));
             Assert.That(scratch, Is.EqualTo(records));
         }
+
+        private readonly struct LargeTestState : IEquatable<LargeTestState>
+        {
+            public readonly uint A, B, C, D, E, F;
+            public LargeTestState(uint a, uint b, uint c, uint d, uint e, uint f)
+            { A = a; B = b; C = c; D = d; E = e; F = f; }
+            public bool Equals(LargeTestState o) => A == o.A && B == o.B && C == o.C && D == o.D && E == o.E && F == o.F;
+        }
+
+        private readonly struct LargeFieldDeltaCodec : IComponentDeltaStateCodec<LargeTestState>
+        {
+            public ushort ComponentSchemaId => 0x2201;
+            public ushort CodecRevision => 1;
+            public uint StateBitCount => 192;
+
+            public bool TryWrite(ref EjoyFramework.GamePlay.Netcode.Messages.NetBitWriter writer, in LargeTestState s)
+            {
+                return writer.TryWriteBits(s.A, 32) && writer.TryWriteBits(s.B, 32) && writer.TryWriteBits(s.C, 32)
+                    && writer.TryWriteBits(s.D, 32) && writer.TryWriteBits(s.E, 32) && writer.TryWriteBits(s.F, 32);
+            }
+
+            public bool TryRead(ref EjoyFramework.GamePlay.Netcode.Messages.NetBitReader reader, out LargeTestState s)
+            {
+                s = default;
+                if (!reader.TryReadBits(32, out uint a) || !reader.TryReadBits(32, out uint b)
+                    || !reader.TryReadBits(32, out uint c) || !reader.TryReadBits(32, out uint d)
+                    || !reader.TryReadBits(32, out uint e) || !reader.TryReadBits(32, out uint f)) return false;
+                s = new LargeTestState(a, b, c, d, e, f);
+                return true;
+            }
+
+            public bool TryWriteDelta(ref EjoyFramework.GamePlay.Netcode.Messages.NetBitWriter writer,
+                in LargeTestState b, in LargeTestState c, out ulong mask, out uint bits)
+            {
+                mask = 0; bits = 0;
+                if (b.A != c.A) { mask |= 1UL << 0; if (!writer.TryWriteBits(c.A, 32)) return false; bits += 32; }
+                if (b.B != c.B) { mask |= 1UL << 1; if (!writer.TryWriteBits(c.B, 32)) return false; bits += 32; }
+                if (b.C != c.C) { mask |= 1UL << 2; if (!writer.TryWriteBits(c.C, 32)) return false; bits += 32; }
+                if (b.D != c.D) { mask |= 1UL << 3; if (!writer.TryWriteBits(c.D, 32)) return false; bits += 32; }
+                if (b.E != c.E) { mask |= 1UL << 4; if (!writer.TryWriteBits(c.E, 32)) return false; bits += 32; }
+                if (b.F != c.F) { mask |= 1UL << 5; if (!writer.TryWriteBits(c.F, 32)) return false; bits += 32; }
+                return true;
+            }
+
+            public bool TryReadDelta(ref EjoyFramework.GamePlay.Netcode.Messages.NetBitReader reader,
+                in LargeTestState b, ulong mask, out LargeTestState current)
+            {
+                current = default;
+                if ((mask & ~0x3FUL) != 0) return false;
+                uint va = b.A, vb = b.B, vc = b.C, vd = b.D, ve = b.E, vf = b.F;
+                if ((mask & (1UL << 0)) != 0 && !reader.TryReadBits(32, out va)) return false;
+                if ((mask & (1UL << 1)) != 0 && !reader.TryReadBits(32, out vb)) return false;
+                if ((mask & (1UL << 2)) != 0 && !reader.TryReadBits(32, out vc)) return false;
+                if ((mask & (1UL << 3)) != 0 && !reader.TryReadBits(32, out vd)) return false;
+                if ((mask & (1UL << 4)) != 0 && !reader.TryReadBits(32, out ve)) return false;
+                if ((mask & (1UL << 5)) != 0 && !reader.TryReadBits(32, out vf)) return false;
+                current = new LargeTestState(va, vb, vc, vd, ve, vf);
+                return true;
+            }
+        }
+
+        [Test]
+        public void BaselineDeltaOmitsUnchangedEntitiesAndReconstructsSpawnDespawnAndGenerationReplace()
+        {
+            var baseline = new ComponentStateRecord<SnapshotTestState>[20];
+            for (int i = 0; i < 20; i++)
+            {
+                baseline[i] = Record((uint)(i + 1), 1, i * 10, 1);
+            }
+
+            // Current tick: despawn id=2, modify id=5, replace generation on id=10, spawn id=25; 17 entities unchanged!
+            var currentList = new System.Collections.Generic.List<ComponentStateRecord<SnapshotTestState>>();
+            for (int i = 0; i < 20; i++)
+            {
+                uint id = (uint)(i + 1);
+                if (id == 2) continue;
+                if (id == 5) currentList.Add(Record(5, 1, 333, 4));
+                else if (id == 10) currentList.Add(Record(10, 2, -120, 1));
+                else currentList.Add(baseline[i]);
+            }
+            currentList.Add(Record(25, 1, 400, 5));
+            var current = currentList.ToArray();
+
+            var codec = Codec();
+            var proto = Header();
+            var fullHeader = new ComponentSnapshotHeader(proto.SessionEpoch, proto.WorldEpoch, 99, 120, 118, proto.ComponentSchemaId, proto.CodecRevision, proto.StateBitCount, (uint)current.Length);
+            var fullBuf = new byte[512];
+            var deltaBuf = new byte[512];
+
+            Assert.That(codec.TryEncode(in fullHeader, current, fullBuf, out int fullBytes, out _), Is.True);
+            Assert.That(codec.TryEncodeDelta(in fullHeader, baselineServerTick: 115, baseline, current, deltaBuf,
+                out var deltaHeader, out int deltaBytes, out var encodeErr), Is.True);
+            Assert.That(encodeErr, Is.EqualTo(ComponentSnapshotError.None));
+            Assert.That(deltaHeader.ChangedEntityCount, Is.EqualTo(3u));
+            Assert.That(deltaHeader.DespawnedEntityCount, Is.EqualTo(1u));
+            Assert.That(deltaBytes, Is.LessThan(fullBytes / 2), "Unchanged entities must consume 0 wire bytes in delta frames.");
+
+            var context = Context();
+            var reconstructed = new ComponentStateRecord<SnapshotTestState>[32];
+
+            // Wrong baseline tick must fail closed
+            Assert.That(codec.TryDecodeDelta(deltaBuf.AsSpan(0, deltaBytes), in context, expectedBaselineServerTick: 114,
+                baseline, reconstructed, out _, out int badCount, out var badErr), Is.False);
+            Assert.That(badErr, Is.EqualTo(ComponentSnapshotError.BaselineTickMismatch));
+            Assert.That(badCount, Is.Zero);
+
+            // Matching baseline tick reconstructs exact authoritative world
+            Assert.That(codec.TryDecodeDelta(deltaBuf.AsSpan(0, deltaBytes), in context, expectedBaselineServerTick: 115,
+                baseline, reconstructed, out var decodedHeader, out int outCount, out var decodeErr), Is.True);
+            Assert.That(decodeErr, Is.EqualTo(ComponentSnapshotError.None));
+            Assert.That(decodedHeader, Is.EqualTo(deltaHeader));
+            Assert.That(outCount, Is.EqualTo(current.Length));
+            Assert.That(reconstructed.AsSpan(0, outCount).ToArray(), Is.EqualTo(current));
+        }
+
+        [Test]
+        public void FieldMaskDeltaCodecCompressesSingleFieldChangeBelowFullStateRecord()
+        {
+            var codec = new ComponentSnapshotFrameCodec<LargeTestState, LargeFieldDeltaCodec>(new LargeFieldDeltaCodec());
+            var baseline = new[]
+            {
+                new ComponentStateRecord<LargeTestState>(new NetworkEntityKey(1, 1), new LargeTestState(10, 20, 30, 40, 50, 60)),
+                new ComponentStateRecord<LargeTestState>(new NetworkEntityKey(2, 1), new LargeTestState(1, 2, 3, 4, 5, 6)),
+            };
+            var current = new[]
+            {
+                new ComponentStateRecord<LargeTestState>(new NetworkEntityKey(1, 1), new LargeTestState(10, 999, 30, 40, 50, 60)),
+                baseline[1],
+            };
+            var header = new ComponentSnapshotHeader(1, 1, 7, 50, 49, 0x2201, 1, 192, 2);
+            var context = new ComponentSnapshotContext(1, 1, 0x2201, 1, 192);
+            var deltaBuf = new byte[256];
+
+            Assert.That(codec.TryEncodeDelta(in header, 48, baseline, current, deltaBuf, out var writtenHeader, out int bytesWritten, out var err), Is.True);
+            Assert.That(err, Is.EqualTo(ComponentSnapshotError.None));
+            Assert.That(writtenHeader.ChangedEntityCount, Is.EqualTo(1u));
+            // 56B header + 8B key + 1B mode + 12B maskHeader + 4B single field = 81B (< 56 + 8 + 1 + 24 = 89B full single record, << 112B full snapshot)
+            Assert.That(bytesWritten, Is.EqualTo(81));
+
+            var output = new ComponentStateRecord<LargeTestState>[4];
+            Assert.That(codec.TryDecodeDelta(deltaBuf.AsSpan(0, bytesWritten), in context, 48, baseline, output, out _, out int count, out var decErr), Is.True);
+            Assert.That(decErr, Is.EqualTo(ComponentSnapshotError.None));
+            Assert.That(count, Is.EqualTo(2));
+            Assert.That(output[0].State, Is.EqualTo(current[0].State));
+            Assert.That(output[1].State, Is.EqualTo(current[1].State));
+        }
     }
 }

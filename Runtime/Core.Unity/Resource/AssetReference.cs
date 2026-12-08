@@ -67,6 +67,18 @@ namespace EjoyFramework.Core.Unity
         }
 
         /// <summary>
+        /// 发起一次指定资产类型的异步加载并包装为 AssetReference。
+        /// </summary>
+        public static AssetReference Acquire(IResourceManager res, string assetName, Type assetType, int priority = 0, object userData = null)
+        {
+            if (res == null) throw new ArgumentNullException(nameof(res), "Resource manager is invalid.");
+            IAssetLoadHandle handle = assetType != null
+                ? res.LoadAssetWithHandle(assetName, assetType, priority, userData)
+                : res.LoadAssetWithHandle(assetName, priority, userData);
+            return new AssetReference(res, handle);
+        }
+
+        /// <summary>
         /// 释放资源引用：恰好一次卸载底层 asset（bool 守卫保证幂等；仅在 Asset != null 时执行）。
         /// 若加载尚未结束，先取消句柄；取消后晚到的资产由 ResourceManager 自行卸载。
         /// </summary>
@@ -99,9 +111,16 @@ namespace EjoyFramework.Core.Unity
     /// 用途：解决"GameObject 被销毁后业务忘记 UnloadAsset，导致材质/纹理常驻泄漏"的问题。
     /// 让资源在 GameObject 死亡时随之释放，无需业务手动追踪卸载时机。
     /// </summary>
+    [ExecuteAlways]
     public sealed class AutoReleaseAsset : MonoBehaviour
     {
         private AssetReference m_Reference;
+
+        /// <summary>当前是否持有待释放的资源引用。</summary>
+        public bool HasBoundReference
+        {
+            get { return m_Reference != null; }
+        }
 
         /// <summary>
         /// 绑定一个 AssetReference。若已绑定旧引用，会先释放旧引用再绑定新引用。
@@ -115,13 +134,21 @@ namespace EjoyFramework.Core.Unity
             m_Reference = reference;
         }
 
-        private void OnDestroy()
+        /// <summary>
+        /// 立即释放当前绑定的资源引用（幂等）。
+        /// </summary>
+        public void ReleaseNow()
         {
             if (m_Reference != null)
             {
                 m_Reference.Dispose();
                 m_Reference = null;
             }
+        }
+
+        private void OnDestroy()
+        {
+            ReleaseNow();
         }
     }
 }
