@@ -11,6 +11,7 @@
         "EjoyFramework.GamePlay.Units",
         "EjoyFramework.GamePlay.LiveOps",
         "EjoyFramework.GamePlay.Unity",
+        "EjoyFramework.GamePlay.Unity.Editor",
         "Unity.InputSystem",
         "Unity.InputSystem.TestFramework",
         "UnityEngine.TestRunner",
