@@ -55,7 +55,6 @@ namespace EjoyFramework.GamePlay.Unity.Combat
         private void Awake()
         {
             EnsureInitialized();
-            SetPhysicsActive(false, Vector3.zero, Vector3.zero);
         }
 
         private void Update()
@@ -95,6 +94,10 @@ namespace EjoyFramework.GamePlay.Unity.Combat
                     m_BodiesByBoneName.Add(rb.name, rb);
                 }
             }
+
+            // State starts as Inactive; enforce the matching kinematic/collider-off physics state on first
+            // initialization so the contract holds even when Awake has not run (inactive prefab, EditMode).
+            SetPhysicsActive(false, Vector3.zero, Vector3.zero);
         }
 
         public void BindPool(IObjectPool<RagdollPoolObject> pool)
@@ -340,7 +343,15 @@ namespace EjoyFramework.GamePlay.Unity.Combat
             var ragdoll = Target as PooledRagdollComponent;
             if (ragdoll != null && ragdoll.gameObject != null)
             {
-                UnityEngine.Object.Destroy(ragdoll.gameObject);
+                if (Application.isPlaying)
+                {
+                    UnityEngine.Object.Destroy(ragdoll.gameObject);
+                }
+                else
+                {
+                    // Pools can be released by editor tooling / EditMode tests, where Destroy is not allowed.
+                    UnityEngine.Object.DestroyImmediate(ragdoll.gameObject);
+                }
             }
             ReferencePool.Release(this);
         }

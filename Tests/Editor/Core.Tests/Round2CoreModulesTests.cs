@@ -156,6 +156,15 @@ namespace EjoyFramework.Tests
             // VM -> View
             vm.ResolutionIndex = 1;
             Assert.AreEqual(1, dropdown.value);
+
+            // Options shrink below the selected index: the clamped selection must be written back to the VM.
+            vm.ResolutionIndex = 3;
+            Assert.AreEqual(3, dropdown.value);
+            vm.Resolutions.RemoveAt(3);
+            vm.Resolutions.RemoveAt(2);
+            Assert.AreEqual(2, dropdown.options.Count);
+            Assert.AreEqual(1, dropdown.value);
+            Assert.AreEqual(1, vm.ResolutionIndex, "TwoWay binder must not leave the VM with an out-of-range index.");
         }
 
         [Test]
@@ -253,7 +262,17 @@ namespace EjoyFramework.Tests
             {
                 qm.AutoAdjust = false;
                 qm.DefineKnob(QualityKnobs.VSyncCount, "VSyncCount", new[] { 0f, 0f, 0f, 1f, 2f });
-                var applier = new UnityQualityApplier { ApplyRenderScale = false, ApplyTargetFrameRate = false };
+                var applier = new UnityQualityApplier
+                {
+                    ApplyRenderScale = false,
+                    ApplyTargetFrameRate = false,
+                    ApplyVSyncCount = true,
+                    ApplyAntiAliasing = true,
+                    ApplyAnisotropicMode = true,
+                };
+                Assert.IsFalse(new UnityQualityApplier().ApplyVSyncCount, "Display knobs must be opt-in by default.");
+                Assert.IsFalse(new UnityQualityApplier().ApplyAntiAliasing);
+                Assert.IsFalse(new UnityQualityApplier().ApplyAnisotropicMode);
                 qm.AddApplier(applier);
 
                 var profile = new DeviceProfile

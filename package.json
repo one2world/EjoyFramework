@@ -1,6 +1,6 @@
 {
   "name": "com.ejoy.framework",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "displayName": "EjoyFramework",
   "description": "A modular Unity 6 game framework with engine-agnostic Core and GamePlay assemblies, Unity-specific Core.Unity, Core.Jobs.Unity, and GamePlay.Unity adapters, plus Editor tooling.",
   "unity": "6000.4",

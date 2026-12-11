@@ -23,6 +23,7 @@ namespace EjoyFramework.Core.Unity
     {
         private static readonly HashSet<UILocalizedText> s_ActiveInstances = new HashSet<UILocalizedText>();
         private static readonly List<UILocalizedText> s_NotifyBuffer = new List<UILocalizedText>();
+        private static readonly Predicate<UILocalizedText> s_IsDestroyed = item => item == null;
 
         [SerializeField]
         [Tooltip("多语言字典 Key（可被 LocalizationKeyExtractor 自动从 Prefab 提取）")]
@@ -80,6 +81,8 @@ namespace EjoyFramework.Core.Unity
             {
                 if (item != null) s_NotifyBuffer.Add(item);
             }
+            // Prune destroyed instances whose OnDisable never ran (e.g. objects destroyed outside Play Mode).
+            s_ActiveInstances.RemoveWhere(s_IsDestroyed);
 
             for (int i = 0; i < s_NotifyBuffer.Count; i++)
             {
@@ -115,11 +118,19 @@ namespace EjoyFramework.Core.Unity
             s_ActiveInstances.Remove(this);
         }
 
+        private void OnDestroy()
+        {
+            s_ActiveInstances.Remove(this);
+        }
+
         /// <summary>
         /// 立即从 <see cref="ILocalizationManager"/> 查询当前 <see cref="Key"/> 并写入同节点的 TMP_Text 或 Legacy Text。
         /// </summary>
         public void Refresh()
         {
+            // Self-heal registration: components refreshed while active (including ones added without an
+            // OnEnable callback, such as editor tooling) must also receive language-change notifications.
+            if (isActiveAndEnabled) s_ActiveInstances.Add(this);
             if (string.IsNullOrEmpty(m_Key)) return;
 
             ILocalizationManager loc = Framework.GetModule<ILocalizationManager>();

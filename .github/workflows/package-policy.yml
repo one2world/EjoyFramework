@@ -17,6 +17,8 @@ jobs:
         run: dotnet test Tools~/Ecs/EjoyFramework.Core.Ecs.Tests.csproj --configuration Release
       - name: Test entity instance lifecycle
         run: dotnet test Tools~/Core/EjoyFramework.Core.Lifecycle.Tests.csproj --configuration Release
+      - name: Test engine-agnostic requirement suites (input, console, chat, matchmaking, 3C)
+        run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release
       - name: Test bounded tick codecs and sessions
         run: |
           dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Codec.Tests.csproj --configuration Release

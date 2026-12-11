@@ -48,9 +48,11 @@ namespace EjoyFramework.GamePlay.Tests
         [Test]
         public void ProceduralSkeletonDeformer_BindsFbxJsonAndSolvesUnclampedTwistFanAndTranslateScale()
         {
-            Assert.IsTrue(ProceduralSkeletonFbxPostprocessor.IsSupportedPropertyName("sampleGame_compData"));
-            Assert.IsTrue(ProceduralSkeletonFbxPostprocessor.IsSupportedPropertyName("ejoy_skeletonDeformer"));
-            Assert.IsFalse(ProceduralSkeletonFbxPostprocessor.IsSupportedPropertyName("unrelated_prop"));
+            Assert.IsTrue(ProceduralSkeletonFbxProperties.IsSupportedPropertyName("ejoy_skeletonDeformer", includeLegacyNames: false));
+            Assert.IsFalse(ProceduralSkeletonFbxProperties.IsSupportedPropertyName("sampleGame_compData", includeLegacyNames: false),
+                "FPSSample's property must not be claimed unless legacy aliases are explicitly enabled.");
+            Assert.IsTrue(ProceduralSkeletonFbxProperties.IsSupportedPropertyName("sampleGame_compData", includeLegacyNames: true));
+            Assert.IsFalse(ProceduralSkeletonFbxProperties.IsSupportedPropertyName("unrelated_prop", includeLegacyNames: true));
 
             var modelRoot = CreateTrackedRoot("HeroModel");
             var skeleton = CreateBone("Skeleton", modelRoot.transform, Vector3.zero);
@@ -192,6 +194,29 @@ namespace EjoyFramework.GamePlay.Tests
         }
 
         [Test]
+        public void TwoBoneIk_StraightTPoseArmWithoutPole_ReachesOffAxisAndOnAxisTargets()
+        {
+            var rootGo = CreateTrackedRoot("TPoseArmRig");
+            var upperArm = CreateBone("UpperArm", rootGo.transform, new Vector3(-0.2f, 1.5f, 0f));
+            var forearm = CreateBone("Forearm", upperArm, new Vector3(-0.30f, 0f, 0f));
+            var hand = CreateBone("Hand", forearm, new Vector3(-0.30f, 0f, 0f));
+
+            // Off-axis target with no pole: bend plane must come from the target direction.
+            Vector3 offAxis = upperArm.position + new Vector3(-0.30f, -0.10f, 0.35f);
+            TwoBoneIkAndFootGroundingSolver.SolveTwoBoneIk(upperArm, forearm, hand, offAxis, hand.rotation, 1f, 0f, null, 0f);
+            Assert.AreEqual(0f, Vector3.Distance(hand.position, offAxis), 1e-3f);
+
+            // Reset to a straight T-pose and pull the target straight in along the limb axis (fully colinear).
+            upperArm.localRotation = Quaternion.identity;
+            forearm.localRotation = Quaternion.identity;
+            Vector3 onAxis = upperArm.position + new Vector3(-0.40f, 0f, 0f);
+            TwoBoneIkAndFootGroundingSolver.SolveTwoBoneIk(upperArm, forearm, hand, onAxis, hand.rotation, 1f, 0f, null, 0f);
+            Assert.AreEqual(0f, Vector3.Distance(hand.position, onAxis), 1e-3f);
+            Assert.Greater(Vector3.Distance(forearm.position, upperArm.position + new Vector3(-0.30f, 0f, 0f)), 0.05f,
+                "Elbow must actually bend out of the limb axis.");
+        }
+
+        [Test]
         public void FootGroundingAndLandingSquash_AdaptsToUnevenStairsAndAbsorbsLandingImpact()
         {
             var charRoot = CreateTrackedRoot("CharacterGroundingRig");
@@ -314,6 +339,34 @@ namespace EjoyFramework.GamePlay.Tests
                 filter.Evaluate(Vector3.forward * 5.5f, currentYaw, isGrounded: false, deltaTime: 0.03f);
             }
             Assert.AreEqual(0f, filter.BankAmount, 0.005f);
+        }
+
+        [Test]
+        public void TurnBankingFilter_UnanimatedBonesDoNotAccumulateLean_AndAnimatedBaseIsPreserved()
+        {
+            var rootGo = CreateTrackedRoot("BankingDriftRig");
+            var pelvis = CreateBone("Pelvis", rootGo.transform, new Vector3(0f, 1f, 0f));
+            var filter = rootGo.AddComponent<TurnBankingFilter>();
+            filter.ConfigureBones(pelvis, restoreBindPoseBeforeApply: false);
+
+            filter.ApplyBankToBones(-0.5f);
+            Quaternion afterFirst = pelvis.localRotation;
+            Vector3 posAfterFirst = pelvis.localPosition;
+            for (int i = 0; i < 50; i++) filter.ApplyBankToBones(-0.5f);
+            Assert.AreEqual(0f, Quaternion.Angle(afterFirst, pelvis.localRotation), 1e-3f, "Constant bank must not accumulate on unanimated bones.");
+            Assert.AreEqual(0f, Vector3.Distance(posAfterFirst, pelvis.localPosition), 1e-5f);
+
+            filter.ApplyBankToBones(0f);
+            Assert.AreEqual(0f, Quaternion.Angle(Quaternion.identity, pelvis.localRotation), 1e-3f, "Zero bank must remove the previous lean.");
+            Assert.AreEqual(0f, Vector3.Distance(new Vector3(0f, 1f, 0f), pelvis.localPosition), 1e-5f);
+
+            // Simulate an Animator writing a new base pose: the lean must be applied on top of it, not undone into it.
+            filter.ApplyBankToBones(-0.5f);
+            Quaternion animatedBase = Quaternion.Euler(0f, 30f, 0f);
+            pelvis.localRotation = animatedBase;
+            filter.ApplyBankToBones(-0.5f);
+            float expectedLean = Mathf.Abs(TurnBankingSettings.Default.RotationDegreesPerUnit.z * 0.5f);
+            Assert.AreEqual(expectedLean, Quaternion.Angle(animatedBase, pelvis.localRotation), 0.05f);
         }
 
         private static void ResetStandingLegPose(

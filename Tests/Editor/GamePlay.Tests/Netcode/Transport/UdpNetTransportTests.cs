@@ -135,7 +135,10 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
             {
                 raw.Send(new byte[40], 40, new IPEndPoint(IPAddress.Loopback, server.LocalPort));
             }
-            server.Poll(); Assert.That(server.RejectedDatagrams, Is.GreaterThan(0));
+            // Loopback delivery can lag Send; receive (without dispatching callbacks) until the datagram lands.
+            var arrival = Stopwatch.StartNew();
+            while (server.RejectedDatagrams == 0 && arrival.Elapsed.TotalSeconds < 2) { server.Poll(0, 0); Thread.Sleep(1); }
+            Assert.That(server.RejectedDatagrams, Is.GreaterThan(0));
             var time = Stopwatch.StartNew();
             while (closed == 0 && time.Elapsed.TotalSeconds < 3) { server.Poll(); Thread.Sleep(5); }
             Assert.That(closed, Is.EqualTo(1));
@@ -143,7 +146,11 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
         [Test] public void TrySendHandlesCloseBeforeDeferredDisconnectNotification()
         {
             int closed=0;server.OnClientDisconnected+=id=>closed++;
-            client.Disconnect();server.Poll();
+            client.Disconnect();
+            // Receive the Bye without dispatching callbacks (Poll(0,0)) until the server has closed the peer;
+            // the disconnect notification itself must stay deferred to the next dispatching Poll.
+            var wait=Stopwatch.StartNew();
+            while(server.TrySend(peer,default,NetDeliveryMethod.Unreliable)&&wait.Elapsed.TotalSeconds<2){server.Poll(0,0);Thread.Sleep(1);}
             Assert.That(closed,Is.Zero);
             Assert.That(server.TrySend(peer,default),Is.False);
             server.Poll();Assert.That(closed,Is.EqualTo(1));
@@ -324,6 +331,15 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
                 Buffer.BlockCopy(BitConverter.GetBytes(0x554A5945u), 0, badReply, 0, 4);
                 badReply[4] = 99; // unsupported protocol version
                 badReply[5] = 2;
+
+                // A spoofed mismatch that does not echo the client's session nonce must be ignored.
+                ulong wrongNonce = BitConverter.ToUInt64(hello, 8) ^ 0x5A5A5A5A5A5A5A5AUL;
+                Buffer.BlockCopy(BitConverter.GetBytes(wrongNonce), 0, badReply, 8, 8);
+                versionMismatchEndpoint.Send(badReply, badReply.Length, clientEp);
+                for (int i = 0; i < 20; i++) { mismatchClient.Poll(); Thread.Sleep(2); }
+                Assert.That(mismatchReason, Is.EqualTo(NetDisconnectReason.None), "Mismatch without the session nonce must not abort the handshake.");
+                Assert.That(mismatchClient.ClientState, Is.EqualTo(NetConnectionState.Connecting));
+
                 Buffer.BlockCopy(hello, 8, badReply, 8, 8);
                 versionMismatchEndpoint.Send(badReply, badReply.Length, clientEp);
 

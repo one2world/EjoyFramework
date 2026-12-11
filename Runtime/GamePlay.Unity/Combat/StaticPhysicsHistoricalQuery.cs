@@ -36,6 +36,9 @@ namespace EjoyFramework.GamePlay.Unity.Combat
         private readonly Collider[] geometry,overlaps;
         private readonly Matrix4x4[] poses;
         private readonly SharedMeshSurface[] meshSurfaces;
+        // Indices (and immutable world bounds) of solid primitives / convex meshes eligible for zero-radius containment.
+        private readonly int[] solidIds;
+        private readonly Bounds[] solidBounds;
         // Keep Unity object identity as the key; shape IDs are explicit registration indices.
         // GetInstanceID is unavailable in Unity 6000.6+, and no EntityId conversion is needed.
         private readonly Dictionary<Collider,ushort> ids;
@@ -73,6 +76,16 @@ namespace EjoyFramework.GamePlay.Unity.Combat
                 }
             }
             CachedSharedMeshCount=sharedMeshCache.Count;
+            var solidIdList=new List<int>();
+            var solidBoundsList=new List<Bounds>();
+            for(int i=0;i<geometry.Length;i++)
+            {
+                var c=geometry[i];
+                if(!(c is BoxCollider)&&!(c is SphereCollider)&&!(c is CapsuleCollider)&&!(c is MeshCollider mesh&&mesh.convex))continue;
+                var b=c.bounds;b.Expand(0.0002f);
+                solidIdList.Add(i);solidBoundsList.Add(b);
+            }
+            solidIds=solidIdList.ToArray();solidBounds=solidBoundsList.ToArray();
         }
         public HistoricalQueryStatus Sweep(ulong epoch,uint tick,V origin,V direction,float distance,float radius,uint queryMask,ulong excludedOwner,out HistoricalHit hit)
         {
@@ -90,10 +103,13 @@ namespace EjoyFramework.GamePlay.Unity.Combat
             {
                 // A point has no volume for OverlapSphere. Test exact containment without an
                 // epsilon sphere that could turn a nearby surface into a false initial hit.
-                for(int i=0;i<geometry.Length;i++)
+                for(int s=0;s<solidIds.Length;s++)
                 {
+                    // Geometry is immutable (validated per tick), so cached world bounds give a pure-math reject
+                    // before the engine ClosestPoint call; only solid primitives/convex meshes are scanned.
+                    if(!solidBounds[s].Contains(start))continue;
+                    int i=solidIds[s];
                     var c=geometry[i];
-                    if(!(c is BoxCollider)&&!(c is SphereCollider)&&!(c is CapsuleCollider)&&!(c is MeshCollider mesh&&mesh.convex))continue;
                     var closest=c.ClosestPoint(start);
                     if(closest.x==start.x&&closest.y==start.y&&closest.z==start.z)
                     {hit=HistoricalHit.StaticGeometry(owner,1,(ushort)i,mask,0,0,N(start),N(-dir));return HistoricalQueryStatus.Hit;}

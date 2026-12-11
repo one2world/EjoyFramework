@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Text;
 
 namespace EjoyFramework.Core.Input
@@ -13,6 +14,7 @@ namespace EjoyFramework.Core.Input
     {
         private readonly Dictionary<string, InputBinding> m_Bindings = new Dictionary<string, InputBinding>();
         private readonly Dictionary<string, InputBinding> m_DefaultBindings = new Dictionary<string, InputBinding>();
+        private ReadOnlyDictionary<string, InputBinding> m_ReadOnlyBindings;
         private readonly Stack<InputContext> m_ContextStack = new Stack<InputContext>();
         private IInputHelper m_Helper;
         // 缓存 helper 方法委托：GetButton* 每帧调用，method-group→delegate 转换每次都会分配一个 Func。
@@ -53,9 +55,14 @@ namespace EjoyFramework.Core.Input
         public void SetBinding(string actionName, InputBinding binding)
         {
             Framework.EnsureMainThread(nameof(SetBinding));
+            ApplyBinding(actionName, binding, recordAsDefaultIfAbsent: true);
+        }
+
+        private void ApplyBinding(string actionName, InputBinding binding, bool recordAsDefaultIfAbsent)
+        {
             if (string.IsNullOrEmpty(actionName)) throw new FrameworkException("actionName is empty.");
             if (binding == null) throw new FrameworkException("binding is null.");
-            if (!m_DefaultBindings.ContainsKey(actionName))
+            if (recordAsDefaultIfAbsent && !m_DefaultBindings.ContainsKey(actionName))
             {
                 m_DefaultBindings[actionName] = binding.Clone();
             }
@@ -82,7 +89,7 @@ namespace EjoyFramework.Core.Input
 
         public IReadOnlyDictionary<string, InputBinding> GetAllBindings()
         {
-            return m_Bindings;
+            return m_ReadOnlyBindings ?? (m_ReadOnlyBindings = new ReadOnlyDictionary<string, InputBinding>(m_Bindings));
         }
 
         public bool ResetBinding(string actionName)
@@ -302,7 +309,7 @@ namespace EjoyFramework.Core.Input
 
             if (string.Equals(kindStr, "Axis", StringComparison.OrdinalIgnoreCase))
             {
-                SetBinding(actionName, InputBinding.Axis(NullIfEmpty(UnescapeToken(payload))));
+                ApplyBinding(actionName, InputBinding.Axis(NullIfEmpty(UnescapeToken(payload))), recordAsDefaultIfAbsent: false);
             }
             else if (string.Equals(kindStr, "CompositeAxis", StringComparison.OrdinalIgnoreCase))
             {
@@ -311,7 +318,7 @@ namespace EjoyFramework.Core.Input
                 string negSec = parts.Length > 1 ? NullIfEmpty(UnescapeToken(parts[1])) : null;
                 string posPri = parts.Length > 2 ? NullIfEmpty(UnescapeToken(parts[2])) : null;
                 string posSec = parts.Length > 3 ? NullIfEmpty(UnescapeToken(parts[3])) : null;
-                SetBinding(actionName, InputBinding.CompositeAxis(negPri, posPri, negSec, posSec));
+                ApplyBinding(actionName, InputBinding.CompositeAxis(negPri, posPri, negSec, posSec), recordAsDefaultIfAbsent: false);
             }
             else if (string.Equals(kindStr, "Button", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(kindStr, "Key", StringComparison.OrdinalIgnoreCase))
@@ -319,13 +326,13 @@ namespace EjoyFramework.Core.Input
                 int comma = payload.IndexOf(',');
                 if (comma < 0)
                 {
-                    SetBinding(actionName, InputBinding.Key(NullIfEmpty(UnescapeToken(payload))));
+                    ApplyBinding(actionName, InputBinding.Key(NullIfEmpty(UnescapeToken(payload))), recordAsDefaultIfAbsent: false);
                 }
                 else
                 {
                     string pri = NullIfEmpty(UnescapeToken(payload.Substring(0, comma)));
                     string sec = NullIfEmpty(UnescapeToken(payload.Substring(comma + 1)));
-                    SetBinding(actionName, InputBinding.Key(pri, sec));
+                    ApplyBinding(actionName, InputBinding.Key(pri, sec), recordAsDefaultIfAbsent: false);
                 }
             }
         }

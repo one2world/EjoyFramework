@@ -247,14 +247,18 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 client.NoDelay = true;
                 client.Connect(host, port);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // 连接失败：复位（含清除客户端角色），并入队一次断开事件（connId 用 0，与客户端本地 connId 约定一致）。
+                // 套接字层失败（拒绝 / 超时 / 不可达）按约定归为 ConnectTimeout（目标不可达）；其余（参数、解析等）为 TransportError。
+                NetDisconnectReason reason = ex is SocketException
+                    ? NetDisconnectReason.ConnectTimeout
+                    : NetDisconnectReason.TransportError;
                 m_Running = false;
                 m_IsClient = false;
                 m_ClientState = NetConnectionState.Disconnected;
-                m_LastDisconnectReason = NetDisconnectReason.ConnectTimeout;
-                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null, NetDisconnectReason.ConnectTimeout));
+                m_LastDisconnectReason = reason;
+                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null, reason));
                 return;
             }
 

@@ -1,0 +1,7 @@
+<Project>
+  <!-- Multiple test projects share this folder; isolate restore/build outputs per project. -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin/$(MSBuildProjectName)/</BaseOutputPath>
+  </PropertyGroup>
+</Project>

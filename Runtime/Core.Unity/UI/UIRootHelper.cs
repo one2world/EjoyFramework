@@ -123,7 +123,7 @@ namespace EjoyFramework.Core.Unity
 
         private void EnsureEventSystem()
         {
-            m_EventSystem = UnityEngine.Object.FindFirstObjectByType<EventSystem>();
+            m_EventSystem = UnityEngine.Object.FindAnyObjectByType<EventSystem>();
             if (m_EventSystem == null)
             {
                 if (!m_AutoCreateEventSystem) return;

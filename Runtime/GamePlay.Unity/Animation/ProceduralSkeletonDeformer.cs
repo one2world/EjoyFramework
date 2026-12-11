@@ -58,9 +58,9 @@ namespace EjoyFramework.GamePlay.Unity.Animation
         public struct TranslateScaleChain
         {
             public Transform Driver;
+            [Tooltip("骨骼延伸轴。拉伸与位移均在带符号局部坐标下计算，沿负轴延伸的骨骼无需额外反向配置。")]
             public SkeletonDeformAxis AimAxis;
             public Vector3 DriverBindLocalPosition;
-            public bool NegateAxis;
             public List<TranslateScaleJoint> DrivenJoints;
 
             public bool IsValid()
@@ -770,10 +770,9 @@ namespace EjoyFramework.GamePlay.Unity.Animation
                         var driver = ProceduralSkeletonDeformer.FindTransformRecursive(modelRoot.transform, cfg.driver);
                         if (driver == null) continue;
 
-                        if (!ProceduralSkeletonDeformer.TryParseAxis(cfg.aimAxis, out var axis, out bool negate))
+                        if (!ProceduralSkeletonDeformer.TryParseAxis(cfg.aimAxis, out var axis, out _))
                         {
                             axis = SkeletonDeformAxis.Y;
-                            negate = false;
                         }
 
                         var joints = new List<ProceduralSkeletonDeformer.TranslateScaleJoint>(cfg.stretchBones.Count);
@@ -799,7 +798,6 @@ namespace EjoyFramework.GamePlay.Unity.Animation
                             {
                                 Driver = driver,
                                 AimAxis = axis,
-                                NegateAxis = negate,
                                 DriverBindLocalPosition = driver.localPosition,
                                 DrivenJoints = joints,
                             });

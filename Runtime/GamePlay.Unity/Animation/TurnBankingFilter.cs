@@ -221,7 +221,7 @@ namespace EjoyFramework.GamePlay.Unity.Animation
 
         [Header("Auto Sampling")]
         [SerializeField] private bool m_AutoSampleInLateUpdate = false;
-        [Tooltip("当目标骨骼未被每帧动画覆盖时开启，先复位捕获的绑定姿态再叠加侧倾，防止跨帧旋转累积。")]
+        [Tooltip("强制每次先复位捕获的绑定姿态再叠加侧倾。通常无需开启：未被动画重写的骨骼会自动撤销上一帧偏移，不会累积漂移。")]
         [SerializeField] private bool m_RestoreBindPoseBeforeApply = false;
 
         private TurnBankingState m_State;
@@ -297,6 +297,7 @@ namespace EjoyFramework.GamePlay.Unity.Animation
             m_SpineBones = spineBones;
             m_HeadBones = headBones;
             m_RestoreBindPoseBeforeApply = restoreBindPoseBeforeApply;
+            ClearOffsetRecords();
             CaptureBindPoses();
         }
 
@@ -344,6 +345,11 @@ namespace EjoyFramework.GamePlay.Unity.Animation
             if (m_RestoreBindPoseBeforeApply)
             {
                 RestoreCapturedBindPoses();
+                ClearOffsetRecords();
+            }
+            else
+            {
+                UndoPreviousOffsets();
             }
         }
 
@@ -382,6 +388,13 @@ namespace EjoyFramework.GamePlay.Unity.Animation
             {
                 if (!m_BindCaptured) CaptureBindPoses();
                 RestoreCapturedBindPoses();
+                ClearOffsetRecords();
+            }
+            else
+            {
+                // Drift guard: if nothing (e.g. an Animator) rewrote a bone since our last write, remove the
+                // previously applied lean first so offsets never accumulate frame over frame.
+                UndoPreviousOffsets();
             }
 
             if (Mathf.Abs(bankAmount) < 1e-4f) return;
@@ -393,8 +406,7 @@ namespace EjoyFramework.GamePlay.Unity.Animation
             {
                 Vector3 posOffset = m_Settings.PositionOffsetPerUnit * bankAmount;
                 Quaternion rootBankRot = Quaternion.Euler(m_Settings.RotationDegreesPerUnit * (bankAmount * rootShare));
-                m_BankRootBone.localPosition += posOffset;
-                m_BankRootBone.localRotation *= rootBankRot;
+                ApplyOffset(m_BankRootBone, posOffset, rootBankRot, ref m_RootOffset);
             }
 
             if (m_SpineBones != null && m_SpineBones.Length > 0 && Mathf.Abs(spineShare) > 1e-4f)
@@ -402,13 +414,14 @@ namespace EjoyFramework.GamePlay.Unity.Animation
                 int validSpines = CountValidTransforms(m_SpineBones);
                 if (validSpines > 0)
                 {
+                    EnsureOffsetArray(ref m_SpineOffsets, m_SpineBones.Length);
                     Quaternion perSpineRot = Quaternion.Euler(
                         m_Settings.RotationDegreesPerUnit * (bankAmount * spineShare / validSpines));
                     for (int i = 0; i < m_SpineBones.Length; i++)
                     {
                         if (m_SpineBones[i] != null)
                         {
-                            m_SpineBones[i].localRotation *= perSpineRot;
+                            ApplyOffset(m_SpineBones[i], Vector3.zero, perSpineRot, ref m_SpineOffsets[i]);
                         }
                     }
                 }
@@ -419,17 +432,82 @@ namespace EjoyFramework.GamePlay.Unity.Animation
                 int validHeads = CountValidTransforms(m_HeadBones);
                 if (validHeads > 0)
                 {
+                    EnsureOffsetArray(ref m_HeadOffsets, m_HeadBones.Length);
                     Quaternion perHeadRot = Quaternion.Euler(
                         m_Settings.RotationDegreesPerUnit * (bankAmount * m_Settings.HeadCounterMultiplier / validHeads));
                     for (int i = 0; i < m_HeadBones.Length; i++)
                     {
                         if (m_HeadBones[i] != null)
                         {
-                            m_HeadBones[i].localRotation *= perHeadRot;
+                            ApplyOffset(m_HeadBones[i], Vector3.zero, perHeadRot, ref m_HeadOffsets[i]);
                         }
                     }
                 }
             }
+        }
+
+        private struct BoneOffsetRecord
+        {
+            public bool Has;
+            public Vector3 WrittenPos;
+            public Quaternion WrittenRot;
+            public Vector3 PosOffset;
+            public Quaternion RotOffset;
+        }
+
+        private BoneOffsetRecord m_RootOffset;
+        private BoneOffsetRecord[] m_SpineOffsets;
+        private BoneOffsetRecord[] m_HeadOffsets;
+
+        private static void ApplyOffset(Transform bone, Vector3 posOffset, Quaternion rotOffset, ref BoneOffsetRecord rec)
+        {
+            bone.localPosition += posOffset;
+            bone.localRotation *= rotOffset;
+            rec.Has = true;
+            rec.PosOffset = posOffset;
+            rec.RotOffset = rotOffset;
+            rec.WrittenPos = bone.localPosition;
+            rec.WrittenRot = bone.localRotation;
+        }
+
+        private static void UndoOffset(Transform bone, ref BoneOffsetRecord rec)
+        {
+            if (!rec.Has) return;
+            rec.Has = false;
+            if (bone == null) return;
+            // Unity's Vector3/Quaternion equality is tolerance-based, so this detects "untouched since our write".
+            if (bone.localPosition == rec.WrittenPos && bone.localRotation == rec.WrittenRot)
+            {
+                bone.localRotation *= Quaternion.Inverse(rec.RotOffset);
+                bone.localPosition -= rec.PosOffset;
+            }
+        }
+
+        private void UndoPreviousOffsets()
+        {
+            UndoOffset(m_BankRootBone, ref m_RootOffset);
+            if (m_SpineBones != null && m_SpineOffsets != null)
+            {
+                int n = Mathf.Min(m_SpineBones.Length, m_SpineOffsets.Length);
+                for (int i = 0; i < n; i++) UndoOffset(m_SpineBones[i], ref m_SpineOffsets[i]);
+            }
+            if (m_HeadBones != null && m_HeadOffsets != null)
+            {
+                int n = Mathf.Min(m_HeadBones.Length, m_HeadOffsets.Length);
+                for (int i = 0; i < n; i++) UndoOffset(m_HeadBones[i], ref m_HeadOffsets[i]);
+            }
+        }
+
+        private void ClearOffsetRecords()
+        {
+            m_RootOffset.Has = false;
+            if (m_SpineOffsets != null) System.Array.Clear(m_SpineOffsets, 0, m_SpineOffsets.Length);
+            if (m_HeadOffsets != null) System.Array.Clear(m_HeadOffsets, 0, m_HeadOffsets.Length);
+        }
+
+        private static void EnsureOffsetArray(ref BoneOffsetRecord[] arr, int length)
+        {
+            if (arr == null || arr.Length != length) arr = new BoneOffsetRecord[length];
         }
 
         private void RestoreCapturedBindPoses()

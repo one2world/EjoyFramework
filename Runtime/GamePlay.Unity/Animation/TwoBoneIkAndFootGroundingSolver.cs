@@ -524,15 +524,7 @@ namespace EjoyFramework.GamePlay.Unity.Animation
                     Vector3 bendAxis = Vector3.Cross(ab, bc);
                     if (bendAxis.sqrMagnitude < 1e-8f)
                     {
-                        // Straight colinear limb fallback: orient bend axis so mid bends toward polePosition
-                        if (polePosition.HasValue)
-                        {
-                            bendAxis = Vector3.Cross(polePosition.Value - aPos, ad.sqrMagnitude > 1e-8f ? ad : ac);
-                        }
-                        if (bendAxis.sqrMagnitude < 1e-8f)
-                        {
-                            bendAxis = mid.rotation * Vector3.right;
-                        }
+                        bendAxis = ComputeStraightLimbBendAxis(aPos, ab, ad, ac, mid.rotation, polePosition);
                     }
                     bendAxis.Normalize();
 
@@ -573,6 +565,55 @@ namespace EjoyFramework.GamePlay.Unity.Animation
             if (rotW > 1e-6f)
             {
                 tip.rotation = Quaternion.Slerp(cOriginalRotation, targetRotation, rotW);
+            }
+        }
+
+        /// <summary>
+        /// 共线（完全伸直，如 T-Pose 绑定姿态）肢体的弯曲轴回退：
+        /// 1) 有极向量时取 (pole - root) × 目标方向；2) 否则取肢体方向 × 目标方向（目标所在平面）；
+        /// 3) 目标也共线时，取中关节局部三轴中与肢体方向最正交者，并对肢体方向做 Gram-Schmidt 正交化。
+        /// 保证返回轴始终与肢体方向正交，避免旋转退化为绕肢体自身轴的无效旋转。
+        /// </summary>
+        internal static Vector3 ComputeStraightLimbBendAxis(
+            Vector3 rootPos,
+            Vector3 ab,
+            Vector3 ad,
+            Vector3 ac,
+            Quaternion midRotation,
+            Vector3? polePosition)
+        {
+            Vector3 aimDir = ad.sqrMagnitude > 1e-8f ? ad : ac;
+
+            if (polePosition.HasValue)
+            {
+                Vector3 poleAxis = Vector3.Cross(polePosition.Value - rootPos, aimDir);
+                if (poleAxis.sqrMagnitude > 1e-8f) return poleAxis;
+            }
+
+            Vector3 targetPlaneAxis = Vector3.Cross(ab, ad);
+            if (targetPlaneAxis.sqrMagnitude > 1e-8f) return targetPlaneAxis;
+
+            Vector3 limbDir = ab.normalized;
+            Vector3 best = Vector3.zero;
+            float bestOrthogonality = -1f;
+            Vector3 c0 = midRotation * Vector3.right;
+            Vector3 c1 = midRotation * Vector3.forward;
+            Vector3 c2 = midRotation * Vector3.up;
+            SelectMostOrthogonal(c0, limbDir, ref best, ref bestOrthogonality);
+            SelectMostOrthogonal(c1, limbDir, ref best, ref bestOrthogonality);
+            SelectMostOrthogonal(c2, limbDir, ref best, ref bestOrthogonality);
+
+            Vector3 orthogonal = best - Vector3.Dot(best, limbDir) * limbDir;
+            return orthogonal.sqrMagnitude > 1e-8f ? orthogonal : Vector3.Cross(limbDir, Vector3.up);
+        }
+
+        private static void SelectMostOrthogonal(Vector3 candidate, Vector3 limbDir, ref Vector3 best, ref float bestOrthogonality)
+        {
+            float orthogonality = 1f - Mathf.Abs(Vector3.Dot(candidate.normalized, limbDir));
+            if (orthogonality > bestOrthogonality)
+            {
+                bestOrthogonality = orthogonality;
+                best = candidate;
             }
         }
 

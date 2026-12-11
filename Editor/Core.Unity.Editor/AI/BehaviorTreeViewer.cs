@@ -62,7 +62,11 @@ namespace EjoyFramework.Core.Unity.Editor.AI
         {
             m_Tree = null;
             m_Status = "Scanning scene MonoBehaviours...";
+#if UNITY_6000_6_OR_NEWER
+            var behaviours = UnityEngine.Object.FindObjectsByType<MonoBehaviour>();
+#else
             var behaviours = UnityEngine.Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None);
+#endif
             foreach (var mb in behaviours)
             {
                 if (mb == null) continue;

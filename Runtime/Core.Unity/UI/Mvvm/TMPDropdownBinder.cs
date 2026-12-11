@@ -49,6 +49,17 @@ namespace EjoyFramework.Core.Unity
                     : null;
                 if (m_DataContext != null)
                 {
+                    if (m_CompiledOptionsPath != null && !m_OptionsSubscribedToVm)
+                    {
+                        m_DataContext.PropertyChanged += OnOptionsPropertyChanged;
+                        m_OptionsSubscribedToVm = true;
+                    }
+                    else if (m_CompiledOptionsPath == null && m_OptionsSubscribedToVm)
+                    {
+                        m_DataContext.PropertyChanged -= OnOptionsPropertyChanged;
+                        m_OptionsSubscribedToVm = false;
+                        DetachObservableOptionsList();
+                    }
                     RefreshOptionsFromSource();
                     RefreshFromSource();
                 }
@@ -217,6 +228,7 @@ namespace EjoyFramework.Core.Unity
             {
                 m_Suppress = false;
             }
+            SyncClampedIndexToSource();
         }
 
         private void ApplyObservableOptions(IObservableList obsList)
@@ -247,6 +259,22 @@ namespace EjoyFramework.Core.Unity
             {
                 m_Suppress = false;
             }
+            SyncClampedIndexToSource();
+        }
+
+        /// <summary>
+        /// Options shrinking can clamp the shown index; write the clamped index back in TwoWay mode so the
+        /// ViewModel never keeps an out-of-range selection that differs from what the player sees.
+        /// </summary>
+        private void SyncClampedIndexToSource()
+        {
+            if (m_Target == null || m_DataContext == null || m_PendingIndex < 0) return;
+            if (m_Mode != BindingMode.TwoWay) return;
+            if (m_Target.options == null || m_Target.options.Count == 0) return;
+            int shown = m_Target.value;
+            if (shown == m_PendingIndex) return;
+            m_PendingIndex = shown;
+            PushToSource(shown);
         }
 
         private void OnObservableOptionsMutated(int index, object item) => RefreshOptionsFromSource();

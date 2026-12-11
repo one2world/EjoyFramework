@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-10
+
+This is a **major** release: public interfaces gained members and the legacy DataTable stack was removed.
+See *Migration* below before upgrading.
+
+### Migration (breaking changes)
+
+- **DataTable removed.** `IDataTableManager`, `DataTableComponent`, `DefaultDataTableHelper`, `DataTableInspector`
+  and `DataRowGenerator` are gone. Export tables with `ConfigExporter` (CSV/TAB), compile them to `.ejcb` with
+  `ConfigBlobCompiler`, and read them through `ConfigBlobComponent` (`GameEntry.ConfigBlob`) and the generated
+  strongly typed readers.
+- **`INetTransport`** gained `LastDisconnectReason` and `event Action<int, NetDisconnectReason> OnClientDisconnectedWithReason`.
+  Custom transports and test doubles must implement both (raise the reason event before `OnClientDisconnected`).
+- **`INetcodeClient`** gained `LastDisconnectReason` and `OnDisconnectedWithReason`.
+- **`IInputManager`** gained `SetDefaultBinding`, `GetAllBindings`, `ResetBinding`, `ResetToDefaults`,
+  `TryCaptureTriggeredKey`, `TryFindConflict`, `ExportBindingsText` and `ImportBindingsText`. `ClearBindings` now
+  also clears recorded defaults. `BindingKind` values are now explicit (`Button = 0`, `Axis = 1`, `CompositeAxis = 2`).
+  When player bindings may be imported before defaults are registered, register defaults with
+  `SetDefaultBinding(action, binding, applyIfUnbound: true)`; `SetBinding` overwrites the current binding.
+- **Static physics history** accepts up to 65,535 colliders (was 4,096).
+
+### Added
+
+- UI production workflow: `UIFormBindingManifest` (+ editor), non-destructive `UIFormCodeGenerator` partial-class
+  generation, `UIFormCatalog`, `RecyclableListBinder`, `BinderBaseEditor`, offline `UIBindingIntegrityRule`.
+- `TMPInputFieldBinder` (TwoWay, `UpdateOnEndEdit`) and `TMPDropdownBinder` (TwoWay index + `OptionsPropertyPath`
+  options from `IReadOnlyList<string>` / `ObservableList<string>`).
+- `AssetRef<T>`, `AssetLease<T>`, `ResourceAsyncExtensions`, `AssetRefPropertyDrawer`, resource diagnostics observer.
+- `ConfigBlobComponent`, `ConfigBlobCompiler`, unified `ConfigExporter`, `ConfigTableInspector`.
+- `SoundEventAsset`, `UILocalizedText`, `ProcedureComponentEditor`, setup-menu presets; `SkillSetAsset`/`BuffSetAsset`
+  moved to Runtime `GamePlay.Unity`.
+- Sound: 3D `MinDistance` / rolloff mode, `UpdateSoundPosition`, preloaded `PlaySoundClip`.
+- Netcode: UDP RTT / jitter / loss / throughput stats (`INetDiagnosticsTransport`), baseline delta snapshot codec (EJCD),
+  `NetDisconnectReason` (`LocalRequest`, `ConnectTimeout`, `KeepAliveTimeout`, `RemoteClosed`, `ProtocolMismatch`,
+  `TransportError`).
+- Matchmaking (`ServerQueryServer`/`ServerQueryClient`, `MatchmakerClient`) and chat (`AuthoritativeChatRouter`,
+  `SessionChatClient`).
+- Debugger: zero-reflection `ConfigVarRegistry` and `CommandConsole`.
+- Input: `InputBinding.CompositeAxis`, interactive key capture (`IRebindableInputHelper`), conflict detection,
+  default reset, single-line `user.cfg`-safe binding export/import.
+- Combat & 3C: `KinematicMoverComponent` historical capture, `PooledRagdollComponent`, `FirstPersonCameraRig`,
+  `SpectatorCameraController`, `WorldToScreenIndicatorProjector`; shared-mesh de-duplication in
+  `StaticPhysicsHistoricalQuery`.
+- Animation: `DeterministicCharacterPoseSampler` (PlayableGraph, 8/4-way locomotion, aim pitch, AvatarMask upper body),
+  `ProceduralSkeletonDeformer` (TranslateScale / unclamped Twist / Fan), `TwoBoneIkAndFootGroundingSolver`
+  (analytic two-bone IK, clavicle reach, foot grounding, landing squash), `TurnBankingFilter`.
+- Pools: `PooledVfxDirector`, ring-buffer `SurfaceDecalPool`.
+- Quality: `VSyncCount`, `AntiAliasing`, `AnisotropicMode` knobs and `UnityQualityApplier.SetDisplayMode`.
+- CoreCLR harness `Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj` (run in CI).
+
+### Changed
+
+- **Display quality knobs are opt-in.** `QualityComponent` applies VSync / MSAA / anisotropic filtering only when
+  `ApplyDisplayKnobs` is enabled (default off), so upgrading never overrides existing `QualitySettings`.
+- **FBX skeleton-deformer importer is opt-in.** Define `EJOY_SKELETON_DEFORMER_IMPORTER` to enable
+  `ProceduralSkeletonFbxPostprocessor` (a package-wide model postprocessor would otherwise force a full model reimport on
+  install/upgrade). It reads `ejoy_skeletonDeformer`; the legacy `skeletonDeformer` / `sampleGame_compData` aliases
+  additionally require `EJOY_SKELETON_DEFORMER_IMPORT_LEGACY_PROPS` so FPSSample projects are not double-processed.
+- `ImportBindingsText` never records imported values as defaults; `GetAllBindings` returns a read-only view.
+- `TcpNetTransport` reports non-socket connect failures as `TransportError` (socket failures remain `ConnectTimeout`).
+- Replaced deprecated `FindFirstObjectByType` / `FindObjectsSortMode` usages and removed dead pre-2020.2
+  `UnityWebRequest` branches.
+
+### Fixed
+
+- Two-bone IK did not bend a perfectly straight limb without a pole (e.g. T-pose arms): the fallback bend axis could be
+  parallel to the limb. The fallback now uses the target plane or the most orthogonal joint axis.
+- UDP clients could be disconnected with `ProtocolMismatch` by a spoofed packet; the mismatch must now echo the
+  session nonce.
+- `TMPDropdownBinder` left the ViewModel with an out-of-range index after options shrank, and did not subscribe to
+  options changes when `OptionsPropertyPath` was set after binding.
+- `TurnBankingFilter` accumulated lean every frame on bones not rewritten by an Animator.
+- `PooledRagdollComponent` reported `Inactive` while rigidbodies were still dynamic when `Awake` had not run.
+- `UILocalizedText` instances that never received `OnEnable` missed language-change notifications; destroyed
+  instances are pruned.
+- Zero-radius static history queries scan only solid colliders with a cached-bounds reject instead of every collider.
+
+
 ### Fixed - Outstanding movement and collision review findings
 
 - Preserve inactive/disabled character state when teleporting pooled characters; tick movement

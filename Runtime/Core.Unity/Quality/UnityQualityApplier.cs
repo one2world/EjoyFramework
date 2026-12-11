@@ -21,9 +21,12 @@ namespace EjoyFramework.Core.Unity
         public bool ApplyLodBias = true;
         public bool ApplyTextureMipLimit = true;
         public bool ApplyTargetFrameRate = true;
-        public bool ApplyVSyncCount = true;
-        public bool ApplyAntiAliasing = true;
-        public bool ApplyAnisotropicMode = true;
+
+        // Display knobs are opt-in: enabling them by default would silently override a project's existing
+        // QualitySettings (VSync, MSAA, anisotropic filtering) after a package upgrade.
+        public bool ApplyVSyncCount = false;
+        public bool ApplyAntiAliasing = false;
+        public bool ApplyAnisotropicMode = false;
         public bool ApplyRenderScale = true;
 
         public void OnQualityChanged(IQualityManager quality, QualityChange change)

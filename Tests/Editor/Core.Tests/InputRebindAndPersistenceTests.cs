@@ -167,6 +167,30 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void ImportBeforeDefaults_PreservesUserBindings_AndResetRestoresRegisteredDefaults()
+        {
+            // Typical boot order: user.cfg is loaded before gameplay modules register their default keys.
+            m_Input.ImportBindingsText("Jump:Button:Mouse4,|MoveX:CompositeAxis:J,,L,");
+
+            m_Input.SetDefaultBinding("Jump", InputBinding.Key("Space"));
+            m_Input.SetDefaultBinding("MoveX", InputBinding.CompositeAxis("A", "D"));
+            m_Input.SetDefaultBinding("Reload", InputBinding.Key("R"));
+
+            Assert.AreEqual("Mouse4", m_Input.GetBinding("Jump").Primary, "Imported user binding must survive default registration.");
+            Assert.AreEqual("J", m_Input.GetBinding("MoveX").NegativePrimary);
+            Assert.AreEqual("R", m_Input.GetBinding("Reload").Primary, "Unbound actions receive their default.");
+
+            Assert.IsTrue(m_Input.ResetBinding("Jump"));
+            Assert.AreEqual("Space", m_Input.GetBinding("Jump").Primary, "Reset must restore the registered default, not the imported value.");
+
+            // Imported values never become defaults even when no default was registered.
+            m_Input.ImportBindingsText("Melee:Button:V,");
+            Assert.IsFalse(m_Input.ResetBinding("Melee"));
+
+            Assert.IsFalse(m_Input.GetAllBindings() is Dictionary<string, InputBinding>, "GetAllBindings must not expose the mutable backing dictionary.");
+        }
+
+        [Test]
         public void QualityKnobs_DefinesDesktopVSyncAntiAliasingAndAnisotropicDefaults()
         {
             var qm = new QualityManager();

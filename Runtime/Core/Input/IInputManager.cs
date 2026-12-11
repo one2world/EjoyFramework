@@ -24,16 +24,18 @@ namespace EjoyFramework.Core.Input
         /// <summary>注入底层 Input 后端（Unity InputSystem 等）。</summary>
         void SetHelper(IInputHelper helper);
 
-        /// <summary>注册或更新一个按键绑定（首次注册时自动记录为默认绑定，除非已显式调用 SetDefaultBinding）。</summary>
+        /// <summary>注册或更新一个按键绑定（首次注册时自动记录为默认绑定，除非已显式调用 SetDefaultBinding）。
+        /// 注意：会覆盖当前绑定。若玩家改键配置可能先于默认键加载，请改用 <see cref="SetDefaultBinding"/>。</summary>
         void SetBinding(string actionName, InputBinding binding);
 
-        /// <summary>显式注册默认绑定；当 <paramref name="applyIfUnbound"/> 为 true 且当前未绑定时同步写入当前绑定。</summary>
+        /// <summary>显式注册默认绑定；当 <paramref name="applyIfUnbound"/> 为 true 且当前未绑定时同步写入当前绑定。
+        /// 推荐的启动顺序无关写法：玩法模块用本方法注册默认键，<see cref="ImportBindingsText"/> 导入的玩家配置不会被覆盖。</summary>
         void SetDefaultBinding(string actionName, InputBinding defaultBinding, bool applyIfUnbound = true);
 
         /// <summary>获取绑定（业务侧重映射 UI 用）。</summary>
         InputBinding GetBinding(string actionName);
 
-        /// <summary>获取所有已注册动作绑定快照视图。</summary>
+        /// <summary>获取所有已注册动作绑定的只读视图（修改请走 SetBinding）。</summary>
         IReadOnlyDictionary<string, InputBinding> GetAllBindings();
 
         /// <summary>将单个动作恢复为默认绑定。</summary>
@@ -63,6 +65,7 @@ namespace EjoyFramework.Core.Input
 
         /// <summary>
         /// 从 <see cref="ExportBindingsText"/> 导出的文本（兼容单行 <c>|</c> 分隔或多行换行分隔）恢复按键绑定。
+        /// 导入的是玩家当前绑定，不会被记录为默认值。
         /// </summary>
         void ImportBindingsText(string text);
 

@@ -93,7 +93,10 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (length >= HeaderBytes && Read32(m_Receive, 0) == Magic && m_Receive[4] != 1)
             {
                 RejectedDatagrams++;
-                if (IsClient && m_Client != null && !m_Client.Connected && m_Client.Endpoint.Equals(endpoint))
+                // Only treat a version mismatch as fatal when it echoes our session nonce: the server learned it
+                // from our Hello, so an off-path attacker spoofing the server address cannot abort the handshake.
+                if (IsClient && m_Client != null && !m_Client.Connected && m_Client.Endpoint.Equals(endpoint) &&
+                    Read64(m_Receive, 8) == m_Client.Nonce)
                 {
                     Drop(m_Client, false, NetDisconnectReason.ProtocolMismatch);
                 }

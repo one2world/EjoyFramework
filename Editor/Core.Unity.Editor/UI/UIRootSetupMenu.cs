@@ -32,7 +32,7 @@ namespace EjoyFramework.Core.Unity.Editor.UI
         [MenuItem("EjoyFramework/Core/UI/Create UI Root in Scene")]
         public static void CreateInScene()
         {
-            var existing = Object.FindFirstObjectByType<UIRootHelper>();
+            var existing = Object.FindAnyObjectByType<UIRootHelper>();
             if (existing != null)
             {
                 Selection.activeGameObject = existing.gameObject;

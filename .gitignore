@@ -44,6 +44,8 @@ obj/
 
 # Local editor state, downloaded archives and credentials are not package inputs.
 /FPSSample-master~/
+# Local FPSSample reference checkout (nested git repository, ~200 MB) — never part of the package.
+/Samples~/FPSSample/
 /.claude/worktrees/
 /.claude/fw-worktrees/
 /.claude/verify/

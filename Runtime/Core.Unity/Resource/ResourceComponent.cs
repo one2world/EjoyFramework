@@ -413,11 +413,7 @@ namespace EjoyFramework.Core.Unity
             using (UnityWebRequest req = UnityWebRequest.Get(url))
             {
                 yield return req.SendWebRequest();
-#if UNITY_2020_2_OR_NEWER
                 bool ok = req.result == UnityWebRequest.Result.Success;
-#else
-                bool ok = !req.isHttpError && !req.isNetworkError;
-#endif
                 if (!ok)
                 {
                     Log.Warning("Manifest load failed: " + url + " err=" + req.error);
@@ -529,11 +525,7 @@ namespace EjoyFramework.Core.Unity
                 {
                     req.downloadHandler = new DownloadHandlerFile(temp);
                     yield return req.SendWebRequest();
-#if UNITY_2020_2_OR_NEWER
                     bool ok = req.result == UnityWebRequest.Result.Success;
-#else
-                    bool ok = !req.isHttpError && !req.isNetworkError;
-#endif
                     if (!ok)
                     {
                         TryDeleteFile(temp);

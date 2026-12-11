@@ -5,14 +5,14 @@
 ```json
 {
   "dependencies": {
-    "com.ejoy.framework": "https://github.com/one2world/EjoyFramework.git#v2.1.0"
+    "com.ejoy.framework": "https://github.com/one2world/EjoyFramework.git#v3.0.0"
   }
 }
 ```
 
 也可以在 Unity Package Manager 中选择 **Add package from git URL**，填入：
 
-`https://github.com/one2world/EjoyFramework.git#v2.1.0`
+`https://github.com/one2world/EjoyFramework.git#v3.0.0`
 
 仓库根目录就是 UPM 包根目录，必须包含本文件和 `package.json`。发布新版本时创建匹配的 `vX.Y.Z` Git tag；Game 项目和 `packages-lock.json` 应同时更新到该 tag。
 

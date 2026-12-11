@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    CoreCLR harness for engine-agnostic Core + GamePlay requirement suites (input rebinding/persistence,
+    command console & ConfigVar, sound throttling, matchmaking, chat, 3C controllers).
+    Compiles the Runtime/Core sources directly so internal types (e.g. InputManager) are testable.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>EjoyFramework.Core.Requirements.Tests</AssemblyName>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+    <Compile Include="../../Runtime/Core/**/*.cs" Exclude="../../Runtime/Core/Blobs/**/*.cs" />
+    <Compile Include="../../Runtime/GamePlay/Matchmaking/*.cs" />
+    <Compile Include="../../Runtime/GamePlay/Chat/*.cs" />
+    <Compile Include="../../Runtime/GamePlay/ThreeC/*.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/TestSupport/*.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/SoundManagerTests.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/GmConsoleTests.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/InputManagerTests.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/InputRebindAndPersistenceTests.cs" />
+    <Compile Include="../../Tests/Editor/GamePlay.Tests/Matchmaking/ServerQueryAndMatchmakerTests.cs" />
+    <Compile Include="../../Tests/Editor/GamePlay.Tests/Chat/AuthoritativeSessionChatTests.cs" />
+    <Compile Include="../../Tests/Editor/GamePlay.Tests/ThreeCControllerTests.cs" />
+  </ItemGroup>
+</Project>

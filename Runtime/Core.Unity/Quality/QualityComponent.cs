@@ -41,6 +41,9 @@ namespace EjoyFramework.Core.Unity
         [Tooltip("把阴影距离 / LOD 偏置 / 贴图 mip 下限 / 目标帧率写入 QualitySettings / Application。")]
         [SerializeField] private bool m_ApplyUnitySettings = true;
 
+        [Tooltip("按档位接管 VSync / MSAA / 各向异性过滤（默认关闭，避免覆盖项目已有的 QualitySettings）。")]
+        [SerializeField] private bool m_ApplyDisplayKnobs = false;
+
         [Tooltip("用 ScalableBufferManager 做动态分辨率（内置管线 / 支持的平台）。HDRP / URP 请关掉并注册管线自己的应用器。")]
         [SerializeField] private bool m_ApplyRenderScaleViaScalableBuffer = true;
 
@@ -88,16 +91,16 @@ namespace EjoyFramework.Core.Unity
                 if (saved >= 0 && saved < QualityKnobs.LevelCount) m_Quality.SetUserLevel(saved);
             }
 
-            if (m_ApplyUnitySettings || m_ApplyRenderScaleViaScalableBuffer)
+            if (m_ApplyUnitySettings || m_ApplyDisplayKnobs || m_ApplyRenderScaleViaScalableBuffer)
             {
                 m_UnityApplier = new UnityQualityApplier();
                 m_UnityApplier.ApplyShadowDistance = m_ApplyUnitySettings;
                 m_UnityApplier.ApplyLodBias = m_ApplyUnitySettings;
                 m_UnityApplier.ApplyTextureMipLimit = m_ApplyUnitySettings;
                 m_UnityApplier.ApplyTargetFrameRate = m_ApplyUnitySettings;
-                m_UnityApplier.ApplyVSyncCount = m_ApplyUnitySettings;
-                m_UnityApplier.ApplyAntiAliasing = m_ApplyUnitySettings;
-                m_UnityApplier.ApplyAnisotropicMode = m_ApplyUnitySettings;
+                m_UnityApplier.ApplyVSyncCount = m_ApplyDisplayKnobs;
+                m_UnityApplier.ApplyAntiAliasing = m_ApplyDisplayKnobs;
+                m_UnityApplier.ApplyAnisotropicMode = m_ApplyDisplayKnobs;
                 m_UnityApplier.ApplyRenderScale = m_ApplyRenderScaleViaScalableBuffer;
                 m_Quality.AddApplier(m_UnityApplier);
             }
@@ -160,6 +163,34 @@ namespace EjoyFramework.Core.Unity
         public DeviceTierResult Tier { get { return m_Quality.Tier; } }
 
         public float RenderScale { get { return m_Quality.RenderScale; } }
+
+        /// <summary>运行时开关：是否由画质档位接管 VSync / MSAA / 各向异性过滤（默认关闭）。</summary>
+        public bool ApplyDisplayKnobs
+        {
+            get { return m_ApplyDisplayKnobs; }
+            set
+            {
+                m_ApplyDisplayKnobs = value;
+                if (m_Quality == null) return;
+                if (m_UnityApplier == null)
+                {
+                    if (!value) return;
+                    m_UnityApplier = new UnityQualityApplier
+                    {
+                        ApplyShadowDistance = false,
+                        ApplyLodBias = false,
+                        ApplyTextureMipLimit = false,
+                        ApplyTargetFrameRate = false,
+                        ApplyRenderScale = false,
+                    };
+                    m_Quality.AddApplier(m_UnityApplier);
+                }
+                m_UnityApplier.ApplyVSyncCount = value;
+                m_UnityApplier.ApplyAntiAliasing = value;
+                m_UnityApplier.ApplyAnisotropicMode = value;
+                if (value) m_Quality.ApplyAll();
+            }
+        }
 
         /// <summary>玩家在设置里选档（-1 = 自动），按配置持久化。</summary>
         public void SetUserLevel(int level)
