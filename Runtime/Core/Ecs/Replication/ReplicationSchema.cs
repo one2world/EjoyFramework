@@ -50,7 +50,7 @@ namespace EjoyFramework.Core.Ecs
         /// <summary>Idempotent on the setup thread. Allocation failure leaves the catalog unfrozen and retryable.</summary>
         public void Freeze()
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (IsFrozen) return;
             Entry[] entries = m_Entries.ToArray();
             Array.Sort(entries, (left, right) => left.Descriptor.SchemaId.CompareTo(right.Descriptor.SchemaId));
@@ -104,7 +104,7 @@ namespace EjoyFramework.Core.Ecs
 
         private void Register<T>(ushort schemaId, ReplicationMode mode) where T : unmanaged
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (IsFrozen) throw new InvalidOperationException("Replication schema is frozen.");
             if (schemaId == 0) throw new ArgumentOutOfRangeException(nameof(schemaId), "Schema ID zero is reserved.");
             int typeId = ComponentType<T>.Id;
@@ -123,7 +123,7 @@ namespace EjoyFramework.Core.Ecs
             if (!IsFrozen) throw new InvalidOperationException("Freeze the replication schema before reading it.");
         }
 
-        private void RequireOwnerThread()
+        private void EnsureOwnerThread()
         {
             if (Environment.CurrentManagedThreadId != m_OwnerThreadId)
                 throw new InvalidOperationException("Configure the replication schema only on its constructing thread.");

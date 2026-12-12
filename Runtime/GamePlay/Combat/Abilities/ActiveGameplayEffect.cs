@@ -16,8 +16,8 @@ namespace EjoyFramework.GamePlay.Abilities
         private readonly object m_Source;
 
         // 内部时间状态，仅由 AbilitySystem 推进。
-        internal float m_RemainingTime;
-        internal float m_PeriodAccumulator;
+        internal float m_RemainingSeconds;
+        internal float m_PeriodElapsedSeconds;
         internal bool m_Expired;
 
         /// <summary>
@@ -32,15 +32,15 @@ namespace EjoyFramework.GamePlay.Abilities
 
             if (definition.DurationType == EffectDurationType.Duration)
             {
-                m_RemainingTime = definition.Duration;
+                m_RemainingSeconds = definition.DurationSeconds;
             }
             else
             {
                 // 无限/瞬时效果没有剩余时间倒计概念。
-                m_RemainingTime = 0f;
+                m_RemainingSeconds = 0f;
             }
 
-            m_PeriodAccumulator = 0f;
+            m_PeriodElapsedSeconds = 0f;
             m_Expired = false;
         }
 
@@ -55,9 +55,9 @@ namespace EjoyFramework.GamePlay.Abilities
         /// <summary>
         /// 剩余持续时间（仅 Duration 类型有意义；其它类型为 0）。
         /// </summary>
-        public float RemainingTime
+        public float RemainingSeconds
         {
-            get { return m_RemainingTime; }
+            get { return m_RemainingSeconds; }
         }
 
         /// <summary>
@@ -67,5 +67,8 @@ namespace EjoyFramework.GamePlay.Abilities
         {
             get { return m_Source; }
         }
+
+        [System.Obsolete("Use RemainingSeconds.")]
+        public float RemainingTime => RemainingSeconds;
     }
 }

@@ -32,7 +32,7 @@ namespace EjoyFramework.Core.Ecs
         {
             get
             {
-                RequireOwnerThread();
+                EnsureOwnerThread();
                 if (m_Disposed) throw new ObjectDisposedException(nameof(EcsLoop));
                 return m_World;
             }
@@ -48,7 +48,7 @@ namespace EjoyFramework.Core.Ecs
         {
             get
             {
-                RequireOwnerThread();
+                EnsureOwnerThread();
                 if (m_Disposed) throw new ObjectDisposedException(nameof(EcsLoop));
                 return m_TickCompletedSink;
             }
@@ -121,8 +121,8 @@ namespace EjoyFramework.Core.Ecs
                     m_TickCompletedSink?.OnTickCompleted(m_World, in tickTime);
                     completed++;
                 }
-                var frameTime = new EcsTime(m_Clock.Tick, Math.Min(realDeltaSeconds, m_Clock.MaxFrameDelta),
-                    m_Clock.TickInterval, m_Clock.Alpha);
+                var frameTime = new EcsTime(m_Clock.Tick, Math.Min(realDeltaSeconds, m_Clock.MaxFrameDeltaSeconds),
+                    m_Clock.TickIntervalSeconds, m_Clock.Alpha);
                 m_Groups[(int)EcsPhase.Interpolation].Update(in frameTime);
                 m_Groups[(int)EcsPhase.Presentation].Update(in frameTime);
                 ProcessDespawnSync(in frameTime);
@@ -184,7 +184,7 @@ namespace EjoyFramework.Core.Ecs
                 while (tick < targetTick)
                 {
                     tick++; // Comparison before increment permits uint.MaxValue without wrapping.
-                    var time = new EcsTime(tick, m_Clock.TickInterval, m_Clock.TickInterval, 0, isReplay: true);
+                    var time = new EcsTime(tick, m_Clock.TickIntervalSeconds, m_Clock.TickIntervalSeconds, 0, isReplay: true);
                     for (int i = (int)EcsPhase.TickInput; i <= (int)EcsPhase.TickResolve; i++)
                         m_Groups[i].UpdateReplay(in time);
                     // Catch writes queued into skipped or already-executed groups before capture.
@@ -225,7 +225,7 @@ namespace EjoyFramework.Core.Ecs
         public void Dispose()
         {
             if (m_Disposed) return;
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (m_Running) throw new InvalidOperationException("Cannot dispose a running EcsLoop.");
             if (!m_World.IsDisposed) m_World.RequireNotReplaying();
             for (int i = 0; i < m_Groups.Length; i++) m_Groups[i].Dispose();
@@ -266,13 +266,13 @@ namespace EjoyFramework.Core.Ecs
 
         private void RequireEditable()
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (m_Disposed) throw new ObjectDisposedException(nameof(EcsLoop));
             if (m_Running) throw new InvalidOperationException("Cannot modify or reenter a running EcsLoop.");
             m_World.RequireNotDisposed();
         }
 
-        private void RequireOwnerThread()
+        private void EnsureOwnerThread()
         {
             if (Environment.CurrentManagedThreadId != m_OwnerThreadId)
                 throw new InvalidOperationException("Use EcsLoop only on its constructing thread.");

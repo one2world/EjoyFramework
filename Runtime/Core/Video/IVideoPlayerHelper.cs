@@ -44,7 +44,7 @@ namespace EjoyFramework.Core.Video
         /// 每帧轮询（由 <see cref="IVideoManager"/> 转发）。
         /// 多数实现可留空（VideoPlayer 自驱），保留此入口以便实现方按需做进度 / 超时检查。
         /// </summary>
-        void Update(float elapseSeconds, float realElapseSeconds);
+        void Update(float deltaTime, float unscaledDeltaTime);
 
         /// <summary>底层内容准备就绪（可开始播放）时触发。</summary>
         event Action<IVideoPlayerHelper> Prepared;

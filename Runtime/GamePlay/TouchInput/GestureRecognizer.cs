@@ -118,7 +118,7 @@ namespace EjoyFramework.GamePlay.TouchInput
         /// <param name="sample">触摸采样。</param>
         public void Feed(TouchSample sample)
         {
-            // 将内部时钟前向同步到采样的绝对时间，使框架 Update(elapse) 路径下基于时间的判定
+            // 将内部时钟前向同步到采样的绝对时间，使框架 Update(deltaTime) 路径下基于时间的判定
             // （长按触发、双击窗口过期）与以 sample.Time 戳记的 m_StartTime / m_PendingTapTime 同源。
             // 仅前向推进，避免乱序 / 迟到采样把时钟回拨。手动 Update(now) 路径不受影响（Tick 直接用传入 now）。
             if (sample.Time > m_Now)
@@ -154,14 +154,14 @@ namespace EjoyFramework.GamePlay.TouchInput
 
         /// <summary>
         /// 框架每帧轮询：以累计时间推进基于时间的判定（长按触发、双击窗口过期清理）。
-        /// 把相对帧时长 <paramref name="elapseSeconds"/> 累加到内部 <c>m_Now</c>，再以绝对时间执行判定，
+        /// 把相对帧时长 <paramref name="deltaTime"/> 累加到内部 <c>m_Now</c>，再以绝对时间执行判定，
         /// 与 <see cref="Update(float)"/> 的手动驱动共用同一套逻辑。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间（秒）。</param>
-        /// <param name="realElapseSeconds">真实流逝时间（秒），本模块不使用。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间（秒）。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间（秒），本模块不使用。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            m_Now += elapseSeconds;
+            m_Now += deltaTime;
             Tick(m_Now);
         }
 

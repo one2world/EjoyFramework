@@ -351,7 +351,7 @@ namespace EjoyFramework.Core.Quality
             m_Telemetry.Record(ref r);
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             // 帧数据由 ReportFrame 推入（Unity 层带 FrameTimingManager 的工作耗时）
         }

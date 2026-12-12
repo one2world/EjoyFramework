@@ -198,14 +198,14 @@ namespace EjoyFramework.Tests
             int scaledHits = 0;
             int unscaledHits = 0;
 
-            // 模拟 Time.timeScale = 0：elapseSeconds=0，realElapseSeconds 仍走真实时间。
+            // 模拟 Time.timeScale = 0：deltaTime=0，unscaledDeltaTime 仍走真实时间。
             int scaledId = tm.AddTimer(1f, () => scaledHits++, useUnscaledTime: false);
             int unscaledId = tm.AddTimer(1f, () => unscaledHits++, useUnscaledTime: true);
 
             tm.Update(0f, 1f);   // scaled 不推进；unscaled 推进 1 秒
 
-            Assert.AreEqual(0, scaledHits, "缩放定时器在 elapse=0 时不应推进");
-            Assert.AreEqual(1, unscaledHits, "非缩放定时器应按 realElapse 推进并触发");
+            Assert.AreEqual(0, scaledHits, "缩放定时器在 deltaTime=0 时不应推进");
+            Assert.AreEqual(1, unscaledHits, "非缩放定时器应按 unscaledDeltaTime 推进并触发");
             Assert.IsTrue(tm.IsTimerActive(scaledId));
             Assert.IsFalse(tm.IsTimerActive(unscaledId));
         }

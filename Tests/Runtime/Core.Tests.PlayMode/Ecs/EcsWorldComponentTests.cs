@@ -52,7 +52,7 @@ namespace EjoyFramework.Tests.PlayMode.Ecs
                 var presentation = new CountSystem();
                 driver.Loop.Add(EcsPhase.TickSimulation, simulation);
                 driver.Loop.Add(EcsPhase.Presentation, presentation);
-                double halfTick = driver.Clock.TickInterval / 2;
+                double halfTick = driver.Clock.TickIntervalSeconds / 2;
 
                 Assert.That(driver.Step(halfTick), Is.Zero);
                 Assert.That(simulation.Count, Is.Zero);
@@ -99,7 +99,7 @@ namespace EjoyFramework.Tests.PlayMode.Ecs
                 driver.World.Query().ForEach(e =>
                     Assert.Throws<InvalidOperationException>(() => driver.Shutdown()));
                 driver.Loop.Add(EcsPhase.TickSimulation, new ShutdownSystem(driver));
-                Assert.DoesNotThrow(() => driver.Step(driver.Clock.TickInterval));
+                Assert.DoesNotThrow(() => driver.Step(driver.Clock.TickIntervalSeconds));
                 Assert.That(driver.IsInitialized, Is.True);
                 Assert.That(driver.Loop.IsFaulted, Is.False);
                 var world = driver.World;
@@ -124,7 +124,7 @@ namespace EjoyFramework.Tests.PlayMode.Ecs
                 var driver = go.AddComponent<EcsWorldComponent>();
                 var failure = new ThrowSystem();
                 driver.Loop.Add(EcsPhase.TickSimulation, failure);
-                Assert.Throws<InvalidOperationException>(() => driver.Step(driver.Clock.TickInterval));
+                Assert.Throws<InvalidOperationException>(() => driver.Step(driver.Clock.TickIntervalSeconds));
                 Assert.That(driver.enabled, Is.False);
                 Assert.That(driver.IsInitialized, Is.True);
                 Assert.That(driver.Loop.IsFaulted, Is.True);
@@ -132,7 +132,7 @@ namespace EjoyFramework.Tests.PlayMode.Ecs
                 driver.Loop.Remove(EcsPhase.TickSimulation, failure);
                 driver.ResetClock(10);
                 Assert.That(driver.enabled, Is.False, "重置不擅自恢复自动推进");
-                Assert.That(driver.Step(driver.Clock.TickInterval), Is.EqualTo(1));
+                Assert.That(driver.Step(driver.Clock.TickIntervalSeconds), Is.EqualTo(1));
                 Assert.That(driver.Clock.Tick, Is.EqualTo(11u));
             }
             finally { Object.DestroyImmediate(go); }

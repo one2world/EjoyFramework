@@ -45,7 +45,7 @@ namespace EjoyFramework.Core.ObjectPool
             get { return m_ObjectPools.Count; }
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             int n = m_ObjectPools.Count;
             if (n == 0) return;
@@ -68,7 +68,7 @@ namespace EjoyFramework.Core.ObjectPool
 
             for (int i = 0; i < idx; i++)
             {
-                try { m_UpdateScratch[i].Update(elapseSeconds, realElapseSeconds); }
+                try { m_UpdateScratch[i].Update(deltaTime, unscaledDeltaTime); }
                 catch (Exception ex) { FrameworkLog.Error("ObjectPool '{0}' Update threw: {1}", m_UpdateScratch[i].FullName, ex); }
                 m_UpdateScratch[i] = null;
             }

@@ -214,9 +214,9 @@ namespace EjoyFramework.GamePlay.Factions
         /// <summary>
         /// 游戏框架模块轮询。阵营关系注册表无逐帧逻辑，空实现。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间（秒）。</param>
-        /// <param name="realElapseSeconds">真实流逝时间（秒）。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间（秒）。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间（秒）。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

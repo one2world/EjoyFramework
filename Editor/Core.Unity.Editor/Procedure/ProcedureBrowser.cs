@@ -14,13 +14,14 @@ namespace EjoyFramework.Core.Unity.Editor.Tools
     /// <summary>
     /// 列出工程内的具体 Procedure 类型，支持跳转到对应脚本。
     /// </summary>
-    public sealed class ProcedureGraphViewer : EditorWindow
+    [UnityEngine.Scripting.APIUpdating.MovedFrom(true, sourceClassName: "ProcedureGraphViewer")]
+    public sealed class ProcedureBrowser : EditorWindow
     {
         private List<Type> m_Procedures;
         private Vector2 m_Scroll;
 
-        [MenuItem("EjoyFramework/Core/Procedure/Graph Viewer")]
-        public static void Open() => GetWindow<ProcedureGraphViewer>("Procedure Graph").Show();
+        [MenuItem("EjoyFramework/Core/Procedure/Browser")]
+        public static void Open() => GetWindow<ProcedureBrowser>("Procedure Browser").Show();
 
         private void OnEnable() => Scan();
 

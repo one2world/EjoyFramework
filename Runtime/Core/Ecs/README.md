@@ -201,7 +201,7 @@ systems.Update(in frame);
 // systems.Update(0.02f) 仍是便捷入口，仅构造无 tick 的帧时间。
 ```
 
-`ISystem` 只有 `Update(World, CommandBuffer, in EcsTime)` 一个契约。`SystemGroup.Update(in EcsTime)` 原样传递时间，不累加或保存时钟；`DeltaTime`、`TickInterval`、`Alpha`、`ElapsedTime` 均为 double。`EcsTime.ForFrame(deltaTime)` 与 `default(EcsTime)` 不表示模拟 tick：Tick、TickInterval、Alpha、ElapsedTime 为 0，IsReplay 为 false（default 的 DeltaTime 也为 0）。TickInterval 为 0 时不允许非零 tick、插值或重放状态。只有已知 tick 网格的调用方才构造正 TickInterval 的快照。
+`ISystem` 只有 `Update(World, CommandBuffer, in EcsTime)` 一个契约。`SystemGroup.Update(in EcsTime)` 原样传递时间，不累加或保存时钟；`DeltaTime`、`TickIntervalSeconds`、`Alpha`、`ElapsedTime` 均为 double。`EcsTime.ForFrame(deltaTime)` 与 `default(EcsTime)` 不表示模拟 tick：Tick、TickIntervalSeconds、Alpha、ElapsedTime 为 0，IsReplay 为 false（default 的 DeltaTime 也为 0）。TickIntervalSeconds 为 0 时不允许非零 tick、插值或重放状态。只有已知 tick 网格的调用方才构造正 TickIntervalSeconds 的快照。
 
 固定 tick 的阶段驱动使用 `EcsLoop`，显式注入 `TickClock`（默认 30 Hz）。初始化时注册系统，之后每帧调用 RunFrame：
 
@@ -217,9 +217,9 @@ int completedTicks = loop.RunFrame(realDeltaSeconds);
 
 `TickCompletedSink` 是借用的可选采集回调，只能在帧间替换；多 tick 帧会逐个回调，零 tick 帧不回调。它在遍历之外、循环执行之内运行，失败按现有规则使循环进入故障态，不回退已消费时间。这不是强制只读阶段：采集者必须不修改 World，排除仍 pending 的销毁实体，并先填好全部行再发布一个完整采集批次。
 
-Tick 阶段收到当前消费的 tick、固定 DeltaTime/TickInterval、Alpha=0；表现阶段收到最新消费 tick、钳制到 MaxFrameDelta 的帧 DeltaTime 及余量 Alpha。ElapsedTime 始终为 tick 网格时间。EcsTime 不携带阶段元数据，系统按注册位置确定职责。Interpolation 只是调度阶段，历史状态与实际插值仍由调用方系统实现。
+Tick 阶段收到当前消费的 tick、固定 DeltaTime/TickIntervalSeconds、Alpha=0；表现阶段收到最新消费 tick、钳制到 MaxFrameDeltaSeconds 的帧 DeltaTime 及余量 Alpha。ElapsedTime 始终为 tick 网格时间。EcsTime 不携带阶段元数据，系统按注册位置确定职责。Interpolation 只是调度阶段，历史状态与实际插值仍由调用方系统实现。
 
-时钟配置不可变；MaxFrameDelta 先钳制帧时长，DroppedTicks 只统计随后追赶预算丢弃的整 tick，不统计帧时长钳制丢弃的时间。循环和时钟必须在同一线程构造/使用；使用循环期间不要从外部驱动、重置或共享该时钟。循环拥有各阶段组，不拥有 World、时钟或系统对象，Dispose 只释放组；运行时禁止重入、注册修改、重置或 Dispose。
+时钟配置不可变；MaxFrameDeltaSeconds 先钳制帧时长，DroppedTicks 只统计随后追赶预算丢弃的整 tick，不统计帧时长钳制丢弃的时间。循环和时钟必须在同一线程构造/使用；使用循环期间不要从外部驱动、重置或共享该时钟。循环拥有各阶段组，不拥有 World、时钟或系统对象，Dispose 只释放组；运行时禁止重入、注册修改、重置或 Dispose。
 
 系统执行或命令回放失败时立即停止后续阶段，SystemGroup 清理尚未回放的命令；之前已提交的世界修改和已消费 tick 不回滚。循环进入 IsFaulted 状态，剩余 pending ticks 保留供诊断。宿主修复世界状态后必须调用 `loop.ResetClock(explicitTick)`，清空 pending、余量和丢弃计数并解除故障，再运行新帧；该方法不恢复世界、不重放部分失败的 tick。非法输入和入口条件失败不累加时间，也不使循环进入故障状态。
 

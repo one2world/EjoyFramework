@@ -16,8 +16,20 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
     [TestFixture]
     public sealed class ServerQueryAndMatchmakerTests
     {
-        [Test]
-        public void SqpChallengeHandshake_QueriesServerInfoAndMeasuresPing()
+        [TestCase("localhost", 1, true)]
+        [TestCase("localhost", 65535, true)]
+        [TestCase("localhost", 0, false)]
+        [TestCase("localhost", 65536, false)]
+        [TestCase("", 7913, false)]
+        public void HasValidServerEndpoint_OnlyRequiresHostAndPort(string host, int port, bool expected)
+        {
+            var assignment = new MatchAssignment(null, null, host, port);
+            Assert.AreEqual(expected, assignment.HasValidServerEndpoint);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SqpChallengeHandshake_QueriesServerInfoAndMeasuresPing(bool refreshAll)
         {
             var expected = new ServerQueryInfo(
                 serverName: "Arena-US-West-01",
@@ -50,8 +62,16 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
                 Assert.AreEqual(0, server.QueryCount);
             }
 
-            client.AddEndpoint(endpoint);
-            client.RefreshAll();
+            if (refreshAll)
+            {
+                client.AddEndpoint(endpoint);
+                client.RefreshAll();
+            }
+            else
+            {
+                client.RequestServerInfo(endpoint);
+            }
+            Assert.IsFalse(client.TryGetLatestResult(endpoint, out _));
 
             var sw = Stopwatch.StartNew();
             while (!received.HasValue && sw.Elapsed.TotalSeconds < 2.0)
@@ -61,6 +81,8 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
                 Thread.Sleep(2);
             }
 
+            Assert.IsTrue(client.TryGetLatestResult(endpoint, out var latest));
+            Assert.AreEqual(expected, latest.Info);
             Assert.IsTrue(received.HasValue, "SQP two-step handshake should complete.");
             Assert.AreEqual(expected, received.Value.Info);
             Assert.GreaterOrEqual(received.Value.PingMs, 0f);

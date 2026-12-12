@@ -25,73 +25,73 @@ namespace EjoyFramework.Tests
         private sealed class P_Minus100 : FrameworkModule
         {
             public override int Priority => -100;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(-100); }
         }
         private sealed class P_Minus2 : FrameworkModule
         {
             public override int Priority => -2;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(-2); }
         }
         private sealed class P_Zero : FrameworkModule
         {
             public override int Priority => 0;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(0); }
         }
         private sealed class P_One : FrameworkModule
         {
             public override int Priority => 1;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(1); }
         }
         private sealed class P_Four : FrameworkModule
         {
             public override int Priority => 4;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(4); }
         }
         private sealed class P_Five : FrameworkModule
         {
             public override int Priority => 5;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(5); }
         }
         private sealed class P_Seven : FrameworkModule
         {
             public override int Priority => 7;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(7); }
         }
         private sealed class P_Ten : FrameworkModule
         {
             public override int Priority => 10;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(10); }
         }
         private sealed class P_Twenty : FrameworkModule
         {
             public override int Priority => 20;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(20); }
         }
         private sealed class P_Fifty : FrameworkModule
         {
             public override int Priority => 50;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(50); }
         }
         private sealed class P_Hundred : FrameworkModule
         {
             public override int Priority => 100;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { s_ShutdownLog.Add(100); }
         }
         private sealed class ThrowingModule : FrameworkModule
         {
             public override int Priority => 5;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown()
             {
                 s_ShutdownLog.Add(5);
@@ -119,9 +119,9 @@ namespace EjoyFramework.Tests
         private sealed class StopModule : FrameworkModule
         {
             public override int Priority => 100;
-            public override void Update(float a, float b) => Framework.Shutdown();
-            public override void LateUpdate(float a, float b) => Framework.Shutdown();
-            public override void FixedUpdate(float a, float b) => Framework.Shutdown();
+            public override void Update(float deltaTime, float unscaledDeltaTime) => Framework.Shutdown();
+            public override void LateUpdate(float deltaTime, float unscaledDeltaTime) => Framework.Shutdown();
+            public override void FixedUpdate(float fixedDeltaTime, float fixedUnscaledDeltaTime) => Framework.Shutdown();
             public override void Shutdown() { }
         }
 
@@ -143,9 +143,9 @@ namespace EjoyFramework.Tests
         {
             private readonly System.Action m_Callback;
             public UpdateProbe(System.Action callback) => m_Callback = callback;
-            public override void Update(float a, float b) => m_Callback();
-            public override void LateUpdate(float a, float b) => m_Callback();
-            public override void FixedUpdate(float a, float b) => m_Callback();
+            public override void Update(float deltaTime, float unscaledDeltaTime) => m_Callback();
+            public override void LateUpdate(float deltaTime, float unscaledDeltaTime) => m_Callback();
+            public override void FixedUpdate(float fixedDeltaTime, float fixedUnscaledDeltaTime) => m_Callback();
             public override void Shutdown() { }
         }
 

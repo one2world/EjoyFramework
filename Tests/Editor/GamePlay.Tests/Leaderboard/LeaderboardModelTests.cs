@@ -10,11 +10,11 @@ using NUnit.Framework;
 namespace EjoyFramework.GamePlay.Tests.Leaderboard
 {
     /// <summary>
-    /// 针对 <see cref="LeaderboardBoard"/> 快照写入与排序、按 Id 查询、Self 设置、
+    /// 针对 <see cref="LeaderboardModel"/> 快照写入与排序、按 Id 查询、Self 设置、
     /// 邻居窗口裁剪以及变更事件触发的单元测试。
     /// </summary>
     [TestFixture]
-    public class LeaderboardBoardTests
+    public class LeaderboardModelTests
     {
         // 构造一份 5 人榜单（名次 1..5），故意乱序传入以验证内部按名次升序存储。
         private static List<LeaderboardEntry> FivePlayersUnsorted()
@@ -32,7 +32,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void Constructor_StoresId_AndStartsEmpty()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
 
             Assert.AreEqual("weekly", board.Id);
             Assert.AreEqual(0, board.Count);
@@ -43,7 +43,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void SetEntries_StoresSortedByRankAscending()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
 
             board.SetEntries(FivePlayersUnsorted());
 
@@ -60,7 +60,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void SetEntries_TiedRanks_PreserveInputOrder_Stable()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
 
             // 三个并列名次 2（输入顺序 a,b,c）：稳定排序后必须保持 a,b,c 不被打乱。
             board.SetEntries(new List<LeaderboardEntry>
@@ -82,7 +82,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void SetEntries_Null_ClearsSnapshot()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
             Assert.AreEqual(5, board.Count);
 
@@ -95,7 +95,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void SetEntries_Replaces_PreviousSnapshot()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
 
             board.SetEntries(new List<LeaderboardEntry>
@@ -111,7 +111,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void TryGet_Hit_ReturnsEntry()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
 
             bool found = board.TryGet("p3", out LeaderboardEntry entry);
@@ -125,7 +125,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void TryGet_Miss_ReturnsFalseAndDefault()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
 
             bool found = board.TryGet("does-not-exist", out LeaderboardEntry entry);
@@ -137,7 +137,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void TryGet_NullOrEmptyId_ReturnsFalse()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
 
             Assert.IsFalse(board.TryGet(null, out _));
@@ -147,7 +147,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void SetSelf_StoresSelf()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             LeaderboardEntry self = new LeaderboardEntry(2, "p2", "B", 90);
 
             board.SetSelf(self);
@@ -160,7 +160,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void GetAroundSelf_Middle_ReturnsSymmetricWindow()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
             board.SetSelf(new LeaderboardEntry(3, "p3", "C", 80));
 
@@ -176,7 +176,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void GetAroundSelf_ClampsAtTop()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
             board.SetSelf(new LeaderboardEntry(1, "p1", "A", 100));
 
@@ -192,7 +192,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void GetAroundSelf_ClampsAtBottom()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
             board.SetSelf(new LeaderboardEntry(5, "p5", "E", 60));
 
@@ -208,7 +208,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void GetAroundSelf_RadiusZero_ReturnsOnlySelf()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
             board.SetSelf(new LeaderboardEntry(3, "p3", "C", 80));
 
@@ -221,7 +221,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void GetAroundSelf_NegativeRadius_TreatedAsZero()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
             board.SetSelf(new LeaderboardEntry(3, "p3", "C", 80));
 
@@ -234,7 +234,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void GetAroundSelf_SelfNull_ReturnsEmpty()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
 
             IReadOnlyList<LeaderboardEntry> window = board.GetAroundSelf(2);
@@ -246,7 +246,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void GetAroundSelf_SelfNotInEntries_ReturnsEmpty()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             board.SetEntries(FivePlayersUnsorted());
             board.SetSelf(new LeaderboardEntry(99, "ghost", "Ghost", 1));
 
@@ -259,9 +259,9 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void OnChanged_FiresOnSetEntries()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             int fired = 0;
-            LeaderboardBoard fromArg = null;
+            LeaderboardModel fromArg = null;
             board.OnChanged += b =>
             {
                 fired++;
@@ -277,7 +277,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void OnChanged_FiresOnSetSelf()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             int fired = 0;
             board.OnChanged += b => fired++;
 
@@ -289,7 +289,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
         [Test]
         public void OnChanged_FiresOncePerMutation()
         {
-            LeaderboardBoard board = new LeaderboardBoard("weekly");
+            LeaderboardModel board = new LeaderboardModel("weekly");
             int fired = 0;
             board.OnChanged += b => fired++;
 
@@ -314,7 +314,7 @@ namespace EjoyFramework.GamePlay.Tests.Leaderboard
 
             IReadOnlyList<LeaderboardEntry> ranked = Ranking.Rank(rows);
 
-            LeaderboardBoard board = new LeaderboardBoard("season");
+            LeaderboardModel board = new LeaderboardModel("season");
             board.SetEntries(ranked);
             Assert.IsTrue(board.TryGet("p2", out LeaderboardEntry me));
             board.SetSelf(me);

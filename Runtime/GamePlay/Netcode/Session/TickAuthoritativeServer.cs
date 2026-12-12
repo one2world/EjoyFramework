@@ -28,7 +28,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             public TickCommandAdmissionResult LastAdmission;
         }
 
-        private readonly int m_OwnerThread = Environment.CurrentManagedThreadId;
+        private readonly int m_OwnerThreadId = Environment.CurrentManagedThreadId;
         private readonly long m_ServerInstanceId;
         private readonly IBudgetedNetTransport m_Transport;
         private readonly World m_World;
@@ -59,15 +59,15 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         public event Action<TickPeerHandle> ConnectionObserved;
         /// <summary>Raised after the whole removal batch is closed and any successful tick batch has committed.</summary>
         public event Action<TickPeerHandle> PeerClosed;
-        public uint LastCompletedTick { get { RequireOwner(); return m_LastCompletedTick; } }
+        public uint LastCompletedTick { get { EnsureOwnerThread(); return m_LastCompletedTick; } }
         /// <summary>Read-only clock observation; can exceed LastCompletedTick after failed execution.</summary>
-        public uint ClockTick { get { RequireOwner(); return m_Clock.Tick; } }
-        public bool IsFaulted { get { RequireOwner(); return m_Faulted; } }
-        public bool IsStarted { get { RequireOwner(); return m_Started; } }
-        public int ConnectedPeerCount { get { RequireOwner(); return m_ConnectedCount; } }
-        public int AuthorizedPeerCount { get { RequireOwner(); return m_AuthorizedCount; } }
+        public uint ClockTick { get { EnsureOwnerThread(); return m_Clock.Tick; } }
+        public bool IsFaulted { get { EnsureOwnerThread(); return m_Faulted; } }
+        public bool IsStarted { get { EnsureOwnerThread(); return m_Started; } }
+        public int ConnectedPeerCount { get { EnsureOwnerThread(); return m_ConnectedCount; } }
+        public int AuthorizedPeerCount { get { EnsureOwnerThread(); return m_AuthorizedCount; } }
         /// <summary>First cleanup failure, if any. A throwing transport cannot be claimed fully shut down.</summary>
-        public Exception CleanupFailure { get { RequireOwner(); return m_CleanupFailure; } }
+        public Exception CleanupFailure { get { EnsureOwnerThread(); return m_CleanupFailure; } }
         /// <summary>
         /// Borrowed tick-scoped selections in stable slot order. Valid only during this tick's
         /// systems/capture; never retain across a boundary. Empty outside a tick or after fault.
@@ -76,7 +76,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         {
             get
             {
-                RequireOwner();
+                EnsureOwnerThread();
                 return m_TickActive && !m_Faulted ? m_Active.AsSpan(0, m_ActiveCount)
                     : ReadOnlySpan<TickPeerCommand<TCommand>>.Empty;
             }
@@ -103,7 +103,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_ActiveIndices = new int[m_Options.MaxPeers];
             m_CloseNotes = new TickPeerHandle[m_Options.MaxPeers];
             m_KickNotes = new int[m_Options.MaxPeers];
-            m_Clock = new TickClock(m_Options.TickRate, m_Options.MaxTicksPerFrame, m_Options.MaxFrameDelta);
+            m_Clock = new TickClock(m_Options.TickRate, m_Options.MaxTicksPerFrame, m_Options.MaxFrameDeltaSeconds);
             m_Clock.Reset(m_Options.InitialTick);
             m_LastCompletedTick = m_Options.InitialTick;
             m_Loop = new EcsLoop(world, m_Clock);
@@ -115,7 +115,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>Setup only. Tick phases and Despawn are supported; borrowed systems are never disposed here.</summary>
         public void AddSystem(EcsPhase phase, ISystem system, int order = 0)
         {
-            RequireOwner(); RequireNotDisposed();
+            EnsureOwnerThread(); RequireNotDisposed();
             if (m_Started || m_Starting || m_Faulted || m_Running || m_Terminating)
                 throw new InvalidOperationException("System registration is closed once startup begins.");
             if (system == null) throw new ArgumentNullException(nameof(system));
@@ -127,7 +127,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>One bounded ingress pump followed by one EcsLoop.RunFrame. No receive-driven simulation.</summary>
         public int RunFrame(double serverDelta)
         {
-            RequireOwner(); RequireNotDisposed();
+            EnsureOwnerThread(); RequireNotDisposed();
             if (m_Running || m_Starting || m_NotificationDepth != 0 || m_HandlerDepth != 0
                 || m_Terminating || m_Authorizing || m_ApplyingRevokes)
                 throw new InvalidOperationException("Cannot reenter server dispatch.");
@@ -179,9 +179,9 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             if (failure != null) failure.Throw();
             if (m_Faulted) throw new InvalidOperationException("The authoritative session is faulted.");
         }
-        private void RequireOwner()
+        private void EnsureOwnerThread()
         {
-            if (Environment.CurrentManagedThreadId != m_OwnerThread)
+            if (Environment.CurrentManagedThreadId != m_OwnerThreadId)
                 throw new InvalidOperationException("Use the authoritative server on its constructing thread.");
         }
         private void RequireNotDisposed()

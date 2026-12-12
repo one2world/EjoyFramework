@@ -49,7 +49,7 @@ namespace EjoyFramework.Core.Save
             get { return "SaveManager needs ISaveStorageHelper. Configure SaveComponent or call SetStorageHelper before use."; }
         }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
         public override void Shutdown() { }
 
         public void SetStorageHelper(ISaveStorageHelper helper)
@@ -202,11 +202,16 @@ namespace EjoyFramework.Core.Save
             return default(T);
         }
 
-        public bool DeleteSlot(int slotId)
+        public SaveSlotDeleteResult DeleteSlot(int slotId)
         {
             Framework.EnsureMainThread(nameof(DeleteSlot));
             EnsureStorage();
-            return m_Storage.Delete(slotId);
+            try { return m_Storage.DeleteSlot(slotId); }
+            catch (Exception ex)
+            {
+                FrameworkLog.Warning("DeleteSlot: storage failed for slot {0}: {1}", slotId, ex);
+                return SaveSlotDeleteResult.Failed;
+            }
         }
 
         public void DeleteAllSlots()
@@ -215,8 +220,8 @@ namespace EjoyFramework.Core.Save
             EnsureStorage();
             foreach (int id in m_Storage.EnumerateSlotIds())
             {
-                try { m_Storage.Delete(id); }
-                catch (Exception ex) { FrameworkLog.Error("DeleteAllSlots: delete {0} threw: {1}", id, ex); }
+                if (DeleteSlot(id) == SaveSlotDeleteResult.Failed)
+                    FrameworkLog.Error("DeleteAllSlots: failed to delete slot {0}.", id);
             }
         }
 

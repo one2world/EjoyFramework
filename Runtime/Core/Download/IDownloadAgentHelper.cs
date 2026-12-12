@@ -48,7 +48,7 @@ namespace EjoyFramework.Core.Download
         /// <summary>
         /// 轮询推进在途传输（由管理器在主线程逐帧调用）：计算增量并触发进度 / 完成 / 失败事件。
         /// </summary>
-        void Update(float elapseSeconds, float realElapseSeconds);
+        void Update(float deltaTime, float unscaledDeltaTime);
 
         /// <summary>
         /// 重置：中止在途请求、释放底层资源、清空内部状态，使该辅助器可被复用于下一个任务。

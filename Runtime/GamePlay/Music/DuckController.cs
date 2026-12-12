@@ -79,13 +79,13 @@ namespace EjoyFramework.GamePlay.Music
         }
 
         /// <summary>
-        /// 框架模块每帧轮询：以逻辑时间增量推进压低平滑。等价于调用 <see cref="Tick"/>(elapseSeconds)。
+        /// 框架模块每帧轮询：以逻辑时间增量推进压低平滑。等价于调用 <see cref="Tick"/>(deltaTime)。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑时间增量（秒）。</param>
-        /// <param name="realElapseSeconds">真实时间增量（秒），本模块不使用。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑时间增量（秒）。</param>
+        /// <param name="unscaledDeltaTime">真实时间增量（秒），本模块不使用。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            Tick(elapseSeconds);
+            Tick(deltaTime);
         }
 
         /// <summary>

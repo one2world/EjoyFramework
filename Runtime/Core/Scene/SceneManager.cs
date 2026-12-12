@@ -112,7 +112,7 @@ namespace EjoyFramework.Core.Scene
             }
         }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
         public override void Shutdown()
         {
             m_LoadedScenes.Clear();

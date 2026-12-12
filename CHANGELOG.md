@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration (breaking changes)
+
+- Update interface implementations and named arguments using the [API migration table](docs/DirectoryConventions.md#naming-migration). Frame callbacks use Unity time terminology. Gameplay durations, network timing and input frame limits now include their units.
+- Replace `LeaderboardBoard`, `FrameWorkTimeSampler` and `ProcedureGraphViewer` with `LeaderboardModel`, `FrameWorkloadSampler` and `ProcedureBrowser`. Existing Unity components accept the previous serialized frame rate, time scale and frame delta field names.
+- Implement `ISaveStorageHelper.DeleteSlot(int)` in place of `Delete(int)`. Both storage and `ISaveManager.DeleteSlot` return `SaveSlotDeleteResult`. Check for `Deleted`, `NotFound` or `Failed` to distinguish cleanup failures from missing saves.
+- Use `ServerQueryClient.RequestServerInfo` to send a query and `TryGetLatestResult` to read the last successful response, which may predate the current request.
+
 ### Fixed
 
 - `MatchmakerClient` distinguishes cancellation from timeout. Superseded requests return cancellation and cannot overwrite the current search or assignment.

@@ -29,7 +29,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
             Assert.AreEqual(TriggerMode.Proximity, trigger.Mode);
             Assert.IsTrue(trigger.IsArmed);
             Assert.AreEqual(0, trigger.TriggerCount);
-            Assert.AreEqual(0f, trigger.CooldownRemaining, Delta);
+            Assert.AreEqual(0f, trigger.RemainingCooldownSeconds, Delta);
         }
 
         [Test]
@@ -37,25 +37,25 @@ namespace EjoyFramework.GamePlay.Tests.Units
         {
             MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity)
             {
-                Cooldown = -5f,
+                CooldownSeconds = -5f,
                 Radius = -3f,
             };
 
-            Assert.AreEqual(0f, trigger.Cooldown, Delta);
+            Assert.AreEqual(0f, trigger.CooldownSeconds, Delta);
             Assert.AreEqual(0f, trigger.Radius, Delta);
         }
 
         [Test]
         public void Interval_NonPositive_FallsBackToOne()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Timer) { Interval = 0f };
-            Assert.AreEqual(1f, trigger.Interval, Delta);
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Timer) { TriggerIntervalSeconds = 0f };
+            Assert.AreEqual(1f, trigger.TriggerIntervalSeconds, Delta);
 
-            trigger.Interval = -2f;
-            Assert.AreEqual(1f, trigger.Interval, Delta);
+            trigger.TriggerIntervalSeconds = -2f;
+            Assert.AreEqual(1f, trigger.TriggerIntervalSeconds, Delta);
 
-            trigger.Interval = 2.5f;
-            Assert.AreEqual(2.5f, trigger.Interval, Delta);
+            trigger.TriggerIntervalSeconds = 2.5f;
+            Assert.AreEqual(2.5f, trigger.TriggerIntervalSeconds, Delta);
         }
 
         // ---------------------------------------------------------------
@@ -65,7 +65,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
         [Test]
         public void Proximity_Fires_WhenTargetInRangeAndArmed()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { Cooldown = 2f };
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { CooldownSeconds = 2f };
             int fired = 0;
             trigger.OnFired += t => fired++;
 
@@ -79,7 +79,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
         [Test]
         public void Proximity_DoesNotFire_WhenTargetNotInRange()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { Cooldown = 2f };
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { CooldownSeconds = 2f };
             int fired = 0;
             trigger.OnFired += t => fired++;
 
@@ -94,27 +94,27 @@ namespace EjoyFramework.GamePlay.Tests.Units
         [Test]
         public void Proximity_AfterFire_EntersCooldown_AndWillNotRefireUntilElapsed()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { Cooldown = 1f };
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { CooldownSeconds = 1f };
             int fired = 0;
             trigger.OnFired += t => fired++;
 
-            // 首次发火，进入冷却。Tick 内先递减冷却（此时为 0）再发火，发火把冷却重置为完整 Cooldown，
+            // 首次发火，进入冷却。Tick 内先递减冷却（此时为 0）再发火，发火把冷却重置为完整 CooldownSeconds，
             // 因此发火这一帧结束后剩余冷却为完整的 1.0（不在发火帧内再扣减）。
             Assert.IsTrue(trigger.Tick(0.1f, targetInRange: true));
             Assert.AreEqual(1, fired);
             Assert.IsFalse(trigger.IsArmed, "刚发火后应处于冷却，未就绪。");
-            Assert.AreEqual(1f, trigger.CooldownRemaining, Delta);
+            Assert.AreEqual(1f, trigger.RemainingCooldownSeconds, Delta);
 
             // 冷却期内即便目标在范围内也不再发火；后续帧才递减冷却。
             Assert.IsFalse(trigger.Tick(0.5f, targetInRange: true));
             Assert.AreEqual(1, fired);
-            Assert.AreEqual(0.5f, trigger.CooldownRemaining, Delta);
+            Assert.AreEqual(0.5f, trigger.RemainingCooldownSeconds, Delta);
         }
 
         [Test]
         public void Proximity_Refires_AfterCooldownElapsed()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { Cooldown = 1f };
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { CooldownSeconds = 1f };
             int fired = 0;
             trigger.OnFired += t => fired++;
 
@@ -137,8 +137,8 @@ namespace EjoyFramework.GamePlay.Tests.Units
         {
             MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Timer)
             {
-                Interval = 1f,
-                Cooldown = 0f,
+                TriggerIntervalSeconds = 1f,
+                CooldownSeconds = 0f,
             };
             int fired = 0;
             trigger.OnFired += t => fired++;
@@ -160,8 +160,8 @@ namespace EjoyFramework.GamePlay.Tests.Units
         {
             MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Timer)
             {
-                Interval = 1f,
-                Cooldown = 0f,
+                TriggerIntervalSeconds = 1f,
+                CooldownSeconds = 0f,
             };
             int fired = 0;
             trigger.OnFired += t => fired++;
@@ -178,7 +178,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
         [Test]
         public void Manual_Fires_OnlyViaTryManualTrigger_WhenArmed()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Manual) { Cooldown = 1f };
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Manual) { CooldownSeconds = 1f };
             int fired = 0;
             trigger.OnFired += t => fired++;
 
@@ -211,7 +211,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
         {
             MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Manual)
             {
-                Cooldown = 0f,
+                CooldownSeconds = 0f,
                 MaxTriggers = 2,
             };
             int fired = 0;
@@ -231,7 +231,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
             trigger.Reset();
             Assert.IsTrue(trigger.IsArmed);
             Assert.AreEqual(0, trigger.TriggerCount);
-            Assert.AreEqual(0f, trigger.CooldownRemaining, Delta);
+            Assert.AreEqual(0f, trigger.RemainingCooldownSeconds, Delta);
 
             Assert.IsTrue(trigger.TryManualTrigger());
             Assert.AreEqual(3, fired);
@@ -243,7 +243,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
         {
             MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Manual)
             {
-                Cooldown = 0f,
+                CooldownSeconds = 0f,
                 MaxTriggers = 0,
             };
 
@@ -263,7 +263,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
         [Test]
         public void OnFired_FiresExactlyOncePerFire()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { Cooldown = 1f };
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Proximity) { CooldownSeconds = 1f };
             int fired = 0;
             MechanismTrigger captured = null;
             trigger.OnFired += t =>
@@ -283,11 +283,11 @@ namespace EjoyFramework.GamePlay.Tests.Units
         [Test]
         public void CooldownRemaining_NeverGoesNegative()
         {
-            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Manual) { Cooldown = 0.5f };
+            MechanismTrigger trigger = new MechanismTrigger(TriggerMode.Manual) { CooldownSeconds = 0.5f };
             trigger.TryManualTrigger(); // cd -> 0.5
 
             trigger.Tick(10f); // 大增量
-            Assert.AreEqual(0f, trigger.CooldownRemaining, Delta);
+            Assert.AreEqual(0f, trigger.RemainingCooldownSeconds, Delta);
             Assert.IsTrue(trigger.IsArmed);
         }
     }

@@ -113,7 +113,7 @@ namespace EjoyFramework.Core.RemoteConfig
             return m_LocalDefaults.TryGetValue(key, out raw);
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

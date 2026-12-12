@@ -14,9 +14,9 @@ namespace EjoyFramework.Core.Ecs
         private double m_Fraction;
 
         public int TickRate { get; }
-        public double TickInterval { get; }
+        public double TickIntervalSeconds { get; }
         public int MaxTicksPerFrame { get; }
-        public double MaxFrameDelta { get; }
+        public double MaxFrameDeltaSeconds { get; }
         public uint Tick { get; private set; }
         public int PendingTicks { get; private set; }
 
@@ -28,40 +28,40 @@ namespace EjoyFramework.Core.Ecs
 
         /// <summary>
         /// Whole ticks discarded by the catch-up budget after frame-delta clamping. Does not
-        /// count wall time removed by MaxFrameDelta. Saturates at long.MaxValue until Reset.
+        /// count wall time removed by MaxFrameDeltaSeconds. Saturates at long.MaxValue until Reset.
         /// </summary>
         public long DroppedTicks { get; private set; }
 
-        public TickClock(int tickRate = 30, int maxTicksPerFrame = 4, double maxFrameDelta = 0.25)
+        public TickClock(int tickRate = 30, int maxTicksPerFrame = 4, double maxFrameDeltaSeconds = 0.25)
         {
             if (tickRate < 1 || tickRate > 1000)
                 throw new ArgumentOutOfRangeException(nameof(tickRate), "Tick rate must be between 1 and 1000 Hz.");
             if (maxTicksPerFrame < 1)
                 throw new ArgumentOutOfRangeException(nameof(maxTicksPerFrame), "Allow at least one tick per frame.");
-            if (!EcsTime.IsFinite(maxFrameDelta) || maxFrameDelta <= 0 || !EcsTime.IsFinite(maxFrameDelta * tickRate))
-                throw new ArgumentOutOfRangeException(nameof(maxFrameDelta), "Use positive finite seconds representable in tick units.");
+            if (!EcsTime.IsFinite(maxFrameDeltaSeconds) || maxFrameDeltaSeconds <= 0 || !EcsTime.IsFinite(maxFrameDeltaSeconds * tickRate))
+                throw new ArgumentOutOfRangeException(nameof(maxFrameDeltaSeconds), "Use positive finite seconds representable in tick units.");
             TickRate = tickRate;
-            TickInterval = 1.0 / tickRate;
+            TickIntervalSeconds = 1.0 / tickRate;
             MaxTicksPerFrame = maxTicksPerFrame;
-            MaxFrameDelta = maxFrameDelta;
+            MaxFrameDeltaSeconds = maxFrameDeltaSeconds;
         }
 
         /// <summary>
-        /// Accepts finite nonnegative seconds, clamps to MaxFrameDelta and prepares at most
+        /// Accepts finite nonnegative seconds, clamps to MaxFrameDeltaSeconds and prepares at most
         /// MaxTicksPerFrame ticks. Excess whole ticks are discarded; the fractional tick survives.
         /// Tick does not change. Rejects an unfinished batch without modifying it. No epsilon
         /// is added at tick boundaries: only a complete tick in double arithmetic becomes due.
         /// </summary>
         public int Accumulate(double realDeltaSeconds)
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (!EcsTime.IsFinite(realDeltaSeconds) || realDeltaSeconds < 0)
                 throw new ArgumentOutOfRangeException(nameof(realDeltaSeconds), "Use finite, nonnegative seconds.");
             if (PendingTicks != 0)
                 throw new InvalidOperationException("Drain pending ticks with TryAdvance or explicitly Reset before accumulating.");
 
             // Work in tick units to avoid repeated subtraction of an inexact seconds interval.
-            double ticks = Math.Min(realDeltaSeconds, MaxFrameDelta) * TickRate;
+            double ticks = Math.Min(realDeltaSeconds, MaxFrameDeltaSeconds) * TickRate;
             double wholeTicks = Math.Floor(ticks);
             // Split first so a very large frame cannot erase the previous fractional tick.
             double fraction = ticks - wholeTicks + m_Fraction;
@@ -86,12 +86,12 @@ namespace EjoyFramework.Core.Ecs
         /// </summary>
         public bool TryAdvance(out EcsTime time)
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             time = default;
             if (PendingTicks == 0) return false;
             if (Tick == uint.MaxValue)
                 throw new OverflowException("Tick sequence exhausted. Reset the clock to an explicit baseline before advancing.");
-            time = new EcsTime(Tick + 1, TickInterval, TickInterval);
+            time = new EcsTime(Tick + 1, TickIntervalSeconds, TickIntervalSeconds);
             Tick++;
             PendingTicks--;
             return true;
@@ -100,17 +100,23 @@ namespace EjoyFramework.Core.Ecs
         /// <summary>Sets the baseline tick; clears pending work, fraction and drop diagnostics.</summary>
         public void Reset(uint tick = TickMath.Invalid)
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             Tick = tick;
             PendingTicks = 0;
             m_Fraction = 0;
             DroppedTicks = 0;
         }
 
-        private void RequireOwnerThread()
+        private void EnsureOwnerThread()
         {
             if (Environment.CurrentManagedThreadId != m_OwnerThreadId)
                 throw new InvalidOperationException("Use TickClock only on its constructing thread.");
         }
+
+        [System.Obsolete("Use TickIntervalSeconds.")]
+        public double TickInterval => TickIntervalSeconds;
+
+        [System.Obsolete("Use MaxFrameDeltaSeconds.")]
+        public double MaxFrameDelta => MaxFrameDeltaSeconds;
     }
 }

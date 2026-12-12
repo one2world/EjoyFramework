@@ -136,7 +136,7 @@ namespace EjoyFramework.Core.Unity
             ILocalizationManager loc = Framework.GetModule<ILocalizationManager>();
             if (loc == null) return;
 
-            if (m_KeepDesignTextWhenDictionaryEmpty && loc.DictionaryCount == 0)
+            if (m_KeepDesignTextWhenDictionaryEmpty && loc.EntryCount == 0)
             {
                 return;
             }

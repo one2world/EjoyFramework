@@ -44,9 +44,9 @@ namespace EjoyFramework.Tests.Ecs
             for (int i = 0; i < ticks.Count; i++)
             {
                 Assert.That(ticks[i].Tick, Is.EqualTo((uint)(i + 1)));
-                Assert.That(ticks[i].DeltaTime, Is.EqualTo(clock.TickInterval));
-                Assert.That(ticks[i].TickInterval, Is.EqualTo(clock.TickInterval));
-                Assert.That(ticks[i].ElapsedTime, Is.EqualTo((i + 1) * clock.TickInterval));
+                Assert.That(ticks[i].DeltaTime, Is.EqualTo(clock.TickIntervalSeconds));
+                Assert.That(ticks[i].TickIntervalSeconds, Is.EqualTo(clock.TickIntervalSeconds));
+                Assert.That(ticks[i].ElapsedTime, Is.EqualTo((i + 1) * clock.TickIntervalSeconds));
                 Assert.That(ticks[i].Alpha, Is.Zero);
                 Assert.That(ticks[i].IsReplay, Is.False);
             }
@@ -55,8 +55,8 @@ namespace EjoyFramework.Tests.Ecs
             {
                 Assert.That(frame.Tick, Is.EqualTo(2));
                 Assert.That(frame.DeltaTime, Is.EqualTo(delta));
-                Assert.That(frame.TickInterval, Is.EqualTo(clock.TickInterval));
-                Assert.That(frame.ElapsedTime, Is.EqualTo(2 * clock.TickInterval));
+                Assert.That(frame.TickIntervalSeconds, Is.EqualTo(clock.TickIntervalSeconds));
+                Assert.That(frame.ElapsedTime, Is.EqualTo(2 * clock.TickIntervalSeconds));
                 Assert.That(frame.Alpha, Is.EqualTo(0.5).Within(1e-12));
                 Assert.That(frame.IsReplay, Is.False);
             }
@@ -149,7 +149,7 @@ namespace EjoyFramework.Tests.Ecs
                 Assert.Throws<InvalidOperationException>(() => c.Playback());
             };
             loop.Add(EcsPhase.TickSimulation, system);
-            Assert.That(loop.RunFrame(clock.TickInterval), Is.EqualTo(1));
+            Assert.That(loop.RunFrame(clock.TickIntervalSeconds), Is.EqualTo(1));
             Assert.That(loop.IsFaulted, Is.False);
         }
 
@@ -192,18 +192,18 @@ namespace EjoyFramework.Tests.Ecs
             CommandBuffer retained = null;
             var capture = new CallbackSystem { Callback = (w, c, t) => retained = c };
             loop.Add(EcsPhase.TickSimulation, capture);
-            loop.RunFrame(clock.TickInterval);
+            loop.RunFrame(clock.TickIntervalSeconds);
             // 借用的缓冲在帧间可记录；失效的 Set 在回放而非记录时触发失败。
             retained.Set(target, new Health());
             Entity reserved = retained.CreateEntity();
             world.DestroyEntity(target);
-            Assert.Throws<InvalidOperationException>(() => loop.RunFrame(clock.TickInterval));
+            Assert.Throws<InvalidOperationException>(() => loop.RunFrame(clock.TickIntervalSeconds));
             Assert.That(loop.IsFaulted, Is.True);
             Assert.That(world.EntityCount, Is.Zero);
             Assert.That(world.IsAlive(reserved), Is.False);
             loop.Remove(EcsPhase.TickSimulation, capture);
             loop.ResetClock(clock.Tick);
-            Assert.That(loop.RunFrame(clock.TickInterval), Is.EqualTo(1));
+            Assert.That(loop.RunFrame(clock.TickIntervalSeconds), Is.EqualTo(1));
             Assert.That(world.EntityCount, Is.Zero);
         }
 
@@ -214,11 +214,11 @@ namespace EjoyFramework.Tests.Ecs
             var clock = new TickClock();
             clock.Reset(uint.MaxValue);
             using var loop = new EcsLoop(world, clock);
-            Assert.Throws<OverflowException>(() => loop.RunFrame(clock.TickInterval));
+            Assert.Throws<OverflowException>(() => loop.RunFrame(clock.TickIntervalSeconds));
             Assert.That(loop.IsFaulted, Is.True);
             Assert.That(clock.Tick, Is.EqualTo(uint.MaxValue));
             loop.ResetClock(0);
-            Assert.That(loop.RunFrame(clock.TickInterval), Is.EqualTo(1));
+            Assert.That(loop.RunFrame(clock.TickIntervalSeconds), Is.EqualTo(1));
         }
 
         [Test]
@@ -254,7 +254,7 @@ namespace EjoyFramework.Tests.Ecs
             Assert.That(clock.Tick, Is.Zero);
             Assert.That(clock.Alpha, Is.Zero);
             Assert.That(loop.IsFaulted, Is.False);
-            Assert.That(loop.RunFrame(clock.TickInterval), Is.EqualTo(1));
+            Assert.That(loop.RunFrame(clock.TickIntervalSeconds), Is.EqualTo(1));
         }
 
         [Test]
@@ -277,7 +277,7 @@ namespace EjoyFramework.Tests.Ecs
         {
             using var world = new World();
             var clock = new TickClock();
-            clock.Accumulate(clock.TickInterval);
+            clock.Accumulate(clock.TickIntervalSeconds);
             Assert.Throws<InvalidOperationException>(() => new EcsLoop(world, clock));
             Assert.That(clock.PendingTicks, Is.EqualTo(1));
             Assert.That(clock.Tick, Is.Zero);
@@ -285,7 +285,7 @@ namespace EjoyFramework.Tests.Ecs
             using var loop = new EcsLoop(world, clock);
             world.Dispose();
             Assert.Throws<ObjectDisposedException>(() => new EcsLoop(world, clock));
-            Assert.Throws<ObjectDisposedException>(() => loop.RunFrame(clock.TickInterval));
+            Assert.Throws<ObjectDisposedException>(() => loop.RunFrame(clock.TickIntervalSeconds));
             Assert.That(clock.PendingTicks, Is.Zero);
             Assert.DoesNotThrow(() => loop.Dispose());
         }
@@ -316,7 +316,7 @@ namespace EjoyFramework.Tests.Ecs
             Assert.That(world.IsDisposed, Is.False);
             Assert.That(system.Disposed, Is.False);
             Assert.DoesNotThrow(() => world.CreateEntity());
-            Assert.DoesNotThrow(() => clock.Accumulate(clock.TickInterval));
+            Assert.DoesNotThrow(() => clock.Accumulate(clock.TickIntervalSeconds));
             Assert.Throws<ObjectDisposedException>(() => loop.RunFrame(0));
             Assert.Throws<ObjectDisposedException>(() => loop.Add(EcsPhase.TickInput, system));
             Assert.Throws<ObjectDisposedException>(() => loop.ResetClock(0));
@@ -349,7 +349,7 @@ namespace EjoyFramework.Tests.Ecs
             loop.Add(EcsPhase.TickResolve, system);
             loop.Add(EcsPhase.Interpolation, system);
             loop.Add(EcsPhase.Presentation, system);
-            double delta = zeroTickFrames ? 0 : clock.TickInterval;
+            double delta = zeroTickFrames ? 0 : clock.TickIntervalSeconds;
             int executed = 0;
             int iterations = 1;
             TestDelegate body = () =>

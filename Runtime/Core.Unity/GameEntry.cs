@@ -52,7 +52,7 @@ namespace EjoyFramework.Core.Unity
             return ComponentRegistry.RequireComponent<T>();
         }
 
-        /// <summary>基础组件（FrameRate / GameSpeed / DontDestroyOnLoad 等全局设置）。</summary>
+        /// <summary>基础组件（TargetFrameRate / TimeScale / DontDestroyOnLoad 等全局设置）。</summary>
         public static BaseComponent Base => ComponentRegistry.GetComponent<BaseComponent>();
 
         /// <summary>全局配置（key-value 读写）。</summary>

@@ -16,7 +16,7 @@ namespace EjoyFramework.Core.Localization
     internal sealed class LocalizationManager : FrameworkModule, ILocalizationManager
     {
         // 允许哈希碰撞的字符串表（键由内容决定、量大）；支持按切片查找。
-        private readonly StringMap<string> m_Dict = new StringMap<string>();
+        private readonly StringMap<string> m_Entries = new StringMap<string>();
         // 已警告过的缺失 key，去重避免逐帧刷屏。
         private readonly HashSet<string> m_WarnedMissingKeys = new HashSet<string>(StringComparer.Ordinal);
         private Language m_Language = Language.Unspecified;
@@ -46,11 +46,11 @@ namespace EjoyFramework.Core.Localization
         public override bool IsModuleConfigured { get { return m_Helper != null; } }
         public override string ConfigurationHint { get { return "Call SetLocalizationHelper(...) before use."; } }
 
-        public override void Update(float a, float b) { }
-        public override void Shutdown() { m_Dict.Clear(); m_LoadCoordinator?.Clear(); m_WarnedMissingKeys.Clear(); }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
+        public override void Shutdown() { m_Entries.Clear(); m_LoadCoordinator?.Clear(); m_WarnedMissingKeys.Clear(); }
 
         public Language Language { get { return m_Language; } set { m_Language = value; } }
-        public int DictionaryCount { get { return m_Dict.Count; } }
+        public int EntryCount { get { return m_Entries.Count; } }
 
         private IResourceManager Resource
         {
@@ -100,7 +100,7 @@ namespace EjoyFramework.Core.Localization
         {
             if (string.IsNullOrEmpty(key)) return "<EmptyKey>";
             string v;
-            if (m_Dict.TryGetValue(key, out v)) return v;
+            if (m_Entries.TryGetValue(key, out v)) return v;
             // 缺失 key：保留 fallback（不抛异常，调用方/测试可能依赖非抛行为），
             // 但每个 key 只告警一次，避免逐帧刷屏。
             if (m_WarnedMissingKeys.Add(key))
@@ -115,9 +115,9 @@ namespace EjoyFramework.Core.Localization
             return Utility.Text.Format(GetString(key), args);
         }
 
-        public bool HasRawString(string key) { return key != null && m_Dict.ContainsKey(key); }
-        public string GetRawString(string key) { string v; return m_Dict.TryGetValue(key, out v) ? v : null; }
-        public bool TryGetRawString(ReadOnlySpan<char> key, out string value) { return m_Dict.TryGetValue(key, out value); }
+        public bool HasRawString(string key) { return key != null && m_Entries.ContainsKey(key); }
+        public string GetRawString(string key) { string v; return m_Entries.TryGetValue(key, out v) ? v : null; }
+        public bool TryGetRawString(ReadOnlySpan<char> key, out string value) { return m_Entries.TryGetValue(key, out value); }
 
         public bool AddRawString(string key, string value)
         {
@@ -133,12 +133,12 @@ namespace EjoyFramework.Core.Localization
         {
             Framework.EnsureMainThread(nameof(AddRawString));
             if (string.IsNullOrEmpty(key)) return false;
-            if (m_Dict.ContainsKey(key))
+            if (m_Entries.ContainsKey(key))
             {
                 if (!overwrite) return false;
                 FrameworkLog.Warning("Localization key overwritten: '{0}'.", key);
             }
-            m_Dict[key] = value ?? string.Empty;
+            m_Entries[key] = value ?? string.Empty;
             m_WarnedMissingKeys.Remove(key);
             return true;
         }
@@ -146,13 +146,13 @@ namespace EjoyFramework.Core.Localization
         public bool RemoveRawString(string key)
         {
             Framework.EnsureMainThread(nameof(RemoveRawString));
-            return key != null && m_Dict.Remove(key);
+            return key != null && m_Entries.Remove(key);
         }
 
         public void RemoveAllRawStrings()
         {
             Framework.EnsureMainThread(nameof(RemoveAllRawStrings));
-            m_Dict.Clear();
+            m_Entries.Clear();
         }
 
         private void FireSuccess(string assetName, float duration, object userData)

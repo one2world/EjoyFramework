@@ -53,7 +53,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         {
             var (serverTransport, clientTransport) = LoopbackTransport.CreatePair();
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: 0.1);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: 0.1);
 
             int joinedConn = -1;
             server.OnClientJoined += conn => joinedConn = conn;
@@ -87,7 +87,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         {
             var (serverTransport, clientTransport) = LoopbackTransport.CreatePair();
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: 0.1);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: 0.1);
 
             int conn = -1;
             server.OnClientJoined += c => conn = c;
@@ -128,7 +128,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         {
             var (serverTransport, clientTransport) = LoopbackTransport.CreatePair();
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: 0.1);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: 0.1);
 
             int conn = -1;
             server.OnClientJoined += c => conn = c;
@@ -175,7 +175,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         {
             var (serverTransport, clientTransport) = LoopbackTransport.CreatePair();
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: 0.1);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: 0.1);
 
             int conn = -1;
             server.OnClientJoined += c => conn = c;
@@ -208,7 +208,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
 
             const double interpDelay = 0.1;
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: interpDelay);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: interpDelay);
 
             int conn = -1;
             server.OnClientJoined += c => conn = c;
@@ -269,7 +269,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
 
             const double interpDelay = 0.1;
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: interpDelay);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: interpDelay);
 
             int conn = -1;
             server.OnClientJoined += c => conn = c;
@@ -312,7 +312,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         {
             var (serverTransport, clientTransport) = LoopbackTransport.CreatePair();
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: 0.1);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: 0.1);
 
             int conn = -1;
             server.OnClientJoined += c => conn = c;
@@ -378,7 +378,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         {
             var (serverTransport, clientTransport) = LoopbackTransport.CreatePair();
             NetcodeServer server = new NetcodeServer(serverTransport, MoverStep, tickRateHz: 30);
-            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySec: 0.1);
+            NetcodeClient client = new NetcodeClient(clientTransport, MoverStep, interpolationDelaySeconds: 0.1);
 
             int conn = -1;
             server.OnClientJoined += c => conn = c;

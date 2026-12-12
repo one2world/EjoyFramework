@@ -52,13 +52,13 @@ namespace EjoyFramework.Core
         /// <summary>
         /// 游戏框架模块轮询。
         /// </summary>
-        public abstract void Update(float elapseSeconds, float realElapseSeconds);
+        public abstract void Update(float deltaTime, float unscaledDeltaTime);
 
         /// <summary>
         /// 游戏框架模块后期轮询（对应 Unity LateUpdate，在所有 Update 之后调用）。
         /// 默认空实现，需要后处理/跟随/IK 顺序的模块可覆写。
         /// </summary>
-        public virtual void LateUpdate(float elapseSeconds, float realElapseSeconds)
+        public virtual void LateUpdate(float deltaTime, float unscaledDeltaTime)
         {
         }
 
@@ -66,7 +66,7 @@ namespace EjoyFramework.Core
         /// 游戏框架模块固定步长轮询（对应 Unity FixedUpdate，物理步长）。
         /// 默认空实现，物理耦合模块可覆写。
         /// </summary>
-        public virtual void FixedUpdate(float fixedElapseSeconds, float realFixedElapseSeconds)
+        public virtual void FixedUpdate(float fixedDeltaTime, float fixedUnscaledDeltaTime)
         {
         }
 

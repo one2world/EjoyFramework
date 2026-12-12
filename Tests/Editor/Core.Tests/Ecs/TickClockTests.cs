@@ -13,7 +13,7 @@ namespace EjoyFramework.Tests.Ecs
             var clock = new TickClock();
             Assert.That(clock.TickRate, Is.EqualTo(30));
             Assert.That(clock.MaxTicksPerFrame, Is.EqualTo(4));
-            Assert.That(clock.MaxFrameDelta, Is.EqualTo(0.25));
+            Assert.That(clock.MaxFrameDeltaSeconds, Is.EqualTo(0.25));
             Assert.That(clock.TryAdvance(out var empty), Is.False);
             Assert.That(empty.Tick, Is.Zero);
             Assert.That(clock.Accumulate(2.5 / 30), Is.EqualTo(2));
@@ -25,7 +25,7 @@ namespace EjoyFramework.Tests.Ecs
                 Assert.That(clock.TryAdvance(out var time), Is.True);
                 Assert.That(time.Tick, Is.EqualTo(tick));
                 Assert.That(time.DeltaTime, Is.EqualTo(1.0 / 30));
-                Assert.That(time.TickInterval, Is.EqualTo(clock.TickInterval));
+                Assert.That(time.TickIntervalSeconds, Is.EqualTo(clock.TickIntervalSeconds));
                 Assert.That(time.ElapsedTime, Is.EqualTo(tick / 30.0));
                 Assert.That(time.Alpha, Is.Zero);
                 Assert.That(time.IsReplay, Is.False);
@@ -53,7 +53,7 @@ namespace EjoyFramework.Tests.Ecs
         public void Default30Hz_BinaryPartitions_AdvanceOnlyWhenComplete(int partitions)
         {
             var clock = new TickClock();
-            double delta = clock.TickInterval / partitions;
+            double delta = clock.TickIntervalSeconds / partitions;
             for (int part = 1; part < partitions; part++)
             {
                 Assert.That(clock.Accumulate(delta), Is.Zero);
@@ -98,7 +98,7 @@ namespace EjoyFramework.Tests.Ecs
         {
             var clock = new TickClock();
             // Positive IEEE-754 doubles have consecutive bit patterns for adjacent values.
-            long boundaryBits = BitConverter.DoubleToInt64Bits(clock.TickInterval);
+            long boundaryBits = BitConverter.DoubleToInt64Bits(clock.TickIntervalSeconds);
             double delta = BitConverter.Int64BitsToDouble(boundaryBits + bitOffset);
             Assert.That(clock.Accumulate(delta), Is.EqualTo(expectedTicks));
             Assert.That(clock.Tick, Is.Zero);
@@ -168,7 +168,7 @@ namespace EjoyFramework.Tests.Ecs
         [TestCase(double.NegativeInfinity)]
         [TestCase(double.MaxValue)]
         public void InvalidFrameLimit_IsRejected(double limit)
-            => Assert.Throws<ArgumentOutOfRangeException>(() => new TickClock(maxFrameDelta: limit));
+            => Assert.Throws<ArgumentOutOfRangeException>(() => new TickClock(maxFrameDeltaSeconds: limit));
 
         [Test]
         public void HugeAcceptedDelta_SaturatesDiagnosticsWithoutOverflow()
@@ -220,7 +220,7 @@ namespace EjoyFramework.Tests.Ecs
             {
                 for (int i = 0; i < iterations; i++)
                 {
-                    clock.Accumulate(clock.TickInterval);
+                    clock.Accumulate(clock.TickIntervalSeconds);
                     if (!clock.TryAdvance(out var time)) failedAdvances++;
                     if (time.Tick != (uint)(i + 1)) unexpectedTicks++;
                     last = time.Tick;

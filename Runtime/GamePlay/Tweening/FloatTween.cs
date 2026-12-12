@@ -23,15 +23,15 @@ namespace EjoyFramework.GamePlay.Tweening
         /// </summary>
         /// <param name="from">起点值。</param>
         /// <param name="to">终点值。</param>
-        /// <param name="duration">时长（秒）。</param>
+        /// <param name="durationSeconds">时长（秒）。</param>
         /// <param name="setter">可选的写回回调，每帧用当前值调用。</param>
-        public FloatTween(float from, float to, float duration, Action<float> setter = null)
+        public FloatTween(float from, float to, float durationSeconds, Action<float> setter = null)
         {
             m_From = from;
             m_To = to;
             m_Setter = setter;
             m_Value = from;
-            Initialize(duration);
+            Initialize(durationSeconds);
         }
 
         /// <summary>

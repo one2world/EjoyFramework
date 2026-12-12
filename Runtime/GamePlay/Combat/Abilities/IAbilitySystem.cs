@@ -103,7 +103,7 @@ namespace EjoyFramework.GamePlay.Abilities
         /// </summary>
         /// <param name="abilityId">技能 Id。</param>
         /// <returns>剩余冷却（秒）。</returns>
-        float GetCooldownRemaining(string abilityId);
+        float GetRemainingCooldownSeconds(string abilityId);
 
         /// <summary>
         /// 技能是否处于冷却中。

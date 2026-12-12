@@ -35,10 +35,10 @@ namespace EjoyFramework.EcsSampleTests
             var scenario = new ProjectileScenario(world, loop);
             var target = scenario.SpawnTarget(targetX, 10);
             var shot = scenario.Fire(start, target, speed, 10);
-            for (int i = 0; i < 30; i++) loop.RunFrame(clock.TickInterval);
+            for (int i = 0; i < 30; i++) loop.RunFrame(clock.TickIntervalSeconds);
             Assert.That(world.Get<Position>(shot).X, Is.EqualTo(start + speed).Within(0.0001f));
             Assert.That(world.Get<Health>(target).Value, Is.EqualTo(10));
-            for (int i = 0; i < 60; i++) loop.RunFrame(clock.TickInterval);
+            for (int i = 0; i < 60; i++) loop.RunFrame(clock.TickIntervalSeconds);
             Assert.That(world.IsAlive(shot), Is.False);
             Assert.That(world.IsAlive(target), Is.False);
             Assert.That(world.EntityCount, Is.Zero);

@@ -19,7 +19,7 @@ namespace EjoyFramework.GamePlay.Units
         Proximity,
 
         /// <summary>
-        /// 定时触发：每经过 <see cref="MechanismTrigger.Interval"/> 秒，若已就绪则发火一次（周期循环）。
+        /// 定时触发：每经过 <see cref="MechanismTrigger.TriggerIntervalSeconds"/> 秒，若已就绪则发火一次（周期循环）。
         /// </summary>
         Timer,
 
@@ -38,7 +38,7 @@ namespace EjoyFramework.GamePlay.Units
     /// 设计要点：
     /// <list type="bullet">
     /// <item>
-    /// <b>就绪（IsArmed）</b>：当 <see cref="CooldownRemaining"/> &lt;= 0
+    /// <b>就绪（IsArmed）</b>：当 <see cref="RemainingCooldownSeconds"/> &lt;= 0
     /// <b>且</b>（<see cref="MaxTriggers"/> &lt;= 0 表示无限，或 <see cref="TriggerCount"/> &lt; <see cref="MaxTriggers"/>）时为 true。
     /// 到达 <see cref="MaxTriggers"/> 上限后将<b>永久</b>解除武装，直到 <see cref="Reset"/>。
     /// </item>
@@ -49,9 +49,9 @@ namespace EjoyFramework.GamePlay.Units
     /// </item>
     /// <item>
     /// <b>定时（<see cref="TriggerMode.Timer"/>）</b>：在 <see cref="Tick(float, bool)"/> 累积时间，每满
-    /// <see cref="Interval"/> 秒，若就绪则发火。<b>冷却与周期的关系</b>：Timer 以 <see cref="Interval"/> 作为发火周期；
-    /// <see cref="Cooldown"/> 与之独立叠加——发火后既要再过一个 <see cref="Interval"/>，也要等冷却归零才会再次发火。
-    /// 若不想引入额外节流，请把 <see cref="Cooldown"/> 设为 0（推荐的简单用法），此时纯由 <see cref="Interval"/> 控制节奏。
+    /// <see cref="TriggerIntervalSeconds"/> 秒，若就绪则发火。<b>冷却与周期的关系</b>：Timer 以 <see cref="TriggerIntervalSeconds"/> 作为发火周期；
+    /// <see cref="CooldownSeconds"/> 与之独立叠加——发火后既要再过一个 <see cref="TriggerIntervalSeconds"/>，也要等冷却归零才会再次发火。
+    /// 若不想引入额外节流，请把 <see cref="CooldownSeconds"/> 设为 0（推荐的简单用法），此时纯由 <see cref="TriggerIntervalSeconds"/> 控制节奏。
     /// </item>
     /// <item>
     /// <b>手动（<see cref="TriggerMode.Manual"/>）</b>：<see cref="TryManualTrigger"/> 在就绪时发火并返回 true；
@@ -67,14 +67,14 @@ namespace EjoyFramework.GamePlay.Units
     {
         private readonly TriggerMode m_Mode;
 
-        private float m_Cooldown;
+        private float m_CooldownSeconds;
         private float m_Radius;
-        private float m_Interval;
+        private float m_TriggerIntervalSeconds;
         private int m_MaxTriggers;
 
         private int m_TriggerCount;
-        private float m_CooldownRemaining;
-        private float m_TimerAccumulator;
+        private float m_RemainingCooldownSeconds;
+        private float m_ElapsedSeconds;
 
         /// <summary>
         /// 构造一个机关触发器。
@@ -83,7 +83,7 @@ namespace EjoyFramework.GamePlay.Units
         public MechanismTrigger(TriggerMode mode)
         {
             m_Mode = mode;
-            m_Interval = 1f;
+            m_TriggerIntervalSeconds = 1f;
         }
 
         /// <summary>
@@ -97,10 +97,10 @@ namespace EjoyFramework.GamePlay.Units
         /// <summary>
         /// 两次发火之间的冷却时长（秒）。负值会被钳制为 0。每次 <see cref="Tick(float, bool)"/> 递减剩余冷却。
         /// </summary>
-        public float Cooldown
+        public float CooldownSeconds
         {
-            get { return m_Cooldown; }
-            set { m_Cooldown = value < 0f ? 0f : value; }
+            get { return m_CooldownSeconds; }
+            set { m_CooldownSeconds = value < 0f ? 0f : value; }
         }
 
         /// <summary>
@@ -117,10 +117,10 @@ namespace EjoyFramework.GamePlay.Units
         /// 定时模式（<see cref="TriggerMode.Timer"/>）的发火周期（秒）。必须为正；
         /// 赋非正值（含 NaN）时回退为 1。
         /// </summary>
-        public float Interval
+        public float TriggerIntervalSeconds
         {
-            get { return m_Interval; }
-            set { m_Interval = (value > 0f) ? value : 1f; }
+            get { return m_TriggerIntervalSeconds; }
+            set { m_TriggerIntervalSeconds = (value > 0f) ? value : 1f; }
         }
 
         /// <summary>
@@ -141,7 +141,7 @@ namespace EjoyFramework.GamePlay.Units
         }
 
         /// <summary>
-        /// 是否已就绪（可发火）：<see cref="CooldownRemaining"/> &lt;= 0
+        /// 是否已就绪（可发火）：<see cref="RemainingCooldownSeconds"/> &lt;= 0
         /// 且（<see cref="MaxTriggers"/> &lt;= 0 或 <see cref="TriggerCount"/> &lt; <see cref="MaxTriggers"/>）。
         /// </summary>
         public bool IsArmed
@@ -149,23 +149,23 @@ namespace EjoyFramework.GamePlay.Units
             get
             {
                 bool underLimit = m_MaxTriggers <= 0 || m_TriggerCount < m_MaxTriggers;
-                return m_CooldownRemaining <= 0f && underLimit;
+                return m_RemainingCooldownSeconds <= 0f && underLimit;
             }
         }
 
         /// <summary>
         /// 距离冷却结束的剩余时长（秒），永不为负。
         /// </summary>
-        public float CooldownRemaining
+        public float RemainingCooldownSeconds
         {
-            get { return m_CooldownRemaining; }
+            get { return m_RemainingCooldownSeconds; }
         }
 
         /// <summary>
         /// 推进逻辑时间。语义随 <see cref="Mode"/> 而定：
         /// <list type="bullet">
         /// <item><see cref="TriggerMode.Proximity"/>：当 <paramref name="targetInRange"/> 为 true 且已就绪时发火。</item>
-        /// <item><see cref="TriggerMode.Timer"/>：累积时间，每满 <see cref="Interval"/> 秒且就绪时发火（<paramref name="targetInRange"/> 被忽略）。</item>
+        /// <item><see cref="TriggerMode.Timer"/>：累积时间，每满 <see cref="TriggerIntervalSeconds"/> 秒且就绪时发火（<paramref name="targetInRange"/> 被忽略）。</item>
         /// <item><see cref="TriggerMode.Manual"/>：仅推进冷却，从不自动发火（<paramref name="targetInRange"/> 被忽略）。</item>
         /// </list>
         /// 任意模式下，先递减冷却，再判定发火。发火时：<see cref="TriggerCount"/> 自增、重启冷却、触发 <see cref="OnFired"/>。
@@ -182,12 +182,12 @@ namespace EjoyFramework.GamePlay.Units
             }
 
             // 先递减冷却。
-            if (m_CooldownRemaining > 0f)
+            if (m_RemainingCooldownSeconds > 0f)
             {
-                m_CooldownRemaining -= deltaTime;
-                if (m_CooldownRemaining < 0f)
+                m_RemainingCooldownSeconds -= deltaTime;
+                if (m_RemainingCooldownSeconds < 0f)
                 {
-                    m_CooldownRemaining = 0f;
+                    m_RemainingCooldownSeconds = 0f;
                 }
             }
 
@@ -202,11 +202,11 @@ namespace EjoyFramework.GamePlay.Units
                     return false;
 
                 case TriggerMode.Timer:
-                    m_TimerAccumulator += deltaTime;
+                    m_ElapsedSeconds += deltaTime;
                     // 至多在一个 tick 内消化一个周期，保持单次发火语义（不在一帧内连发）。
-                    if (m_TimerAccumulator >= m_Interval)
+                    if (m_ElapsedSeconds >= m_TriggerIntervalSeconds)
                     {
-                        m_TimerAccumulator -= m_Interval;
+                        m_ElapsedSeconds -= m_TriggerIntervalSeconds;
                         if (IsArmed)
                         {
                             Fire();
@@ -240,13 +240,13 @@ namespace EjoyFramework.GamePlay.Units
 
         /// <summary>
         /// 重置为初始就绪状态：清空 <see cref="TriggerCount"/>、剩余冷却与定时累积，使其重新就绪。
-        /// 配置项（<see cref="Cooldown"/>/<see cref="Radius"/>/<see cref="Interval"/>/<see cref="MaxTriggers"/>）保持不变。
+        /// 配置项（<see cref="CooldownSeconds"/>/<see cref="Radius"/>/<see cref="TriggerIntervalSeconds"/>/<see cref="MaxTriggers"/>）保持不变。
         /// </summary>
         public void Reset()
         {
             m_TriggerCount = 0;
-            m_CooldownRemaining = 0f;
-            m_TimerAccumulator = 0f;
+            m_RemainingCooldownSeconds = 0f;
+            m_ElapsedSeconds = 0f;
         }
 
         /// <summary>
@@ -260,7 +260,7 @@ namespace EjoyFramework.GamePlay.Units
         private void Fire()
         {
             m_TriggerCount++;
-            m_CooldownRemaining = m_Cooldown;
+            m_RemainingCooldownSeconds = m_CooldownSeconds;
 
             Action<MechanismTrigger> handler = OnFired;
             if (handler != null)
@@ -268,5 +268,14 @@ namespace EjoyFramework.GamePlay.Units
                 handler(this);
             }
         }
+
+        [System.Obsolete("Use RemainingCooldownSeconds.")]
+        public float CooldownRemaining => RemainingCooldownSeconds;
+
+        [System.Obsolete("Use TriggerIntervalSeconds.")]
+        public float Interval { get => TriggerIntervalSeconds; set => TriggerIntervalSeconds = value; }
+
+        [System.Obsolete("Use CooldownSeconds.")]
+        public float Cooldown { get => CooldownSeconds; set => CooldownSeconds = value; }
     }
 }

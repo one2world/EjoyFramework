@@ -104,7 +104,7 @@ namespace EjoyFramework.Core.Network
         bool Send<T>(T packet) where T : Packet;
 
         /// <summary>每帧主线程更新：实现方在此 drain 接收队列并回调 channel.NotifyReceived。</summary>
-        void Update(float elapseSeconds, float realElapseSeconds);
+        void Update(float deltaTime, float unscaledDeltaTime);
 
         /// <summary>构造心跳包；返回 null 表示该 helper 不支持心跳。</summary>
         Packet CreateHeartBeatPacket();

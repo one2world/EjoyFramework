@@ -14,7 +14,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         /// </summary>
         public bool TryGetConnectionStats(int connectionId, out NetConnectionStats stats)
         {
-            Owner();
+            EnsureOwnerThread();
             stats = default;
             Peer peer = m_Client;
             if (IsServer)
@@ -31,7 +31,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
         private void SendPing(Peer peer, double now)
         {
-            uint seq = peer.Telemetry.BeginPing(now, m_Retry);
+            uint seq = peer.Telemetry.BeginPing(now, m_RetryIntervalSeconds);
             Packet(peer, Kind.Ping, sequence: seq);
             peer.ControlSent = now;
         }
@@ -40,12 +40,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         {
             private const int ProbeRingSize = 8;
             private const int BucketCount = 10;
-            private const double BucketDurationSec = 0.1;
+            private const double BucketDurationSeconds = 0.1;
 
             private struct PingProbe
             {
                 public uint Sequence;
-                public double SentAt;
+                public double SentAtSeconds;
                 public bool Acked;
             }
 
@@ -55,7 +55,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             private readonly int[] m_PacketsIn = new int[BucketCount];
             private readonly int[] m_PacketsOut = new int[BucketCount];
 
-            private double m_StartTime;
+            private double m_StartTimeSeconds;
             private long m_CurrentBucket = -1;
             private uint m_PingSequence;
             private float m_SmoothedRttMs;
@@ -77,8 +77,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 Array.Clear(m_BytesOut, 0, m_BytesOut.Length);
                 Array.Clear(m_PacketsIn, 0, m_PacketsIn.Length);
                 Array.Clear(m_PacketsOut, 0, m_PacketsOut.Length);
-                m_StartTime = now;
-                m_CurrentBucket = (long)(now / BucketDurationSec);
+                m_StartTimeSeconds = now;
+                m_CurrentBucket = (long)(now / BucketDurationSeconds);
                 m_PingSequence = 0;
                 m_SmoothedRttMs = 0f;
                 m_JitterMs = 0f;
@@ -91,17 +91,17 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 m_TotalPacketsOut = 0;
             }
 
-            public uint BeginPing(double now, double retrySec)
+            public uint BeginPing(double now, double retryIntervalSeconds)
             {
                 uint seq = unchecked(++m_PingSequence);
                 if (seq == 0) seq = unchecked(++m_PingSequence);
                 int slot = (int)(seq & (ProbeRingSize - 1));
                 ref PingProbe existing = ref m_Probes[slot];
-                if (existing.Sequence != 0 && !existing.Acked && now - existing.SentAt >= retrySec)
+                if (existing.Sequence != 0 && !existing.Acked && now - existing.SentAtSeconds >= retryIntervalSeconds)
                 {
                     RecordOutcome(false);
                 }
-                existing = new PingProbe { Sequence = seq, SentAt = now, Acked = false };
+                existing = new PingProbe { Sequence = seq, SentAtSeconds = now, Acked = false };
                 return seq;
             }
 
@@ -112,7 +112,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 if (probe.Sequence != sequence || probe.Acked) return;
                 probe.Acked = true;
                 RecordOutcome(true);
-                RecordRttSample((now - probe.SentAt) * 1000.0);
+                RecordRttSample((now - probe.SentAtSeconds) * 1000.0);
             }
 
             public void RecordRttSample(double sampleMs)
@@ -177,22 +177,22 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 }
 
                 // 9 个完整 100ms 桶 + 当前活跃分桶已流逝时间，消除跨桶锯齿抖动且即时反映本帧流量
-                double partialBucket = now - m_CurrentBucket * BucketDurationSec;
+                double partialBucket = now - m_CurrentBucket * BucketDurationSeconds;
                 if (partialBucket < 0.0) partialBucket = 0.0;
-                double fullWindowSec = (BucketCount - 1) * BucketDurationSec + partialBucket;
-                double aliveSec = Math.Max(0.05, now - m_StartTime);
-                double denomSec = Math.Min(fullWindowSec, aliveSec);
-                if (denomSec < 0.05) denomSec = 0.05;
+                double fullWindowSeconds = (BucketCount - 1) * BucketDurationSeconds + partialBucket;
+                double aliveSeconds = Math.Max(0.05, now - m_StartTimeSeconds);
+                double denomSeconds = Math.Min(fullWindowSeconds, aliveSeconds);
+                if (denomSeconds < 0.05) denomSeconds = 0.05;
 
                 float lossRate = ComputePacketLossRate();
                 return new NetConnectionStats(
                     m_SmoothedRttMs,
                     m_JitterMs,
                     lossRate,
-                    (float)(bytesIn / denomSec),
-                    (float)(bytesOut / denomSec),
-                    (float)(pktsIn / denomSec),
-                    (float)(pktsOut / denomSec),
+                    (float)(bytesIn / denomSeconds),
+                    (float)(bytesOut / denomSeconds),
+                    (float)(pktsIn / denomSeconds),
+                    (float)(pktsOut / denomSeconds),
                     m_TotalBytesIn,
                     m_TotalBytesOut,
                     m_TotalPacketsIn,
@@ -220,11 +220,11 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
             private int AdvanceBuckets(double now)
             {
-                long bucket = (long)(now / BucketDurationSec);
+                long bucket = (long)(now / BucketDurationSeconds);
                 if (m_CurrentBucket < 0)
                 {
                     m_CurrentBucket = bucket;
-                    m_StartTime = now;
+                    m_StartTimeSeconds = now;
                     return (int)((bucket % BucketCount + BucketCount) % BucketCount);
                 }
                 if (bucket > m_CurrentBucket)

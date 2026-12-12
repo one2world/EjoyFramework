@@ -38,8 +38,8 @@ namespace EjoyFramework.GamePlay.Abilities
     {
         private readonly string m_Id;
         private readonly EffectDurationType m_DurationType;
-        private readonly float m_Duration;
-        private readonly float m_Period;
+        private readonly float m_DurationSeconds;
+        private readonly float m_PeriodSeconds;
         private readonly IReadOnlyList<AttributeModifier> m_Modifiers;
         private readonly IReadOnlyList<string> m_GrantedTags;
 
@@ -48,15 +48,15 @@ namespace EjoyFramework.GamePlay.Abilities
         /// </summary>
         /// <param name="id">效果唯一标识。</param>
         /// <param name="durationType">持续类型。</param>
-        /// <param name="duration">持续时长（仅 Duration 类型有效，单位秒）。</param>
-        /// <param name="period">周期（>0 表示每隔该秒数应用一次，用于 DOT/HOT；0 表示无周期）。</param>
+        /// <param name="durationSeconds">持续时长（仅 Duration 类型有效，单位秒）。</param>
+        /// <param name="periodSeconds">周期（>0 表示每隔该秒数应用一次，用于 DOT/HOT；0 表示无周期）。</param>
         /// <param name="modifiers">属性修饰器模板列表。</param>
         /// <param name="grantedTags">激活期间授予的标签列表。</param>
         public GameplayEffectDefinition(
             string id,
             EffectDurationType durationType,
-            float duration = 0f,
-            float period = 0f,
+            float durationSeconds = 0f,
+            float periodSeconds = 0f,
             IReadOnlyList<AttributeModifier> modifiers = null,
             IReadOnlyList<string> grantedTags = null)
         {
@@ -67,8 +67,8 @@ namespace EjoyFramework.GamePlay.Abilities
 
             m_Id = id;
             m_DurationType = durationType;
-            m_Duration = duration < 0f ? 0f : duration;
-            m_Period = period < 0f ? 0f : period;
+            m_DurationSeconds = durationSeconds < 0f ? 0f : durationSeconds;
+            m_PeriodSeconds = periodSeconds < 0f ? 0f : periodSeconds;
             m_Modifiers = modifiers ?? Array.Empty<AttributeModifier>();
             m_GrantedTags = grantedTags ?? Array.Empty<string>();
         }
@@ -92,17 +92,17 @@ namespace EjoyFramework.GamePlay.Abilities
         /// <summary>
         /// 持续时长（仅 Duration 类型有效，单位秒）。
         /// </summary>
-        public float Duration
+        public float DurationSeconds
         {
-            get { return m_Duration; }
+            get { return m_DurationSeconds; }
         }
 
         /// <summary>
         /// 周期，>0 表示每隔该秒数应用一次（DOT/HOT）；0 表示无周期。
         /// </summary>
-        public float Period
+        public float PeriodSeconds
         {
-            get { return m_Period; }
+            get { return m_PeriodSeconds; }
         }
 
         /// <summary>
@@ -138,8 +138,8 @@ namespace EjoyFramework.GamePlay.Abilities
         {
             private readonly string m_Id;
             private EffectDurationType m_DurationType = EffectDurationType.Instant;
-            private float m_Duration;
-            private float m_Period;
+            private float m_DurationSeconds;
+            private float m_PeriodSeconds;
             private readonly List<AttributeModifier> m_Modifiers = new List<AttributeModifier>();
             private readonly List<string> m_GrantedTags = new List<string>();
 
@@ -159,19 +159,19 @@ namespace EjoyFramework.GamePlay.Abilities
             public Builder Instant()
             {
                 m_DurationType = EffectDurationType.Instant;
-                m_Duration = 0f;
+                m_DurationSeconds = 0f;
                 return this;
             }
 
             /// <summary>
             /// 设为持续效果。
             /// </summary>
-            /// <param name="duration">持续时长（秒）。</param>
+            /// <param name="durationSeconds">持续时长（秒）。</param>
             /// <returns>构建器自身。</returns>
-            public Builder ForDuration(float duration)
+            public Builder ForDuration(float durationSeconds)
             {
                 m_DurationType = EffectDurationType.Duration;
-                m_Duration = duration;
+                m_DurationSeconds = durationSeconds;
                 return this;
             }
 
@@ -182,18 +182,18 @@ namespace EjoyFramework.GamePlay.Abilities
             public Builder Infinite()
             {
                 m_DurationType = EffectDurationType.Infinite;
-                m_Duration = 0f;
+                m_DurationSeconds = 0f;
                 return this;
             }
 
             /// <summary>
             /// 设置周期（>0 表示每隔该秒数应用一次）。
             /// </summary>
-            /// <param name="period">周期（秒）。</param>
+            /// <param name="periodSeconds">周期（秒）。</param>
             /// <returns>构建器自身。</returns>
-            public Builder WithPeriod(float period)
+            public Builder WithPeriod(float periodSeconds)
             {
-                m_Period = period;
+                m_PeriodSeconds = periodSeconds;
                 return this;
             }
 
@@ -245,11 +245,17 @@ namespace EjoyFramework.GamePlay.Abilities
                 return new GameplayEffectDefinition(
                     m_Id,
                     m_DurationType,
-                    m_Duration,
-                    m_Period,
+                    m_DurationSeconds,
+                    m_PeriodSeconds,
                     m_Modifiers.ToArray(),
                     m_GrantedTags.ToArray());
             }
         }
+
+        [System.Obsolete("Use PeriodSeconds.")]
+        public float Period => PeriodSeconds;
+
+        [System.Obsolete("Use DurationSeconds.")]
+        public float Duration => DurationSeconds;
     }
 }

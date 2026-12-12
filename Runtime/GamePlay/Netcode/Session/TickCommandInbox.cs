@@ -26,7 +26,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             public TCommand Command;
         }
 
-        private readonly int m_OwnerThread = Environment.CurrentManagedThreadId;
+        private readonly int m_OwnerThreadId = Environment.CurrentManagedThreadId;
         private readonly TickInputFrameContext m_Context;
         private readonly TCodec m_Codec;
         private readonly int m_MaxPayloadBits;
@@ -41,15 +41,15 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         private bool m_Closed;
 
         // Read-only diagnostics remain available on the owner thread after fault/close.
-        public TickInputFrameContext Context { get { RequireOwner(); return m_Context; } }
-        public int WindowSize { get { RequireOwner(); return m_Slots.Length; } }
-        public int PendingCommandCount { get { RequireOwner(); return m_PendingCommandCount; } }
-        public uint LastSimulatedTick { get { RequireOwner(); return m_LastSimulatedTick; } }
+        public TickInputFrameContext Context { get { EnsureOwnerThread(); return m_Context; } }
+        public int WindowSize { get { EnsureOwnerThread(); return m_Slots.Length; } }
+        public int PendingCommandCount { get { EnsureOwnerThread(); return m_PendingCommandCount; } }
+        public uint LastSimulatedTick { get { EnsureOwnerThread(); return m_LastSimulatedTick; } }
         /// <summary>Highest actually consumed command tick; zero means none known here, not baseline acknowledgment.</summary>
-        public uint LastProcessedCommandTick { get { RequireOwner(); return m_LastProcessedCommandTick; } }
-        public bool IsTickInFlight { get { RequireOwner(); return m_InFlight; } }
-        public bool IsFaulted { get { RequireOwner(); return m_Faulted; } }
-        public bool IsClosed { get { RequireOwner(); return m_Closed; } }
+        public uint LastProcessedCommandTick { get { EnsureOwnerThread(); return m_LastProcessedCommandTick; } }
+        public bool IsTickInFlight { get { EnsureOwnerThread(); return m_InFlight; } }
+        public bool IsFaulted { get { EnsureOwnerThread(); return m_Faulted; } }
+        public bool IsClosed { get { EnsureOwnerThread(); return m_Closed; } }
 
         /// <summary>Baseline zero is valid genesis. Window and payload limits are checked before slot allocation.</summary>
         public TickCommandInbox(in TickInputFrameContext context, TCodec codec, uint lastSimulatedTick = 0,
@@ -80,7 +80,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// </summary>
         public TickCommandAdmissionResult TryAdmit(ReadOnlySpan<byte> frame)
         {
-            RequireOwner();
+            EnsureOwnerThread();
             if (m_Closed) return Result(TickCommandAdmissionStatus.Closed);
             if (m_Faulted) return Result(TickCommandAdmissionStatus.Faulted);
             if (m_InFlight) return Result(TickCommandAdmissionStatus.TickInFlight);
@@ -169,7 +169,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// </summary>
         public void Close()
         {
-            RequireOwner();
+            EnsureOwnerThread();
             if (m_Decoding) throw new InvalidOperationException("Cannot close during codec execution.");
             if (m_Closed) return;
             Array.Clear(m_Slots, 0, m_Slots.Length);
@@ -190,14 +190,14 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         }
         private void RequireLifecycle()
         {
-            RequireOwner();
+            EnsureOwnerThread();
             if (m_Decoding) throw new InvalidOperationException("Cannot change tick lifecycle during codec execution.");
             if (m_Closed) throw new InvalidOperationException("The command inbox is closed.");
             if (m_Faulted) throw new InvalidOperationException("Execution failed. Close/recreate from a coherent baseline.");
         }
-        private void RequireOwner()
+        private void EnsureOwnerThread()
         {
-            if (Environment.CurrentManagedThreadId != m_OwnerThread)
+            if (Environment.CurrentManagedThreadId != m_OwnerThreadId)
                 throw new InvalidOperationException("Use the command inbox only on its constructing thread.");
         }
     }

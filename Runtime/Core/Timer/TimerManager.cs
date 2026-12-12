@@ -10,9 +10,9 @@ namespace EjoyFramework.Core.Timer
 {
     /// <summary>
     /// 定时器管理器（完整实现）。
-    /// 驱动：在 Update(elapseSeconds, realElapseSeconds) 中推进所有定时器——
-    ///   缩放定时器用 elapseSeconds（受 Time.timeScale 影响），
-    ///   非缩放定时器用 realElapseSeconds（真实时间），
+    /// 驱动：在 Update(deltaTime, unscaledDeltaTime) 中推进所有定时器——
+    ///   缩放定时器用 deltaTime（受 Time.timeScale 影响），
+    ///   非缩放定时器用 unscaledDeltaTime（真实时间），
     ///   帧定时器每次 Update 递减 1 帧。
     /// 重入安全：定时器回调里可能新增/移除其它定时器（甚至自己），因此遍历时先把当前条目拷进可复用的快照列表，
     ///   再遍历快照，回调对 m_Timers 字典的增删不会破坏本帧迭代——镜像 NetworkManager/EntityManager 的快照模式。
@@ -22,20 +22,20 @@ namespace EjoyFramework.Core.Timer
         private readonly Dictionary<int, TimerEntry> m_Timers = new Dictionary<int, TimerEntry>();
         // 复用的快照缓冲：Update 遍历快照而非字典本身，允许回调里增删定时器而不抛 InvalidOperationException。
         private TimerEntry[] m_Snapshot = Array.Empty<TimerEntry>();
-        private int m_Serial;
-        private bool m_Updating;
+        private int m_LastTimerId;
+        private bool m_IsUpdating;
 
         // Priority 70：略低于 Coroutine（100），保证定时器在协程驱动之后、常规业务模块之前推进。
         public override int Priority { get { return 70; } }
 
         public int ActiveTimerCount { get { return m_Timers.Count; } }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            if (m_Updating || m_Timers.Count == 0) return;
+            if (m_IsUpdating || m_Timers.Count == 0) return;
 
             int count = Snapshot();
-            m_Updating = true;
+            m_IsUpdating = true;
             try
             {
                 for (int i = 0; i < count; i++)
@@ -43,12 +43,12 @@ namespace EjoyFramework.Core.Timer
                     TimerEntry entry = m_Snapshot[i];
                     if (entry == null || entry.Removed || entry.Paused) continue;
 
-                    TickEntry(entry, elapseSeconds, realElapseSeconds);
+                    TickEntry(entry, deltaTime, unscaledDeltaTime);
                 }
             }
             finally
             {
-                m_Updating = false;
+                m_IsUpdating = false;
                 // 清空快照引用，避免悬挂持有已结束的回调委托。
                 for (int i = 0; i < count; i++) m_Snapshot[i] = null;
             }
@@ -58,8 +58,8 @@ namespace EjoyFramework.Core.Timer
         {
             // 回调内关闭时，当前帧仍持有快照，直至 Update 的 finally 清空它。
             ClearTimers();
-            if (!m_Updating) m_Snapshot = Array.Empty<TimerEntry>();
-            m_Serial = 0;
+            if (!m_IsUpdating) m_Snapshot = Array.Empty<TimerEntry>();
+            m_LastTimerId = 0;
         }
 
         // ===== 增加定时器 =====
@@ -74,14 +74,14 @@ namespace EjoyFramework.Core.Timer
                 return 0;
             }
 
-            int id = ++m_Serial;
+            int id = ++m_LastTimerId;
             m_Timers.Add(id, new TimerEntry
             {
                 Id = id,
                 Kind = TimerKind.OneShot,
-                Interval = delaySeconds < 0f ? 0f : delaySeconds,
-                Remaining = delaySeconds < 0f ? 0f : delaySeconds,
-                RepeatCount = 1,
+                IntervalSeconds = delaySeconds < 0f ? 0f : delaySeconds,
+                RemainingSeconds = delaySeconds < 0f ? 0f : delaySeconds,
+                RemainingInvocations = 1,
                 UseUnscaledTime = useUnscaledTime,
                 Callback = onComplete,
             });
@@ -107,14 +107,14 @@ namespace EjoyFramework.Core.Timer
                 return 0;
             }
 
-            int id = ++m_Serial;
+            int id = ++m_LastTimerId;
             m_Timers.Add(id, new TimerEntry
             {
                 Id = id,
                 Kind = TimerKind.Repeating,
-                Interval = intervalSeconds,
-                Remaining = intervalSeconds,
-                RepeatCount = repeatCount,
+                IntervalSeconds = intervalSeconds,
+                RemainingSeconds = intervalSeconds,
+                RemainingInvocations = repeatCount,
                 UseUnscaledTime = useUnscaledTime,
                 Callback = onTick,
             });
@@ -130,13 +130,13 @@ namespace EjoyFramework.Core.Timer
                 return 0;
             }
 
-            int id = ++m_Serial;
+            int id = ++m_LastTimerId;
             m_Timers.Add(id, new TimerEntry
             {
                 Id = id,
                 Kind = TimerKind.Frame,
-                RepeatCount = 1,
-                FramesRemaining = frames < 0 ? 0 : frames,
+                RemainingInvocations = 1,
+                RemainingFrames = frames < 0 ? 0 : frames,
                 Callback = onComplete,
             });
             return id;
@@ -188,32 +188,32 @@ namespace EjoyFramework.Core.Timer
 
         // ===== 内部推进 =====
 
-        private void TickEntry(TimerEntry entry, float elapseSeconds, float realElapseSeconds)
+        private void TickEntry(TimerEntry entry, float deltaTime, float unscaledDeltaTime)
         {
             if (entry.Kind == TimerKind.Frame)
             {
-                entry.FramesRemaining -= 1;
-                if (entry.FramesRemaining > 0) return;
+                entry.RemainingFrames -= 1;
+                if (entry.RemainingFrames > 0) return;
                 FireAndAdvance(entry);
                 return;
             }
 
-            float delta = entry.UseUnscaledTime ? realElapseSeconds : elapseSeconds;
+            float delta = entry.UseUnscaledTime ? unscaledDeltaTime : deltaTime;
             if (delta < 0 || float.IsNaN(delta) || float.IsInfinity(delta)) return;
-            entry.Remaining -= delta;
+            entry.RemainingSeconds -= delta;
             // 限制每帧补发量，未处理的时间差留给后续帧。
             const int maxTicksPerUpdate = 1024;
-            for (int tick = 0; entry.Remaining <= 0f && tick < maxTicksPerUpdate; tick++)
+            for (int tick = 0; entry.RemainingSeconds <= 0f && tick < maxTicksPerUpdate; tick++)
             {
                 FireAndAdvance(entry);
                 // 回调可能移除了自己，或它已结束（OneShot / 次数用尽）。
                 if (entry.Removed) return;
                 if (entry.Paused)
                 {
-                    entry.Remaining = entry.Interval;
+                    entry.RemainingSeconds = entry.IntervalSeconds;
                     return;
                 }
-                entry.Remaining += entry.Interval;
+                entry.RemainingSeconds += entry.IntervalSeconds;
             }
         }
 
@@ -230,16 +230,16 @@ namespace EjoyFramework.Core.Timer
             // 回调内可能已移除该定时器（RemoveTimer/RemoveAllTimers），不要再推进或重复移除。
             if (entry.Removed) return;
 
-            if (entry.RepeatCount > 0)
+            if (entry.RemainingInvocations > 0)
             {
-                entry.RepeatCount -= 1;
-                if (entry.RepeatCount <= 0)
+                entry.RemainingInvocations -= 1;
+                if (entry.RemainingInvocations <= 0)
                 {
                     entry.Removed = true;
                     m_Timers.Remove(entry.Id);
                 }
             }
-            // RepeatCount < 0 表示无限重复，不递减、不移除。
+            // RemainingInvocations < 0 表示无限重复，不递减、不移除。
         }
 
         // 把当前定时器拷进复用缓冲；返回数量。遍历快照避免迭代期字典被回调改动。
@@ -265,10 +265,10 @@ namespace EjoyFramework.Core.Timer
         {
             public int Id;
             public TimerKind Kind;
-            public float Interval;          // 缩放/非缩放定时器的触发间隔。
-            public float Remaining;         // 距下次触发的剩余秒数。
-            public int FramesRemaining;     // 帧定时器：距触发的剩余帧数。
-            public int RepeatCount;         // 剩余触发次数（<0 = 无限）。
+            public float IntervalSeconds;          // 缩放/非缩放定时器的触发间隔。
+            public float RemainingSeconds;         // 距下次触发的剩余秒数。
+            public int RemainingFrames;     // 帧定时器：距触发的剩余帧数。
+            public int RemainingInvocations;         // 剩余触发次数（<0 = 无限）。
             public bool UseUnscaledTime;    // true 用真实时间推进。
             public bool Paused;             // 暂停态不推进、不触发。
             public bool Removed;            // 已取消标记，供本帧快照遍历跳过。

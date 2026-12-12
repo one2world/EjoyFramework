@@ -185,9 +185,9 @@ namespace EjoyFramework.GamePlay.TouchInput
         /// 框架每帧轮询。虚拟摇杆完全由 <see cref="Press"/> / <see cref="Drag"/> / <see cref="Release"/>
         /// 事件驱动，无每帧工作，故为空实现。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间（秒），本模块不使用。</param>
-        /// <param name="realElapseSeconds">真实流逝时间（秒），本模块不使用。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间（秒），本模块不使用。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间（秒），本模块不使用。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

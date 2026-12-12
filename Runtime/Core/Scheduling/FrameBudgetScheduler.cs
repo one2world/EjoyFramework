@@ -154,7 +154,7 @@ namespace EjoyFramework.Core.Scheduling
         //  推进
         // ================================================================
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             m_LastFrameSteps = 0;
             if (m_Active.Count == 0 || m_Stepping)

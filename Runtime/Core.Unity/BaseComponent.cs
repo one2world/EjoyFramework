@@ -7,6 +7,7 @@ using EjoyFramework.Core.Coroutines;
 using EjoyFramework.Core.Localization;
 using System;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 namespace EjoyFramework.Core.Unity
 {
@@ -21,7 +22,7 @@ namespace EjoyFramework.Core.Unity
     {
         private const int DefaultDpi = 96;
 
-        private float m_GameSpeedBeforePause = 1f;
+        private float m_TimeScaleBeforePause = 1f;
         private bool m_AppliedDontDestroyOnLoad;
 
         [SerializeField]
@@ -36,11 +37,13 @@ namespace EjoyFramework.Core.Unity
         [SerializeField]
         private string m_JsonHelperTypeName = "EjoyFramework.Core.Unity.DefaultJsonHelper";
 
+        [FormerlySerializedAs("m_FrameRate")]
         [SerializeField]
-        private int m_FrameRate = 60;
+        private int m_TargetFrameRate = 60;
 
+        [FormerlySerializedAs("m_GameSpeed")]
         [SerializeField]
-        private float m_GameSpeed = 1f;
+        private float m_TimeScale = 1f;
 
         [SerializeField]
         private bool m_RunInBackground = true;
@@ -71,37 +74,37 @@ namespace EjoyFramework.Core.Unity
         }
 
         /// <summary>
-        /// 获取或设置游戏帧率。
+        /// 获取或设置目标帧率（FPS），实际帧率取决于设备与渲染负载。
         /// </summary>
-        public int FrameRate
+        public int TargetFrameRate
         {
-            get { return m_FrameRate; }
-            set { Application.targetFrameRate = m_FrameRate = value; }
+            get { return m_TargetFrameRate; }
+            set { Application.targetFrameRate = m_TargetFrameRate = value; }
         }
 
         /// <summary>
-        /// 获取或设置游戏速度。
+        /// 获取或设置 Unity 时间缩放倍率。
         /// </summary>
-        public float GameSpeed
+        public float TimeScale
         {
-            get { return m_GameSpeed; }
-            set { Time.timeScale = m_GameSpeed = value >= 0f ? value : 0f; }
+            get { return m_TimeScale; }
+            set { Time.timeScale = m_TimeScale = value >= 0f ? value : 0f; }
         }
 
         /// <summary>
         /// 获取游戏是否暂停。
         /// </summary>
-        public bool IsGamePaused
+        public bool IsPaused
         {
-            get { return m_GameSpeed <= 0f; }
+            get { return m_TimeScale <= 0f; }
         }
 
         /// <summary>
         /// 获取是否正常游戏速度。
         /// </summary>
-        public bool IsNormalGameSpeed
+        public bool IsDefaultTimeScale
         {
-            get { return m_GameSpeed == 1f; }
+            get { return m_TimeScale == 1f; }
         }
 
         /// <summary>
@@ -202,8 +205,8 @@ namespace EjoyFramework.Core.Unity
                 Log.Info("During this run, EjoyGame Framework will use editor resource files.");
             }
 
-            Application.targetFrameRate = m_FrameRate;
-            Time.timeScale = m_GameSpeed;
+            Application.targetFrameRate = m_TargetFrameRate;
+            Time.timeScale = m_TimeScale;
             Application.runInBackground = m_RunInBackground;
             Screen.sleepTimeout = m_NeverSleep ? SleepTimeout.NeverSleep : SleepTimeout.SystemSetting;
 
@@ -293,13 +296,13 @@ namespace EjoyFramework.Core.Unity
         /// </summary>
         public void PauseGame()
         {
-            if (IsGamePaused)
+            if (IsPaused)
             {
                 return;
             }
 
-            m_GameSpeedBeforePause = GameSpeed;
-            GameSpeed = 0f;
+            m_TimeScaleBeforePause = TimeScale;
+            TimeScale = 0f;
         }
 
         /// <summary>
@@ -307,25 +310,25 @@ namespace EjoyFramework.Core.Unity
         /// </summary>
         public void ResumeGame()
         {
-            if (!IsGamePaused)
+            if (!IsPaused)
             {
                 return;
             }
 
-            GameSpeed = m_GameSpeedBeforePause;
+            TimeScale = m_TimeScaleBeforePause;
         }
 
         /// <summary>
         /// 重置为正常游戏速度。
         /// </summary>
-        public void ResetNormalGameSpeed()
+        public void ResetTimeScale()
         {
-            if (IsNormalGameSpeed)
+            if (IsDefaultTimeScale)
             {
                 return;
             }
 
-            GameSpeed = 1f;
+            TimeScale = 1f;
         }
 
         private void EnsureCoroutineHelper()
@@ -392,5 +395,20 @@ namespace EjoyFramework.Core.Unity
                 objectPoolComponent.ReleaseAllUnused();
             }
         }
+
+        [Obsolete("Use TargetFrameRate.")]
+        public int FrameRate { get => TargetFrameRate; set => TargetFrameRate = value; }
+
+        [Obsolete("Use TimeScale.")]
+        public float GameSpeed { get => TimeScale; set => TimeScale = value; }
+
+        [Obsolete("Use IsPaused.")]
+        public bool IsGamePaused => IsPaused;
+
+        [Obsolete("Use IsDefaultTimeScale.")]
+        public bool IsNormalGameSpeed => IsDefaultTimeScale;
+
+        [Obsolete("Use ResetTimeScale().")]
+        public void ResetNormalGameSpeed() => ResetTimeScale();
     }
 }

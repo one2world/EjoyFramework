@@ -43,7 +43,7 @@ namespace EjoyGame.Samples.EcsDemo
             }
         }
 
-        private readonly int m_OwnerThread = Environment.CurrentManagedThreadId;
+        private readonly int m_OwnerThreadId = Environment.CurrentManagedThreadId;
         private readonly World m_World = new World();
         private readonly Entity[] m_Entities = new Entity[2];
         private readonly TickPeerHandle[] m_Peers = new TickPeerHandle[2];
@@ -69,8 +69,8 @@ namespace EjoyGame.Samples.EcsDemo
                     m_World.Set(m_Entities[i], new PlayerState());
                 }
                 m_Server = new TickAuthoritativeServer<Command, Codec>(boundedServer, m_World, default,
-                    new TickServerOptions(maxPeers: 2, commandWindow: 8, maxPayloadBits: 8,
-                        tickRate: 8, maxFrameDelta: 1));
+                    new TickServerOptions(maxPeers: 2, commandWindowSize: 8, maxPayloadBits: 8,
+                        tickRate: 8, maxFrameDeltaSeconds: 1));
                 m_Server.ConnectionObserved += AuthorizeLocalPeer;
                 m_Server.AddSystem(EcsPhase.TickSimulation, new Simulation(this));
                 m_Server.Start(0);
@@ -129,7 +129,7 @@ namespace EjoyGame.Samples.EcsDemo
         }
         public void Dispose()
         {
-            RequireOwner();
+            EnsureOwnerThread();
             if (m_Disposed) return;
             m_Disposed = true;
             try { m_Server.Dispose(); }
@@ -141,9 +141,9 @@ namespace EjoyGame.Samples.EcsDemo
         }
         private static void ValidatePeerIndex(int index)
         { if ((uint)index >= 2u) throw new ArgumentOutOfRangeException(nameof(index)); }
-        private void RequireOwner()
-        { if (Environment.CurrentManagedThreadId != m_OwnerThread) throw new InvalidOperationException("Use the sample on its owner thread."); }
+        private void EnsureOwnerThread()
+        { if (Environment.CurrentManagedThreadId != m_OwnerThreadId) throw new InvalidOperationException("Use the sample on its owner thread."); }
         private void RequireUsable()
-        { RequireOwner(); if (m_Disposed) throw new ObjectDisposedException(nameof(TickAuthorityScenario)); }
+        { EnsureOwnerThread(); if (m_Disposed) throw new ObjectDisposedException(nameof(TickAuthorityScenario)); }
     }
 }

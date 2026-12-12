@@ -52,7 +52,7 @@ namespace EjoyFramework.GamePlay.Combat
     /// before querying or publishing an invalid state. No live physics mutation or callbacks.</summary>
     public sealed class LinearProjectileWorld
     {
-        private readonly int m_Owner=Environment.CurrentManagedThreadId, m_Rate;
+        private readonly int m_OwnerThreadId=Environment.CurrentManagedThreadId, m_Rate;
         private readonly LinearProjectileState[] m_Items;
         private int m_Count;
         private uint m_Tick,m_NextId;
@@ -60,18 +60,18 @@ namespace EjoyFramework.GamePlay.Combat
         public int Count=>m_Count;
         public LinearProjectileWorld(int capacity=128,int tickRate=60)
         {if(capacity<1||capacity>4096||tickRate<1||tickRate>1000)throw new ArgumentOutOfRangeException();m_Items=new LinearProjectileState[capacity];m_Rate=tickRate;}
-        private void Owner(){if(Environment.CurrentManagedThreadId!=m_Owner)throw new InvalidOperationException("Owner thread required.");}
-        public void Reset(ulong epoch){Owner();if(epoch==0)throw new ArgumentOutOfRangeException();m_Epoch=epoch;m_Count=0;m_Tick=0;m_NextId=0;}
+        private void EnsureOwnerThread(){if(Environment.CurrentManagedThreadId!=m_OwnerThreadId)throw new InvalidOperationException("Owner thread required.");}
+        public void Reset(ulong epoch){EnsureOwnerThread();if(epoch==0)throw new ArgumentOutOfRangeException();m_Epoch=epoch;m_Count=0;m_Tick=0;m_NextId=0;}
         public bool Spawn(in LinearProjectileState state)
         {
-            Owner();if(m_Epoch==0||!state.Valid||state.Position!=state.Start||state.ImpactTick!=0||state.LastTick!=state.Key.StartTick-1||state.Key.StartTick<=m_Tick)throw new ArgumentException("Fresh next-tick projectile at its launch start required.");
+            EnsureOwnerThread();if(m_Epoch==0||!state.Valid||state.Position!=state.Start||state.ImpactTick!=0||state.LastTick!=state.Key.StartTick-1||state.Key.StartTick<=m_Tick)throw new ArgumentException("Fresh next-tick projectile at its launch start required.");
             for(int i=0;i<m_Count;i++)if(m_Items[i].Key.Equals(state.Key))return false;
             if(m_Count==m_Items.Length)throw new InvalidOperationException("Projectile capacity exhausted.");var assigned=state;assigned.Id=checked(++m_NextId);m_Items[m_Count++]=assigned;return true;
         }
-        public int CopyTo(Span<LinearProjectileState> destination){Owner();if(destination.Length<m_Count)throw new ArgumentException("Output too small.");m_Items.AsSpan(0,m_Count).CopyTo(destination);return m_Count;}
+        public int CopyTo(Span<LinearProjectileState> destination){EnsureOwnerThread();if(destination.Length<m_Count)throw new ArgumentException("Output too small.");m_Items.AsSpan(0,m_Count).CopyTo(destination);return m_Count;}
         public ProjectileAdvanceResult Advance(uint tick,IHistoricalSweepQuery history,bool fallbackToLatest,Span<ProjectileImpact> impacts)
         {
-            Owner();if(m_Epoch==0||history==null||tick<=m_Tick||impacts.Length<m_Count)throw new ArgumentException("Monotonic tick, history and complete output budget required.");
+            EnsureOwnerThread();if(m_Epoch==0||history==null||tick<=m_Tick||impacts.Length<m_Count)throw new ArgumentException("Monotonic tick, history and complete output budget required.");
             int hits=0,expired=0,missing=0,fallbacks=0,futureFallbacks=0,pastFallbacks=0;
             for(int i=0;i<m_Count;)
             {

@@ -52,7 +52,7 @@ namespace EjoyFramework.Core.Sound
 
         public int SoundGroupCount { get { return m_SoundGroups.Count; } }
 
-        public override void Update(float a, float b)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_PlayingSounds.Count == 0 || !(m_SoundHelper is ISoundPlaybackInspector inspector))
             {

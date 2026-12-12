@@ -51,7 +51,7 @@ namespace EjoyFramework.Core.Config
         public override bool IsModuleConfigured { get { return m_Helper != null; } }
         public override string ConfigurationHint { get { return "Call SetConfigHelper(...) before use."; } }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
         public override void Shutdown()
         {
             m_Configs.Clear();

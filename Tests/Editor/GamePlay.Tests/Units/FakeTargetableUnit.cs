@@ -43,7 +43,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
         public int Priority { get; set; }
 
         /// <inheritdoc/>
-        public float Progress { get; set; }
+        public float PathProgress { get; set; }
 
         /// <summary>
         /// 构造一个测试单位。未显式给出的字段使用合理默认值（存活、可瞄准、满血）。
@@ -59,7 +59,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
             float maxHealth = 100f,
             float threat = 0f,
             int priority = 0,
-            float progress = 0f)
+            float pathProgress = 0f)
         {
             Id = id;
             FactionId = factionId;
@@ -71,7 +71,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
             MaxHealth = maxHealth;
             Threat = threat;
             Priority = priority;
-            Progress = progress;
+            PathProgress = pathProgress;
         }
     }
 }

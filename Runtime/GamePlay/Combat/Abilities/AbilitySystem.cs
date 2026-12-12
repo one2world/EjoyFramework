@@ -21,7 +21,7 @@ namespace EjoyFramework.GamePlay.Abilities
     /// - Instant：立即对目标属性的 BaseValue 做一次永久修改（见 ApplyInstantModifier 的运算约定）。
     /// - Duration/Infinite：以本激活效果实例为 Source 向 AttributeSet 添加可移除修饰器；
     ///   到期或手动移除时通过 RemoveModifiersFromSource 精确撤销，并同步增删授予标签。
-    /// - Period>0：每隔 Period 秒，将效果内各修饰器按其 ModifierOp 施加到 BaseValue（DOT/HOT），
+    /// - PeriodSeconds>0：每隔 PeriodSeconds 秒，将效果内各修饰器按其 ModifierOp 施加到 BaseValue（DOT/HOT），
     ///   支持 Flat / PercentAdd / PercentMult；不支持 Override（每 tick 覆盖会破坏周期语义，ApplyEffect 入口告警并跳过）。
     /// 冷却在 Tick 中递减并钳制在 0。
     /// </remarks>
@@ -37,7 +37,7 @@ namespace EjoyFramework.GamePlay.Abilities
             new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, AbilityDefinition> m_Abilities =
             new Dictionary<string, AbilityDefinition>(StringComparer.Ordinal);
-        private readonly Dictionary<string, float> m_Cooldowns =
+        private readonly Dictionary<string, float> m_RemainingSecondsByAbilityId =
             new Dictionary<string, float>(StringComparer.Ordinal);
         private readonly List<ActiveGameplayEffect> m_ActiveEffects = new List<ActiveGameplayEffect>();
 
@@ -140,7 +140,7 @@ namespace EjoyFramework.GamePlay.Abilities
                 return false;
             }
 
-            m_Cooldowns.Remove(abilityId);
+            m_RemainingSecondsByAbilityId.Remove(abilityId);
             return m_Abilities.Remove(abilityId);
         }
 
@@ -194,9 +194,9 @@ namespace EjoyFramework.GamePlay.Abilities
             }
 
             // 开始冷却。
-            if (ability.Cooldown > 0f)
+            if (ability.CooldownSeconds > 0f)
             {
-                m_Cooldowns[abilityId] = ability.Cooldown;
+                m_RemainingSecondsByAbilityId[abilityId] = ability.CooldownSeconds;
             }
 
             OnAbilityActivated?.Invoke(this, abilityId);
@@ -207,7 +207,7 @@ namespace EjoyFramework.GamePlay.Abilities
         /// 应用一个效果。Instant 立即修改 BaseValue 并返回 null；
         /// Duration/Infinite 创建并跟踪一个激活实例并授予标签。
         /// 非周期效果会以激活实例为 Source 添加可移除修饰器（到期撤销）；
-        /// 周期效果（Period&gt;0）不添加常驻修饰器，而是每个周期按各修饰器的 ModifierOp 施加到 BaseValue（DOT/HOT，
+        /// 周期效果（PeriodSeconds&gt;0）不添加常驻修饰器，而是每个周期按各修饰器的 ModifierOp 施加到 BaseValue（DOT/HOT，
         /// 见 ApplyPeriodicTick）；周期效果不支持 Override 运算，入口处会告警并在结算时跳过。
         /// </summary>
         /// <param name="effect">效果定义。</param>
@@ -231,7 +231,7 @@ namespace EjoyFramework.GamePlay.Abilities
             // 周期效果按周期把各修饰器按其 ModifierOp 施加到 BaseValue（见 ApplyPeriodicTick），
             // 不添加常驻修饰器（避免与周期结算重复计数）；此处仅对其 Override 运算做一次性校验告警。
             // 非周期的持续/无限效果，以激活实例为 Source 添加可移除修饰器，到期统一撤销。
-            if (effect.Period <= 0f)
+            if (effect.PeriodSeconds <= 0f)
             {
                 IReadOnlyList<AttributeModifier> modifiers = effect.Modifiers;
                 for (int i = 0; i < modifiers.Count; i++)
@@ -297,9 +297,9 @@ namespace EjoyFramework.GamePlay.Abilities
         /// </summary>
         /// <param name="abilityId">技能 Id。</param>
         /// <returns>剩余冷却（秒）。</returns>
-        public float GetCooldownRemaining(string abilityId)
+        public float GetRemainingCooldownSeconds(string abilityId)
         {
-            if (!string.IsNullOrEmpty(abilityId) && m_Cooldowns.TryGetValue(abilityId, out float remaining))
+            if (!string.IsNullOrEmpty(abilityId) && m_RemainingSecondsByAbilityId.TryGetValue(abilityId, out float remaining))
             {
                 return remaining > 0f ? remaining : 0f;
             }
@@ -314,7 +314,7 @@ namespace EjoyFramework.GamePlay.Abilities
         /// <returns>冷却中返回 true。</returns>
         public bool IsOnCooldown(string abilityId)
         {
-            return GetCooldownRemaining(abilityId) > 0f;
+            return GetRemainingCooldownSeconds(abilityId) > 0f;
         }
 
         /// <summary>
@@ -323,7 +323,7 @@ namespace EjoyFramework.GamePlay.Abilities
         public void Shutdown()
         {
             m_Abilities.Clear();
-            m_Cooldowns.Clear();
+            m_RemainingSecondsByAbilityId.Clear();
             m_ActiveEffects.Clear();
 
             // GameplayTagSet 为 POCO（无 Clear），快照后逐个移除以清空持有标签。
@@ -361,14 +361,14 @@ namespace EjoyFramework.GamePlay.Abilities
 
         private void TickCooldowns(float deltaTime)
         {
-            if (m_Cooldowns.Count == 0)
+            if (m_RemainingSecondsByAbilityId.Count == 0)
             {
                 return;
             }
 
             // 先快照键（迭代 Keys 不修改字典），再遍历快照对字典自由增删改，避免“遍历中修改”。
             m_CooldownKeyBuffer.Clear();
-            foreach (string key in m_Cooldowns.Keys)
+            foreach (string key in m_RemainingSecondsByAbilityId.Keys)
             {
                 m_CooldownKeyBuffer.Add(key);
             }
@@ -376,14 +376,14 @@ namespace EjoyFramework.GamePlay.Abilities
             for (int i = 0; i < m_CooldownKeyBuffer.Count; i++)
             {
                 string key = m_CooldownKeyBuffer[i];
-                float remaining = m_Cooldowns[key] - deltaTime;
+                float remaining = m_RemainingSecondsByAbilityId[key] - deltaTime;
                 if (remaining <= 0f)
                 {
-                    m_Cooldowns.Remove(key);
+                    m_RemainingSecondsByAbilityId.Remove(key);
                 }
                 else
                 {
-                    m_Cooldowns[key] = remaining;
+                    m_RemainingSecondsByAbilityId[key] = remaining;
                 }
             }
 
@@ -406,17 +406,17 @@ namespace EjoyFramework.GamePlay.Abilities
 
                 // 周期结算（DOT/HOT）。对持续型效果，本帧只在「剩余存活时间」内累积周期，
                 // 避免效果在本帧中途到期后，仍按整帧 deltaTime 多结算一次到期之后的周期。
-                if (def.Period > 0f)
+                if (def.PeriodSeconds > 0f)
                 {
                     float periodAdvance = deltaTime;
-                    if (def.DurationType == EffectDurationType.Duration && active.m_RemainingTime < deltaTime)
+                    if (def.DurationType == EffectDurationType.Duration && active.m_RemainingSeconds < deltaTime)
                     {
-                        periodAdvance = active.m_RemainingTime > 0f ? active.m_RemainingTime : 0f;
+                        periodAdvance = active.m_RemainingSeconds > 0f ? active.m_RemainingSeconds : 0f;
                     }
-                    active.m_PeriodAccumulator += periodAdvance;
-                    while (active.m_PeriodAccumulator >= def.Period)
+                    active.m_PeriodElapsedSeconds += periodAdvance;
+                    while (active.m_PeriodElapsedSeconds >= def.PeriodSeconds)
                     {
-                        active.m_PeriodAccumulator -= def.Period;
+                        active.m_PeriodElapsedSeconds -= def.PeriodSeconds;
                         ApplyPeriodicTick(def);
                     }
                 }
@@ -424,10 +424,10 @@ namespace EjoyFramework.GamePlay.Abilities
                 // 持续型效果倒计时。
                 if (def.DurationType == EffectDurationType.Duration)
                 {
-                    active.m_RemainingTime -= deltaTime;
-                    if (active.m_RemainingTime <= 0f)
+                    active.m_RemainingSeconds -= deltaTime;
+                    if (active.m_RemainingSeconds <= 0f)
                     {
-                        active.m_RemainingTime = 0f;
+                        active.m_RemainingSeconds = 0f;
                         active.m_Expired = true;
                         m_ExpiredBuffer.Add(active);
                     }

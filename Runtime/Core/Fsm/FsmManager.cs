@@ -33,7 +33,7 @@ namespace EjoyFramework.Core.Fsm
             get { return m_Fsms.Count; }
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             m_TempFsms.Clear();
             if (m_Fsms.Count <= 0)
@@ -51,7 +51,7 @@ namespace EjoyFramework.Core.Fsm
                 FsmBase fsm = m_TempFsms[i];
                 if (fsm.IsDestroyed) continue;
 
-                try { fsm.Update(elapseSeconds, realElapseSeconds); }
+                try { fsm.Update(deltaTime, unscaledDeltaTime); }
                 catch (Exception ex) { FrameworkLog.Error("FSM '{0}' Update threw: {1}", fsm.FullName, ex); }
             }
         }

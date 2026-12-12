@@ -121,7 +121,7 @@ namespace EjoyFramework.Core.ObjectPool
         /// <summary>
         /// 对象池轮询。
         /// </summary>
-        internal abstract void Update(float elapseSeconds, float realElapseSeconds);
+        internal abstract void Update(float deltaTime, float unscaledDeltaTime);
 
         /// <summary>
         /// 关闭并清理对象池。

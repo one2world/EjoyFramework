@@ -24,7 +24,7 @@ namespace EjoyFramework.Core.Navigation
         public override bool IsModuleConfigured { get { return m_Helper != null; } }
         public override string ConfigurationHint { get { return "Call SetHelper(...) before use."; } }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
         public int AddNavMeshTile(object navMeshData, Vector3Lite position)
         {
             Framework.EnsureMainThread(nameof(AddNavMeshTile));

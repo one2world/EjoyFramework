@@ -42,7 +42,7 @@ namespace EjoyFramework.Core.RedDot
         // Priority 0：纯数据业务模块，无 Update 依赖。
         public override int Priority { get { return 0; } }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

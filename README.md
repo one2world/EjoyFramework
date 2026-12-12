@@ -1,6 +1,8 @@
 # EjoyFramework
 
-独立 Unity Package Manager 包，最低声明版本为 Unity 6000.4，本次验证使用 6000.4.8f1 的程序集。本地拆分已整理，以下 Git URL 在推送并发布对应标签后生效；当前未推送，Git 安装和 Unity 测试仍待验证，详见 [验证记录](docs/PackageMigration.md)。
+独立 Unity Package Manager 包，最低声明版本为 Unity 6000.4。下方安装示例依赖对应 Git 标签已发布，详见[包迁移记录](docs/PackageMigration.md)。
+
+**从 3.0.0 升级到当前开发分支**时，请先阅读[公共 API 命名与升级对照](docs/DirectoryConventions.md#naming-migration)。接口实现、命名实参及存档删除结果需要同步调整。
 
 ```json
 {

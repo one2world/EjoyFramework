@@ -34,11 +34,11 @@ namespace EjoyFramework.Core.Procedure
         /// 状态轮询时调用。
         /// </summary>
         /// <param name="procedureOwner">流程持有者。</param>
-        /// <param name="elapseSeconds">逻辑流逝时间，以秒为单位。</param>
-        /// <param name="realElapseSeconds">真实流逝时间，以秒为单位。</param>
-        protected internal override void OnUpdate(IFsm<IProcedureManager> procedureOwner, float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间，以秒为单位。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间，以秒为单位。</param>
+        protected internal override void OnUpdate(IFsm<IProcedureManager> procedureOwner, float deltaTime, float unscaledDeltaTime)
         {
-            base.OnUpdate(procedureOwner, elapseSeconds, realElapseSeconds);
+            base.OnUpdate(procedureOwner, deltaTime, unscaledDeltaTime);
         }
 
         /// <summary>

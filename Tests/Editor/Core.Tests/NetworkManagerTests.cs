@@ -49,7 +49,7 @@ namespace EjoyFramework.Tests
                 if (ThrowOnSend) throw new InvalidOperationException("boom");
                 return SendReturn;
             }
-            public void Update(float a, float b) { UpdateCalls++; }
+            public void Update(float deltaTime, float unscaledDeltaTime) { UpdateCalls++; }
             public Packet CreateHeartBeatPacket() => HeartBeatTemplate;
             public void Shutdown() { }
         }

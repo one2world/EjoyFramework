@@ -11,14 +11,14 @@ namespace EjoyFramework.GamePlay.Tweening
     /// <summary>
     /// 有序 / 并行组合的时间线。
     ///
-    /// 模型：维护一组 (startTime, tween) 条目与一个游标 m_Cursor（当前时间线末端）。
+    /// 模型：维护一组 (startTime, tween) 条目与一个游标 m_CursorSeconds（当前时间线末端）。
     /// - <see cref="Append"/>：将子 Tween 放在游标处，游标推进该子项时长；
     /// - <see cref="Join"/>：将子 Tween 放在 "上一个被 Append 的元素" 的起始时间处（与其并行），
     ///   并把游标推进到二者较大的结束时间；
     /// - <see cref="AppendInterval"/>：在游标处插入一段空白延时；
     /// - <see cref="AppendCallback"/>：在游标处插入一个零时长回调槽。
     ///
-    /// Sequence 自身是一个 <see cref="Tween"/>，其 Duration 等于整条时间线长度（所有子项结束时间的最大值）。
+    /// Sequence 自身是一个 <see cref="Tween"/>，其 DurationSeconds 等于整条时间线长度（所有子项结束时间的最大值）。
     /// 复用基类的延迟 / 循环 / 完成机制：基类按时间线长度推进归一化进度，Sequence 在
     /// <see cref="ApplyProgress"/> 中把进度映射回本地时间，再据此驱动各子项。
     /// 默认使用 Linear，保证时间线不被缓动曲线扭曲（仍可显式 SetEase 改变整体节奏）。
@@ -32,20 +32,20 @@ namespace EjoyFramework.GamePlay.Tweening
         /// </summary>
         private struct Entry
         {
-            public float StartTime;
-            public float Duration;
+            public float StartTimeSeconds;
+            public float DurationSeconds;
             public Tween Tween;
             public Action Callback;
-            public float Advanced;     // 该子 Tween 本序列内已推进的本地时间（用于计算每帧增量）。
+            public float AdvancedSeconds;     // 该子 Tween 本序列内已推进的本地时间（用于计算每帧增量）。
             public bool CallbackFired; // 回调槽是否已触发。
         }
 
         private readonly List<Entry> m_Entries = new List<Entry>(16);
 
-        private float m_Cursor;             // 当前时间线末端（下一个 Append 的起点）。
-        private float m_LastAppendStart;    // 上一个 Append 元素的起始时间（供 Join 使用）。
+        private float m_CursorSeconds;             // 当前时间线末端（下一个 Append 的起点）。
+        private float m_LastAppendStartSeconds;    // 上一个 Append 元素的起始时间（供 Join 使用）。
         private bool m_HasAppended;         // 是否已有过 Append（决定 Join 的落点）。
-        private float m_LocalTime;          // 当前已驱动到的本地时间。
+        private float m_LocalTimeSeconds;          // 当前已驱动到的本地时间。
 
         /// <summary>
         /// 构造一条空时间线（时长为 0，可逐步追加子项）。
@@ -68,13 +68,13 @@ namespace EjoyFramework.GamePlay.Tweening
                 throw new ArgumentNullException(nameof(tween));
             }
 
-            float start = m_Cursor;
-            float dur = tween.Duration;
-            AddEntry(new Entry { StartTime = start, Duration = dur, Tween = tween });
+            float start = m_CursorSeconds;
+            float dur = tween.DurationSeconds;
+            AddEntry(new Entry { StartTimeSeconds = start, DurationSeconds = dur, Tween = tween });
 
-            m_LastAppendStart = start;
+            m_LastAppendStartSeconds = start;
             m_HasAppended = true;
-            m_Cursor = start + dur;
+            m_CursorSeconds = start + dur;
             RecalculateDuration();
             return this;
         }
@@ -93,14 +93,14 @@ namespace EjoyFramework.GamePlay.Tweening
                 throw new ArgumentNullException(nameof(tween));
             }
 
-            float start = m_HasAppended ? m_LastAppendStart : 0f;
-            float dur = tween.Duration;
-            AddEntry(new Entry { StartTime = start, Duration = dur, Tween = tween });
+            float start = m_HasAppended ? m_LastAppendStartSeconds : 0f;
+            float dur = tween.DurationSeconds;
+            AddEntry(new Entry { StartTimeSeconds = start, DurationSeconds = dur, Tween = tween });
 
             float end = start + dur;
-            if (end > m_Cursor)
+            if (end > m_CursorSeconds)
             {
-                m_Cursor = end;
+                m_CursorSeconds = end;
             }
             RecalculateDuration();
             return this;
@@ -118,12 +118,12 @@ namespace EjoyFramework.GamePlay.Tweening
                 seconds = 0f;
             }
 
-            float start = m_Cursor;
-            AddEntry(new Entry { StartTime = start, Duration = seconds, Tween = null });
+            float start = m_CursorSeconds;
+            AddEntry(new Entry { StartTimeSeconds = start, DurationSeconds = seconds, Tween = null });
 
-            m_LastAppendStart = start;
+            m_LastAppendStartSeconds = start;
             m_HasAppended = true;
-            m_Cursor = start + seconds;
+            m_CursorSeconds = start + seconds;
             RecalculateDuration();
             return this;
         }
@@ -141,10 +141,10 @@ namespace EjoyFramework.GamePlay.Tweening
                 throw new ArgumentNullException(nameof(callback));
             }
 
-            float start = m_Cursor;
-            AddEntry(new Entry { StartTime = start, Duration = 0f, Tween = null, Callback = callback });
+            float start = m_CursorSeconds;
+            AddEntry(new Entry { StartTimeSeconds = start, DurationSeconds = 0f, Tween = null, Callback = callback });
 
-            m_LastAppendStart = start;
+            m_LastAppendStartSeconds = start;
             m_HasAppended = true;
             // 零时长不推进游标。
             RecalculateDuration();
@@ -152,14 +152,14 @@ namespace EjoyFramework.GamePlay.Tweening
         }
 
         /// <summary>
-        /// 将本地时间推进到 targetLocalTime，并据此驱动各子项与回调。
-        /// 由基类按归一化进度调用：targetLocalTime = easedProgress * Duration。
+        /// 将本地时间推进到 targetLocalTimeSeconds，并据此驱动各子项与回调。
+        /// 由基类按归一化进度调用：targetLocalTimeSeconds = easedProgress * DurationSeconds。
         /// </summary>
         protected override void ApplyProgress(float easedProgress)
         {
-            float total = Duration;
-            float targetLocalTime = total <= 0f ? 0f : easedProgress * total;
-            DriveTo(targetLocalTime);
+            float total = DurationSeconds;
+            float targetLocalTimeSeconds = total <= 0f ? 0f : easedProgress * total;
+            DriveTo(targetLocalTimeSeconds);
         }
 
         /// <summary>
@@ -167,21 +167,21 @@ namespace EjoyFramework.GamePlay.Tweening
         /// </summary>
         protected override void ApplySnapToEnd()
         {
-            DriveTo(Duration);
+            DriveTo(DurationSeconds);
         }
 
         /// <summary>
         /// 序列自身循环时复位整条时间线：本地时间归零、清空各条目的已推进量与回调触发标记，并 Rewind
         /// 每个子 Tween，使下一轮循环能从头重新驱动。否则 DriveTo 的单调时间线会把第二轮目标时间钳回
-        /// Duration（targetLocalTime &lt; m_LocalTime 时被钳住），导致 SetLoops 对 Sequence 静默失效。
+        /// DurationSeconds（targetLocalTimeSeconds &lt; m_LocalTimeSeconds 时被钳住），导致 SetLoops 对 Sequence 静默失效。
         /// </summary>
         protected override void OnLoopRestart()
         {
-            m_LocalTime = 0f;
+            m_LocalTimeSeconds = 0f;
             for (int i = 0; i < m_Entries.Count; i++)
             {
                 Entry entry = m_Entries[i];
-                entry.Advanced = 0f;
+                entry.AdvancedSeconds = 0f;
                 entry.CallbackFired = false;
                 m_Entries[i] = entry;
                 entry.Tween?.RewindForReplay();
@@ -193,11 +193,11 @@ namespace EjoyFramework.GamePlay.Tweening
         /// 对每个子 Tween：计算它在本时间点应达到的本地进度，与已推进量相减得到本帧增量，
         /// 再调用其 Tick；这样子项自身的 OnUpdate / OnComplete 仍按其语义触发。
         /// </summary>
-        private void DriveTo(float targetLocalTime)
+        private void DriveTo(float targetLocalTimeSeconds)
         {
-            if (targetLocalTime < m_LocalTime)
+            if (targetLocalTimeSeconds < m_LocalTimeSeconds)
             {
-                targetLocalTime = m_LocalTime; // 时间线只前进，不回退。
+                targetLocalTimeSeconds = m_LocalTimeSeconds; // 时间线只前进，不回退。
             }
 
             for (int i = 0; i < m_Entries.Count; i++)
@@ -207,7 +207,7 @@ namespace EjoyFramework.GamePlay.Tweening
                 // 纯回调槽：越过其起点即触发一次。
                 if (entry.Tween == null && entry.Callback != null)
                 {
-                    if (!entry.CallbackFired && targetLocalTime >= entry.StartTime)
+                    if (!entry.CallbackFired && targetLocalTimeSeconds >= entry.StartTimeSeconds)
                     {
                         entry.CallbackFired = true;
                         m_Entries[i] = entry;
@@ -222,32 +222,32 @@ namespace EjoyFramework.GamePlay.Tweening
                     continue;
                 }
 
-                // 该子 Tween 在本时间点应推进到的本地量（裁剪到 [0, duration]）。
-                float local = targetLocalTime - entry.StartTime;
+                // 该子 Tween 在本时间点应推进到的本地量（裁剪到 [0, durationSeconds]）。
+                float local = targetLocalTimeSeconds - entry.StartTimeSeconds;
                 if (local < 0f)
                 {
                     continue; // 尚未到达该子项起点。
                 }
-                if (local > entry.Duration)
+                if (local > entry.DurationSeconds)
                 {
-                    local = entry.Duration;
+                    local = entry.DurationSeconds;
                 }
 
-                float delta = local - entry.Advanced;
-                if (delta > 0f || (entry.Duration <= 0f && entry.Advanced <= 0f && targetLocalTime >= entry.StartTime))
+                float delta = local - entry.AdvancedSeconds;
+                if (delta > 0f || (entry.DurationSeconds <= 0f && entry.AdvancedSeconds <= 0f && targetLocalTimeSeconds >= entry.StartTimeSeconds))
                 {
                     entry.Tween.Tick(delta);
-                    entry.Advanced = local;
+                    entry.AdvancedSeconds = local;
                     m_Entries[i] = entry;
                 }
             }
 
-            m_LocalTime = targetLocalTime;
+            m_LocalTimeSeconds = targetLocalTimeSeconds;
         }
 
         private void AddEntry(Entry entry)
         {
-            entry.Advanced = 0f;
+            entry.AdvancedSeconds = 0f;
             entry.CallbackFired = false;
             m_Entries.Add(entry);
         }
@@ -260,7 +260,7 @@ namespace EjoyFramework.GamePlay.Tweening
             float max = 0f;
             for (int i = 0; i < m_Entries.Count; i++)
             {
-                float end = m_Entries[i].StartTime + m_Entries[i].Duration;
+                float end = m_Entries[i].StartTimeSeconds + m_Entries[i].DurationSeconds;
                 if (end > max)
                 {
                     max = end;

@@ -77,9 +77,9 @@ namespace EjoyFramework.GamePlay.Battle
         public event Action<IBattleEntity, SkillDef, IBattleEntity, int> SkillHit;
 
         public override int Priority { get { return 0; } }
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            m_NowSeconds += elapseSeconds;
+            m_NowSeconds += deltaTime;
             if (m_LastCastTime.Count == 0) return;
 
             m_ExpiredCooldownKeys.Clear();

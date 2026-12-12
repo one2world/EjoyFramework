@@ -32,25 +32,25 @@ namespace EjoyFramework.Core.Unity
         /// <summary>
         /// 是否已与服务器同步过至少一次。
         /// </summary>
-        public bool Synced
+        public bool IsSynchronized
         {
-            get { return m_ServerTimeManager.Synced; }
+            get { return m_ServerTimeManager.IsSynchronized; }
         }
 
         /// <summary>
         /// 获取相对本地系统时钟的偏移量（毫秒）。
         /// </summary>
-        public long OffsetMillis
+        public long ClockOffsetMs
         {
-            get { return m_ServerTimeManager.OffsetMillis; }
+            get { return m_ServerTimeManager.ClockOffsetMs; }
         }
 
         /// <summary>
         /// 获取校正后的当前 UTC Unix 毫秒。
         /// </summary>
-        public long NowUnixMillis
+        public long UnixTimeMs
         {
-            get { return m_ServerTimeManager.NowUnixMillis; }
+            get { return m_ServerTimeManager.UnixTimeMs; }
         }
 
         /// <summary>
@@ -62,11 +62,20 @@ namespace EjoyFramework.Core.Unity
         }
 
         /// <summary>
-        /// 与服务器同步时间。serverUnixMillis 为服务器侧的 UTC Unix 毫秒。
+        /// 与服务器同步时间。serverUnixTimeMs 为服务器侧的 UTC Unix 毫秒。
         /// </summary>
-        public void Sync(long serverUnixMillis)
+        public void Sync(long serverUnixTimeMs)
         {
-            m_ServerTimeManager.Sync(serverUnixMillis);
+            m_ServerTimeManager.Sync(serverUnixTimeMs);
         }
+
+        [System.Obsolete("Use IsSynchronized.")]
+        public bool Synced => IsSynchronized;
+
+        [System.Obsolete("Use UnixTimeMs.")]
+        public long NowUnixMillis => UnixTimeMs;
+
+        [System.Obsolete("Use ClockOffsetMs.")]
+        public long OffsetMillis => ClockOffsetMs;
     }
 }

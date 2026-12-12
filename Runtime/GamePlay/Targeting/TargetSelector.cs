@@ -138,7 +138,7 @@ namespace EjoyFramework.GamePlay.Targeting
                     return candidate.Priority;
                 case TargetingStrategy.FirstInProgress:
                 case TargetingStrategy.LastInProgress:
-                    return candidate.Progress;
+                    return candidate.PathProgress;
                 default:
                     return distSqr;
             }

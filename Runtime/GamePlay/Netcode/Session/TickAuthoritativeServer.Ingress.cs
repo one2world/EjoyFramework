@@ -17,7 +17,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         private bool EnterTransportHandler(int dataBytes)
         {
             if (m_Disposed || m_Faulted || m_Terminating) return false;
-            if (Environment.CurrentManagedThreadId != m_OwnerThread || !m_OwnedPoll || m_TickActive
+            if (Environment.CurrentManagedThreadId != m_OwnerThreadId || !m_OwnedPoll || m_TickActive
                 || m_HandlerDepth != 0 || m_ApplyingRevokes || m_Authorizing)
             {
                 LatchFailure(new InvalidOperationException("Transport callbacks must originate from the exclusive server-owned poll."));

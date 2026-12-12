@@ -74,7 +74,7 @@ namespace EjoyFramework.Core.Analytics
             m_Backend = backend;
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

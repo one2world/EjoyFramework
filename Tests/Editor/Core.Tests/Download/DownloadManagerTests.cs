@@ -52,7 +52,7 @@ namespace EjoyFramework.Core.Tests.Download
                 IsDownloading = true;
             }
 
-            public void Update(float elapseSeconds, float realElapseSeconds)
+            public void Update(float deltaTime, float unscaledDeltaTime)
             {
                 // fake 不自走；进度/完成/失败由测试显式触发。
             }

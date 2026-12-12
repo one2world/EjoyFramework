@@ -12,7 +12,7 @@ namespace EjoyFramework.Tests
 {
     /// <summary>
     /// ServerTimeManager 单测。
-    /// 验证：Sync 后 NowUnixMillis ≈ serverBase（+ 极小流逝量）、Synced=true、偏移量符号正确、未同步回退本地时钟。
+    /// 验证：Sync 后 UnixTimeMs ≈ serverBase（+ 极小流逝量）、IsSynchronized=true、偏移量符号正确、未同步回退本地时钟。
     /// </summary>
     public class ServerTimeManagerTests
     {
@@ -23,16 +23,16 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
-        public void BeforeSync_SyncedFalse_OffsetZero()
+        public void BeforeSync_IsSynchronizedIsFalse_ClockOffsetIsZero()
         {
             var st = new ServerTimeManager();
 
-            Assert.IsFalse(st.Synced);
-            Assert.AreEqual(0L, st.OffsetMillis);
+            Assert.IsFalse(st.IsSynchronized);
+            Assert.AreEqual(0L, st.ClockOffsetMs);
 
-            // 未同步：NowUnixMillis 回退为本地系统时钟，应接近 DateTimeOffset.UtcNow。
+            // 未同步：UnixTimeMs 回退为本地系统时钟，应接近 DateTimeOffset.UtcNow。
             long localNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            Assert.That(st.NowUnixMillis, Is.EqualTo(localNow).Within(2000L));
+            Assert.That(st.UnixTimeMs, Is.EqualTo(localNow).Within(2000L));
         }
 
         [Test]
@@ -46,10 +46,10 @@ namespace EjoyFramework.Tests
 
             st.Sync(serverBase);
 
-            Assert.IsTrue(st.Synced);
+            Assert.IsTrue(st.IsSynchronized);
 
-            // 同步后立即读取，NowUnixMillis 应几乎等于 serverBase（只差极小的执行流逝）。
-            long now = st.NowUnixMillis;
+            // 同步后立即读取，UnixTimeMs 应几乎等于 serverBase（只差极小的执行流逝）。
+            long now = st.UnixTimeMs;
             Assert.That(now, Is.GreaterThanOrEqualTo(serverBase));
             Assert.That(now, Is.LessThan(serverBase + 5000L), "流逝量应远小于 5s");
         }
@@ -65,8 +65,8 @@ namespace EjoyFramework.Tests
             st.Sync(serverBase);
 
             // offset = serverBase - localBaseAtSync，服务器领先 → 正且接近 +1h。
-            Assert.That(st.OffsetMillis, Is.GreaterThan(0L));
-            Assert.That(st.OffsetMillis, Is.EqualTo(3_600_000L).Within(5000L));
+            Assert.That(st.ClockOffsetMs, Is.GreaterThan(0L));
+            Assert.That(st.ClockOffsetMs, Is.EqualTo(3_600_000L).Within(5000L));
         }
 
         [Test]
@@ -79,18 +79,18 @@ namespace EjoyFramework.Tests
 
             st.Sync(serverBase);
 
-            Assert.That(st.OffsetMillis, Is.LessThan(0L));
-            Assert.That(st.OffsetMillis, Is.EqualTo(-3_600_000L).Within(5000L));
+            Assert.That(st.ClockOffsetMs, Is.LessThan(0L));
+            Assert.That(st.ClockOffsetMs, Is.EqualTo(-3_600_000L).Within(5000L));
         }
 
         [Test]
-        public void UtcNow_MatchesNowUnixMillis()
+        public void UtcNow_MatchesUnixTimeMs()
         {
             var st = new ServerTimeManager();
             long serverBase = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1_000_000L;
             st.Sync(serverBase);
 
-            long expected = st.NowUnixMillis;
+            long expected = st.UnixTimeMs;
             long actual = new DateTimeOffset(st.UtcNow, TimeSpan.Zero).ToUnixTimeMilliseconds();
             Assert.That(actual, Is.EqualTo(expected).Within(50L));
         }
@@ -100,12 +100,12 @@ namespace EjoyFramework.Tests
         {
             var st = new ServerTimeManager();
             st.Sync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 100_000L);
-            Assert.IsTrue(st.Synced);
+            Assert.IsTrue(st.IsSynchronized);
 
             st.Shutdown();
 
-            Assert.IsFalse(st.Synced);
-            Assert.AreEqual(0L, st.OffsetMillis);
+            Assert.IsFalse(st.IsSynchronized);
+            Assert.AreEqual(0L, st.ClockOffsetMs);
         }
     }
 }

@@ -40,7 +40,7 @@ namespace EjoyFramework.Core.Setting
             m_Helper = helper;
         }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

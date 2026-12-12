@@ -7,7 +7,7 @@ namespace EjoyFramework.GamePlay.Combat
     /// Generation prevents a historical hit on a retired lifetime from becoming damage to a respawned owner.</summary>
     public sealed class HistoricalHitWorld : IHistoricalSweepQuery
     {
-        private readonly int ownerThread = Environment.CurrentManagedThreadId;
+        private readonly int m_OwnerThreadId = Environment.CurrentManagedThreadId;
         private readonly HistoricalCollider[] shapes;
         private readonly uint[] ticks;
         private readonly int[] counts;
@@ -20,10 +20,10 @@ namespace EjoyFramework.GamePlay.Combat
             ticks = new uint[historyTicks]; counts = new int[historyTicks]; capacity = maxColliders; shapes = new HistoricalCollider[historyTicks * maxColliders];
         }
         public void Reset(ulong worldEpoch)
-        { Owner(); if (worldEpoch == 0) throw new ArgumentOutOfRangeException(nameof(worldEpoch)); epoch = worldEpoch; LatestTick = 0; Array.Clear(ticks, 0, ticks.Length); Array.Clear(counts, 0, counts.Length); }
+        { EnsureOwnerThread(); if (worldEpoch == 0) throw new ArgumentOutOfRangeException(nameof(worldEpoch)); epoch = worldEpoch; LatestTick = 0; Array.Clear(ticks, 0, ticks.Length); Array.Clear(counts, 0, counts.Length); }
         public void Capture(uint tick, ReadOnlySpan<HistoricalCollider> colliders)
         {
-            Owner(); if (epoch == 0 || tick == 0 || tick <= LatestTick) throw new ArgumentOutOfRangeException(nameof(tick));
+            EnsureOwnerThread(); if (epoch == 0 || tick == 0 || tick <= LatestTick) throw new ArgumentOutOfRangeException(nameof(tick));
             if (colliders.Length > capacity) throw new ArgumentException("Collider frame exceeds capacity.");
             // Entire validation precedes publication, so malformed/duplicate frames do not destroy the previous slot.
             for (int i = 0; i < colliders.Length; i++)
@@ -39,7 +39,7 @@ namespace EjoyFramework.GamePlay.Combat
         public HistoricalQueryStatus Sweep(ulong worldEpoch, uint tick, Vector3 origin, Vector3 direction, float distance, float radius,
             uint mask, ulong excludedOwner, out HistoricalHit hit)
         {
-            Owner(); hit = default;
+            EnsureOwnerThread(); hit = default;
             HistoricalCollider.Vector(origin); HistoricalCollider.Vector(direction);
             float len = direction.Length();
             if (!HistoricalCollider.Finite(len) || len < .000001f || !HistoricalCollider.Finite(distance) || distance < 0 || distance > 1000000 ||
@@ -63,7 +63,7 @@ namespace EjoyFramework.GamePlay.Combat
         public HistoricalQueryStatus OverlapSphere(ulong worldEpoch,uint tick,Vector3 center,float radius,uint mask,
             ulong excludedOwner,ulong includedOwner,Span<HistoricalCollider> output,out int count)
         {
-            Owner();count=0;HistoricalCollider.Vector(center);
+            EnsureOwnerThread();count=0;HistoricalCollider.Vector(center);
             if(!HistoricalCollider.Finite(radius)||radius<0||radius>1000000||output.Length<capacity)throw new ArgumentException("Valid radius and complete output budget required.");
             if(epoch==0||worldEpoch!=epoch)return HistoricalQueryStatus.WrongEpoch;
             int slot=(int)(tick%(uint)ticks.Length);
@@ -78,6 +78,6 @@ namespace EjoyFramework.GamePlay.Combat
             }
             return count==0?HistoricalQueryStatus.Miss:HistoricalQueryStatus.Hit;
         }
-        private void Owner() { if (Environment.CurrentManagedThreadId != ownerThread) throw new InvalidOperationException("Use history on its constructing thread."); }
+        private void EnsureOwnerThread() { if (Environment.CurrentManagedThreadId != m_OwnerThreadId) throw new InvalidOperationException("Use history on its constructing thread."); }
     }
 }

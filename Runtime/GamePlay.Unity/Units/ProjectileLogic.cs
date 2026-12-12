@@ -176,11 +176,11 @@ namespace EjoyFramework.GamePlay.Units
         /// 再推进 <see cref="ProjectileModel"/> 并把模型坐标写回 Transform（X→x，保持 y，Y→z）。
         /// 过期则请求回收（经 <see cref="UnitManager.Active"/> 回收，否则隐藏对象作为兜底）。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间。</param>
-        /// <param name="realElapseSeconds">真实流逝时间。</param>
-        protected override void OnUpdate(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间。</param>
+        protected override void OnUpdate(float deltaTime, float unscaledDeltaTime)
         {
-            base.OnUpdate(elapseSeconds, realElapseSeconds);
+            base.OnUpdate(deltaTime, unscaledDeltaTime);
 
             ProjectileModel model = m_ProjectileModel;
             if (model == null)

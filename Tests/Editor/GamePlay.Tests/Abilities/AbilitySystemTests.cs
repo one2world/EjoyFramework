@@ -71,7 +71,7 @@ namespace EjoyFramework.GamePlay.Tests.Abilities
             Assert.AreEqual(30f, attributes.GetValue("mana"), Delta);
             // 进入冷却。
             Assert.IsTrue(system.IsOnCooldown("fireball"));
-            Assert.AreEqual(5f, system.GetCooldownRemaining("fireball"), Delta);
+            Assert.AreEqual(5f, system.GetRemainingCooldownSeconds("fireball"), Delta);
         }
 
         [Test]
@@ -89,12 +89,12 @@ namespace EjoyFramework.GamePlay.Tests.Abilities
             // 部分冷却仍未就绪。
             system.Tick(1f);
             Assert.AreEqual(AbilityActivationResult.OnCooldown, system.TryActivate("dash"));
-            Assert.AreEqual(2f, system.GetCooldownRemaining("dash"), Delta);
+            Assert.AreEqual(2f, system.GetRemainingCooldownSeconds("dash"), Delta);
 
             // 冷却结束后可再次激活。
             system.Tick(2f);
             Assert.IsFalse(system.IsOnCooldown("dash"));
-            Assert.AreEqual(0f, system.GetCooldownRemaining("dash"), Delta);
+            Assert.AreEqual(0f, system.GetRemainingCooldownSeconds("dash"), Delta);
             Assert.AreEqual(AbilityActivationResult.Success, system.TryActivate("dash"));
         }
 

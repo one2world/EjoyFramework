@@ -113,12 +113,12 @@ namespace EjoyFramework.Core.Benchmarking
                 writer.Write(r.Name);
                 writer.Write('\t'); writer.Write(r.Samples.ToString(CultureInfo.InvariantCulture));
                 writer.Write('\t'); writer.Write(r.OpsPerSample.ToString(CultureInfo.InvariantCulture));
-                writer.Write('\t'); writer.Write(Num(r.MinNs));
-                writer.Write('\t'); writer.Write(Num(r.MedianNs));
-                writer.Write('\t'); writer.Write(Num(r.MeanNs));
-                writer.Write('\t'); writer.Write(Num(r.P95Ns));
-                writer.Write('\t'); writer.Write(Num(r.StdDevNs));
-                writer.Write('\t'); writer.Write(r.AllocMeasured ? Num(r.AllocPerOp) : "-");
+                writer.Write('\t'); writer.Write(FormatNumber(r.MinNs));
+                writer.Write('\t'); writer.Write(FormatNumber(r.MedianNs));
+                writer.Write('\t'); writer.Write(FormatNumber(r.MeanNs));
+                writer.Write('\t'); writer.Write(FormatNumber(r.P95Ns));
+                writer.Write('\t'); writer.Write(FormatNumber(r.StdDevNs));
+                writer.Write('\t'); writer.Write(r.AllocMeasured ? FormatNumber(r.AllocPerOp) : "-");
                 writer.Write('\t'); writer.Write(r.AllocMeasured ? r.AllocUnit ?? "?" : "-");
                 writer.Write('\n');
             }
@@ -201,7 +201,7 @@ namespace EjoyFramework.Core.Benchmarking
             return Parse(File.ReadAllText(path, Encoding.UTF8));
         }
 
-        private static string Num(double v)
+        private static string FormatNumber(double v)
         {
             return v.ToString("0.###", CultureInfo.InvariantCulture);
         }

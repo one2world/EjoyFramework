@@ -97,11 +97,11 @@ namespace EjoyFramework.GamePlay.Units
         /// 实体轮询。先调用基类把表现层位置同步回模型。本类不在此自动扫描拾取者——
         /// 拾取由游戏层经 <see cref="TryCollectBy(float, float, out IReadOnlyList{ItemContent})"/> 驱动。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间。</param>
-        /// <param name="realElapseSeconds">真实流逝时间。</param>
-        protected override void OnUpdate(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间。</param>
+        protected override void OnUpdate(float deltaTime, float unscaledDeltaTime)
         {
-            base.OnUpdate(elapseSeconds, realElapseSeconds);
+            base.OnUpdate(deltaTime, unscaledDeltaTime);
         }
 
         /// <summary>

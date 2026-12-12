@@ -28,7 +28,7 @@ namespace EjoyFramework.Tests.Ecs
             {
                 Assert.That(actual.Tick, Is.EqualTo(expected.Tick));
                 Assert.That(actual.DeltaTime, Is.EqualTo(expected.DeltaTime));
-                Assert.That(actual.TickInterval, Is.EqualTo(expected.TickInterval));
+                Assert.That(actual.TickIntervalSeconds, Is.EqualTo(expected.TickIntervalSeconds));
                 Assert.That(actual.Alpha, Is.EqualTo(expected.Alpha));
                 Assert.That(actual.ElapsedTime, Is.EqualTo(expected.ElapsedTime));
                 Assert.That(actual.IsReplay, Is.True);
@@ -66,7 +66,7 @@ namespace EjoyFramework.Tests.Ecs
             Assert.That(calls, Is.EqualTo(1));
             Assert.That(actual.DeltaTime, Is.EqualTo((double)deltaTime));
             Assert.That(actual.Tick, Is.Zero);
-            Assert.That(actual.TickInterval, Is.Zero);
+            Assert.That(actual.TickIntervalSeconds, Is.Zero);
             Assert.That(actual.Alpha, Is.Zero);
             Assert.That(actual.ElapsedTime, Is.Zero);
             Assert.That(actual.IsReplay, Is.False);

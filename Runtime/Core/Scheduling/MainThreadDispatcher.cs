@@ -106,7 +106,7 @@ namespace EjoyFramework.Core.Scheduling
             Interlocked.Increment(ref m_TotalPending);
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_Draining || Volatile.Read(ref m_TotalPending) == 0)
             {

@@ -14,7 +14,7 @@ namespace EjoyFramework.Tests.Ecs
             var time = EcsTime.ForFrame(delta);
             Assert.That(time.DeltaTime, Is.EqualTo(delta));
             Assert.That(time.Tick, Is.Zero);
-            Assert.That(time.TickInterval, Is.Zero);
+            Assert.That(time.TickIntervalSeconds, Is.Zero);
             Assert.That(time.Alpha, Is.Zero);
             Assert.That(time.ElapsedTime, Is.Zero);
             Assert.That(time.IsReplay, Is.False);
@@ -39,7 +39,7 @@ namespace EjoyFramework.Tests.Ecs
             var time = new EcsTime(12, 0.01, 0.125, 0.5, true);
             Assert.That(time.Tick, Is.EqualTo(12));
             Assert.That(time.DeltaTime, Is.EqualTo(0.01));
-            Assert.That(time.TickInterval, Is.EqualTo(0.125));
+            Assert.That(time.TickIntervalSeconds, Is.EqualTo(0.125));
             Assert.That(time.Alpha, Is.EqualTo(0.5));
             Assert.That(time.ElapsedTime, Is.EqualTo(1.5));
             Assert.That(time.IsReplay, Is.True);

@@ -70,9 +70,9 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>
         /// 设置远端实体插值延迟（秒）。须在 <see cref="Connect"/> 之前设置以生效。
         /// </summary>
-        /// <param name="interpolationDelaySec">插值延迟（秒），不可为负。</param>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="interpolationDelaySec"/> 为负。</exception>
-        void SetInterpolationDelay(double interpolationDelaySec);
+        /// <param name="interpolationDelaySeconds">插值延迟（秒），不可为负。</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="interpolationDelaySeconds"/> 为负。</exception>
+        void SetInterpolationDelay(double interpolationDelaySeconds);
 
         /// <summary>
         /// 接管传输事件并发起连接：把 <see cref="INetTransport.OnData"/> 路由到内部分派器，随后连接服务器。
@@ -97,23 +97,23 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>
         /// 推进客户端本地时间：记录当前本地时间以供快照到达时喂入网络时钟与渲染采样。
         /// </summary>
-        /// <param name="localTimeSec">当前本地时间（秒）。</param>
-        void Tick(double localTimeSec);
+        /// <param name="localTimeSeconds">当前本地时间（秒）。</param>
+        void Tick(double localTimeSeconds);
 
         /// <summary>
         /// 在给定本地时间上，返回所有<b>远端</b>实体（排除本地玩家受控实体）的插值状态。
         /// </summary>
-        /// <param name="localTimeSec">当前本地时间（秒）。</param>
+        /// <param name="localTimeSeconds">当前本地时间（秒）。</param>
         /// <returns>远端实体插值状态集合（新列表，已排除本地玩家）。</returns>
-        IReadOnlyList<EntitySnapshot> GetInterpolatedEntities(double localTimeSec);
+        IReadOnlyList<EntitySnapshot> GetInterpolatedEntities(double localTimeSeconds);
 
         /// <summary>
         /// 非分配重载：把所有远端实体（排除本地玩家）的插值状态填入 <paramref name="into"/>（先清空）。
         /// 适合每帧调用以避免 GC 压力。
         /// </summary>
-        /// <param name="localTimeSec">当前本地时间（秒）。</param>
+        /// <param name="localTimeSeconds">当前本地时间（秒）。</param>
         /// <param name="into">装载结果的列表，调用前会被清空；不可为 null。</param>
-        void GetInterpolatedEntities(double localTimeSec, List<EntitySnapshot> into);
+        void GetInterpolatedEntities(double localTimeSeconds, List<EntitySnapshot> into);
 
         /// <summary>
         /// 查询本机与服务器连接的实时传输层诊断指标（RTT、抖动、丢包率与每秒收发速率）。

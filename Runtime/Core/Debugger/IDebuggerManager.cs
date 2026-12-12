@@ -89,7 +89,7 @@ namespace EjoyFramework.Core.Debugger
         /// <summary>
         /// 调试器窗口轮询。
         /// </summary>
-        void OnUpdate(float elapseSeconds, float realElapseSeconds);
+        void OnUpdate(float deltaTime, float unscaledDeltaTime);
 
         /// <summary>
         /// 调试器窗口绘制。

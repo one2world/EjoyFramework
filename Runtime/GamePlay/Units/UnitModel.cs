@@ -51,7 +51,7 @@ namespace EjoyFramework.GamePlay.Units
         private int m_FactionId;
         private float m_PositionX;
         private float m_PositionY;
-        private float m_Progress;
+        private float m_PathProgress;
         private float m_Threat;
         private int m_Priority;
         private bool m_IsTargetable;
@@ -129,10 +129,10 @@ namespace EjoyFramework.GamePlay.Units
         /// <summary>
         /// 进度值，例如塔防中沿路径推进的距离，用于排序。
         /// </summary>
-        public float Progress
+        public float PathProgress
         {
-            get { return m_Progress; }
-            set { m_Progress = value; }
+            get { return m_PathProgress; }
+            set { m_PathProgress = value; }
         }
 
         /// <summary>
@@ -432,7 +432,7 @@ namespace EjoyFramework.GamePlay.Units
 
         /// <summary>
         /// 重置为可复用的干净状态（对象池回收时使用）：清除生命（回到不可摧毁状态）、
-        /// 解除属性/技能挂接、坐标归零、Progress/Threat/Priority 归零、IsTargetable 恢复为 true、
+        /// 解除属性/技能挂接、坐标归零、PathProgress/Threat/Priority 归零、IsTargetable 恢复为 true、
         /// 应用新的阵营标识。<see cref="Id"/> 不变。
         /// </summary>
         /// <param name="factionId">复用后的新阵营标识。</param>
@@ -442,7 +442,7 @@ namespace EjoyFramework.GamePlay.Units
 
             m_PositionX = 0f;
             m_PositionY = 0f;
-            m_Progress = 0f;
+            m_PathProgress = 0f;
             m_Threat = 0f;
             m_Priority = 0;
             m_IsTargetable = true;
@@ -493,5 +493,8 @@ namespace EjoyFramework.GamePlay.Units
                 handler(this, sourceId);
             }
         }
+
+        [System.Obsolete("Use PathProgress.")]
+        public float Progress { get => PathProgress; set => PathProgress = value; }
     }
 }

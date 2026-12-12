@@ -26,11 +26,11 @@ namespace EjoyFramework.GamePlay.Tweening
         /// </summary>
         /// <param name="from">起点值。</param>
         /// <param name="to">终点值。</param>
-        /// <param name="duration">时长（秒）。</param>
+        /// <param name="durationSeconds">时长（秒）。</param>
         /// <param name="lerp">插值函数 (from, to, t) =&gt; value，不可为空。</param>
         /// <param name="setter">将插值结果写回目标的回调，不可为空。</param>
         /// <exception cref="ArgumentNullException">当 lerp 或 setter 为空时抛出。</exception>
-        public ValueTween(T from, T to, float duration, Func<T, T, float, T> lerp, Action<T> setter)
+        public ValueTween(T from, T to, float durationSeconds, Func<T, T, float, T> lerp, Action<T> setter)
         {
             if (lerp == null)
             {
@@ -46,7 +46,7 @@ namespace EjoyFramework.GamePlay.Tweening
             m_Lerp = lerp;
             m_Setter = setter;
             m_CurrentValue = from;
-            Initialize(duration);
+            Initialize(durationSeconds);
         }
 
         /// <summary>

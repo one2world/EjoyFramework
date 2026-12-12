@@ -21,7 +21,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
         {
             var clock = new NetworkClock();
             Assert.AreEqual(30d, clock.TickRateHz, Delta);
-            Assert.AreEqual(1d / 30d, clock.TickIntervalSec, Delta);
+            Assert.AreEqual(1d / 30d, clock.TickIntervalSeconds, Delta);
         }
 
         [Test]
@@ -29,7 +29,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
         {
             var clock = new NetworkClock(60d);
             Assert.AreEqual(60d, clock.TickRateHz, Delta);
-            Assert.AreEqual(1d / 60d, clock.TickIntervalSec, Delta);
+            Assert.AreEqual(1d / 60d, clock.TickIntervalSeconds, Delta);
         }
 
         [Test]
@@ -43,7 +43,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
         public void EstimatedServerTime_BeforeAnySample_EqualsLocal()
         {
             var clock = new NetworkClock();
-            Assert.AreEqual(123.45d, clock.EstimatedServerTimeSec(123.45d), Delta);
+            Assert.AreEqual(123.45d, clock.EstimateServerTimeSeconds(123.45d), Delta);
         }
 
         [Test]
@@ -54,8 +54,8 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
             // 样本到达此刻服务器约为 100.1，offset = 100.1 - 10 = 90.1。
             clock.OnServerTimeReceived(100d, 10d, 0.2d);
 
-            Assert.AreEqual(100.1d, clock.EstimatedServerTimeSec(10d), Delta);
-            Assert.AreEqual(0.2d, clock.SmoothedRttSec, Delta);
+            Assert.AreEqual(100.1d, clock.EstimateServerTimeSeconds(10d), Delta);
+            Assert.AreEqual(0.2d, clock.SmoothedRttSeconds, Delta);
         }
 
         [Test]
@@ -64,7 +64,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
             var clock = new NetworkClock();
             clock.OnServerTimeReceived(100d, 10d, 0d); // offset = 90
             // 本地推进到 15，估计服务器 = 15 + 90 = 105。
-            Assert.AreEqual(105d, clock.EstimatedServerTimeSec(15d), Delta);
+            Assert.AreEqual(105d, clock.EstimateServerTimeSeconds(15d), Delta);
         }
 
         [Test]
@@ -72,8 +72,8 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
         {
             var clock = new NetworkClock();
             clock.OnServerTimeReceived(100d, 10d, 0d); // offset 90 => est at local 10 == 100
-            double est = clock.EstimatedServerTimeSec(10d);
-            double render = clock.RenderTimeSec(10d, 0.1d);
+            double est = clock.EstimateServerTimeSeconds(10d);
+            double render = clock.CalculateRenderTimeSeconds(10d, 0.1d);
 
             Assert.AreEqual(100d, est, Delta);
             Assert.AreEqual(est - 0.1d, render, Delta);
@@ -86,18 +86,18 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
             var clock = new NetworkClock();
             // 首个样本直接为初值 0.1。
             clock.OnServerTimeReceived(0d, 0d, 0.1d);
-            Assert.AreEqual(0.1d, clock.SmoothedRttSec, Delta);
+            Assert.AreEqual(0.1d, clock.SmoothedRttSeconds, Delta);
 
             // 持续喂入稳定的 0.3，EMA 应单调逼近 0.3。
-            double prev = clock.SmoothedRttSec;
+            double prev = clock.SmoothedRttSeconds;
             for (int i = 0; i < 200; i++)
             {
                 clock.OnServerTimeReceived(0d, 0d, 0.3d);
-                Assert.GreaterOrEqual(clock.SmoothedRttSec, prev - Delta); // 单调不减地逼近
-                prev = clock.SmoothedRttSec;
+                Assert.GreaterOrEqual(clock.SmoothedRttSeconds, prev - Delta); // 单调不减地逼近
+                prev = clock.SmoothedRttSeconds;
             }
 
-            Assert.AreEqual(0.3d, clock.SmoothedRttSec, 1e-3);
+            Assert.AreEqual(0.3d, clock.SmoothedRttSeconds, 1e-3);
         }
 
         [Test]
@@ -106,7 +106,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
             var clock = new NetworkClock();
             // 首样本 offset = 100 - 0 = 100（rtt=0）。
             clock.OnServerTimeReceived(100d, 0d, 0d);
-            Assert.AreEqual(100d, clock.EstimatedServerTimeSec(0d), Delta);
+            Assert.AreEqual(100d, clock.EstimateServerTimeSeconds(0d), Delta);
 
             // 真实 offset 跳到 200，多次样本后 EMA 应逼近 200。
             for (int i = 0; i < 300; i++)
@@ -114,7 +114,7 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
                 clock.OnServerTimeReceived(200d, 0d, 0d);
             }
 
-            Assert.AreEqual(200d, clock.EstimatedServerTimeSec(0d), 1e-3);
+            Assert.AreEqual(200d, clock.EstimateServerTimeSeconds(0d), 1e-3);
         }
 
         [Test]
@@ -123,8 +123,8 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Prediction
             var clock = new NetworkClock();
             clock.OnServerTimeReceived(100d, 10d, -1d);
             // rtt 被钳为 0 => 单程 0 => offset = 90。
-            Assert.AreEqual(0d, clock.SmoothedRttSec, Delta);
-            Assert.AreEqual(100d, clock.EstimatedServerTimeSec(10d), Delta);
+            Assert.AreEqual(0d, clock.SmoothedRttSeconds, Delta);
+            Assert.AreEqual(100d, clock.EstimateServerTimeSeconds(10d), Delta);
         }
 
         [Test]

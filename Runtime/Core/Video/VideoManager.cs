@@ -51,10 +51,10 @@ namespace EjoyFramework.Core.Video
             get { return "Call SetHelper(IVideoPlayerHelper) before use (e.g. add a VideoComponent)."; }
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             // 转发给辅助器（多数实现自驱，可留空）；辅助器缺失时无事可做。
-            m_Helper?.Update(elapseSeconds, realElapseSeconds);
+            m_Helper?.Update(deltaTime, unscaledDeltaTime);
         }
 
         public override void Shutdown()

@@ -414,9 +414,9 @@ namespace EjoyFramework.Core.ObjectPool
         //  生命周期
         // ================================================================
 
-        internal override void Update(float elapseSeconds, float realElapseSeconds)
+        internal override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            m_AutoReleaseTime += realElapseSeconds;
+            m_AutoReleaseTime += unscaledDeltaTime;
             if (m_AutoReleaseTime < m_AutoReleaseInterval)
             {
                 return;

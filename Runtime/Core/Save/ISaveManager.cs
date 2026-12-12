@@ -7,12 +7,20 @@ using System;
 
 namespace EjoyFramework.Core.Save
 {
+    /// <summary>删除存档的结果。清理备份或临时文件失败也视为失败。</summary>
+    public enum SaveSlotDeleteResult
+    {
+        Failed = 0,
+        Deleted = 1,
+        NotFound = 2,
+    }
+
     /// <summary>
     /// 存档管理器接口。
     ///
     /// 设计：
     ///   - 业务通过 SaveSlot.SlotId 选择存档（多 slot 支持）
-    ///   - 序列化由 <see cref="ISaveStorageHelper"/> 提供（默认 JSON / 二进制 / 自定义）
+    ///   - 存储由 <see cref="ISaveStorageHelper"/> 提供，序列化由选定的 ISaveCodec 负责
     ///   - 可选加密由 <see cref="ISaveCryptoHelper"/> 提供（AES 等）
     ///   - 版本兼容由 <see cref="SaveMigrator"/> 处理：旧版本数据加载时按链式 migration 升级
     ///   - 写入失败时触发 SaveFailed 事件；数据校验失败触发 SaveCorrupted
@@ -81,8 +89,8 @@ namespace EjoyFramework.Core.Save
         /// </summary>
         T LoadSlot<T>(int slotId) where T : class;
 
-        /// <summary>删除 slot。</summary>
-        bool DeleteSlot(int slotId);
+        /// <summary>删除指定槽位。仅 Deleted 表示已删除主存档且清理成功。</summary>
+        SaveSlotDeleteResult DeleteSlot(int slotId);
 
         /// <summary>删除所有 slot（业务侧"清档"功能）。</summary>
         void DeleteAllSlots();
@@ -110,7 +118,8 @@ namespace EjoyFramework.Core.Save
         /// 应在替换时保留上一份有效存档为备份，以便主存档损坏时由 SaveManager 回退。
         /// </summary>
         void Write(int slotId, byte[] payload);
-        bool Delete(int slotId);
+        /// <summary>删除主存档并清理该槽位残留。主存档原本不存在且清理成功时返回 NotFound。</summary>
+        SaveSlotDeleteResult DeleteSlot(int slotId);
         int[] EnumerateSlotIds();
     }
 

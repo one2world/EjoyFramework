@@ -61,9 +61,9 @@ namespace EjoyFramework.GamePlay.Guide
         /// 框架模块轮询。引导编排为事件驱动（<see cref="ReportTrigger"/> / <see cref="AdvanceManually"/>），
         /// 无每帧工作，故此处为空实现。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间（秒）。</param>
-        /// <param name="realElapseSeconds">真实流逝时间（秒）。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间（秒）。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间（秒）。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

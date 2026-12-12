@@ -120,7 +120,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
             try
             {
                 inputs.Push(command);
-                if (loop.RunFrame(clock.TickInterval) != 1 || clock.Tick != next) throw new InvalidOperationException("Prediction must complete one tick.");
+                if (loop.RunFrame(clock.TickIntervalSeconds) != 1 || clock.Tick != next) throw new InvalidOperationException("Prediction must complete one tick.");
                 ForwardTicks++;
             }
             catch { faulted = true; throw; }

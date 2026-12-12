@@ -13,7 +13,8 @@ namespace EjoyFramework.Core.Localization
     public interface ILocalizationManager
     {
         Language Language { get; set; }
-        int DictionaryCount { get; }
+        /// <summary>当前语言已加载的本地化键值对数量。</summary>
+        int EntryCount { get; }
 
         event EventHandler<LoadDictionarySuccessEventArgs> LoadDictionarySuccess;
         event EventHandler<LoadDictionaryFailureEventArgs> LoadDictionaryFailure;

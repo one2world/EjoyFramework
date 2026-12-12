@@ -73,23 +73,34 @@ namespace EjoyFramework.Core.Unity
             }
         }
 
-        /// <summary>
-        /// 删除指定槽位的正式存档及其 .bak / .tmp 残留。
-        /// 三个删除各自独立 try/catch：任一失败（如文件被占用）仅 FrameworkLog.Warning 并继续，
-        /// 不会因主文件删除抛出而跳过后续 .bak / .tmp 清理。
-        /// 返回值表示删除前主文件是否存在（即便其删除失败也照实返回，保持 existed 契约）。
-        /// </summary>
-        public bool Delete(int slotId)
+        /// <summary>独立清理主文件、备份与临时文件，任一删除失败均返回 Failed。</summary>
+        public SaveSlotDeleteResult DeleteSlot(int slotId)
         {
             string path = GetPath(slotId);
-            bool existed = File.Exists(path);
-            if (existed) { try { File.Delete(path); } catch (System.Exception ex) { FrameworkLog.Warning("Delete save '{0}' threw: {1}", path, ex); } }
-            string bak = path + BakExt;
-            if (File.Exists(bak)) { try { File.Delete(bak); } catch (System.Exception ex) { FrameworkLog.Warning("Delete backup '{0}' threw: {1}", bak, ex); } }
-            string tmp = path + TmpExt;
-            if (File.Exists(tmp)) { try { File.Delete(tmp); } catch (System.Exception ex) { FrameworkLog.Warning("Delete tmp '{0}' threw: {1}", tmp, ex); } }
-            return existed;
+            bool hadPrimary = File.Exists(path);
+            bool deleted = TryDeleteFile(path);
+            bool backupDeleted = TryDeleteFile(path + BakExt);
+            bool tempDeleted = TryDeleteFile(path + TmpExt);
+            if (!deleted || !backupDeleted || !tempDeleted) return SaveSlotDeleteResult.Failed;
+            return hadPrimary ? SaveSlotDeleteResult.Deleted : SaveSlotDeleteResult.NotFound;
         }
+
+        private static bool TryDeleteFile(string path)
+        {
+            try
+            {
+                File.Delete(path);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                FrameworkLog.Warning("Failed to delete save file '{0}': {1}", path, ex);
+                return false;
+            }
+        }
+
+        [Obsolete("Use DeleteSlot and inspect SaveSlotDeleteResult.")]
+        public bool Delete(int slotId) => DeleteSlot(slotId) == SaveSlotDeleteResult.Deleted;
 
         /// <summary>读取 .bak 备份字节；不存在返回 null（供 SaveManager 在主存档损坏时回退）。</summary>
         public byte[] ReadBackup(int slotId)

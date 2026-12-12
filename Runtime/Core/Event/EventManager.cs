@@ -70,9 +70,9 @@ namespace EjoyFramework.Core.Event
         /// <summary>
         /// 事件管理器轮询。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            m_EventPool.Update(elapseSeconds, realElapseSeconds);
+            m_EventPool.Update(deltaTime, unscaledDeltaTime);
 
             IEventChannel[] channels;
             int count;

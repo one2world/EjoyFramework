@@ -81,7 +81,7 @@ namespace EjoyFramework.Core.Fsm
         /// <summary>
         /// 有限状态机轮询。
         /// </summary>
-        internal abstract void Update(float elapseSeconds, float realElapseSeconds);
+        internal abstract void Update(float deltaTime, float unscaledDeltaTime);
 
         /// <summary>
         /// 关闭并清理有限状态机。

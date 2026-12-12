@@ -14,14 +14,14 @@ namespace EjoyFramework.GamePlay.Crafting
     /// <remarks>
     /// 配方一经 <see cref="Builder.Build"/> 生成即不可变，可在多个仓储/会话间安全共享。
     /// 通过 <see cref="Create"/> 获取流式构造器，例如：
-    /// <c>Recipe.Create("plank").AddInput("log", 1).AddOutput("plank", 4).WithTime(2f).AtStation("sawmill").Build()</c>。
+    /// <c>Recipe.Create("plank").AddInput("log", 1).AddOutput("plank", 4).WithCraftDuration(2f).AtStation("sawmill").Build()</c>。
     /// </remarks>
     public sealed class Recipe
     {
         private readonly string m_Id;
         private readonly IReadOnlyList<ItemAmount> m_Inputs;
         private readonly IReadOnlyList<ItemAmount> m_Outputs;
-        private readonly float m_CraftTimeSec;
+        private readonly float m_CraftDurationSeconds;
         private readonly string m_Station;
         private readonly object m_Payload;
 
@@ -29,14 +29,14 @@ namespace EjoyFramework.GamePlay.Crafting
             string id,
             IReadOnlyList<ItemAmount> inputs,
             IReadOnlyList<ItemAmount> outputs,
-            float craftTimeSec,
+            float craftDurationSeconds,
             string station,
             object payload)
         {
             m_Id = id;
             m_Inputs = inputs;
             m_Outputs = outputs;
-            m_CraftTimeSec = craftTimeSec;
+            m_CraftDurationSeconds = craftDurationSeconds;
             m_Station = station;
             m_Payload = payload;
         }
@@ -68,9 +68,9 @@ namespace EjoyFramework.GamePlay.Crafting
         /// <summary>
         /// 制作耗时（秒）。<c>0</c> 表示瞬时完成。
         /// </summary>
-        public float CraftTimeSec
+        public float CraftDurationSeconds
         {
-            get { return m_CraftTimeSec; }
+            get { return m_CraftDurationSeconds; }
         }
 
         /// <summary>
@@ -108,7 +108,7 @@ namespace EjoyFramework.GamePlay.Crafting
             private readonly string m_Id;
             private readonly List<ItemAmount> m_Inputs;
             private readonly List<ItemAmount> m_Outputs;
-            private float m_CraftTimeSec;
+            private float m_CraftDurationSeconds;
             private string m_Station;
             private object m_Payload;
 
@@ -127,7 +127,7 @@ namespace EjoyFramework.GamePlay.Crafting
                 m_Id = id;
                 m_Inputs = new List<ItemAmount>();
                 m_Outputs = new List<ItemAmount>();
-                m_CraftTimeSec = 0f;
+                m_CraftDurationSeconds = 0f;
                 m_Station = null;
                 m_Payload = null;
             }
@@ -156,20 +156,23 @@ namespace EjoyFramework.GamePlay.Crafting
                 return this;
             }
 
+            [Obsolete("Use WithCraftDuration.")]
+            public Builder WithTime(float seconds) => WithCraftDuration(seconds);
+
             /// <summary>
             /// 设置制作耗时（秒，流式调用）。
             /// </summary>
             /// <param name="seconds">耗时秒数，不可为负；<c>0</c> 表示瞬时。</param>
             /// <returns>当前构造器自身。</returns>
             /// <exception cref="ArgumentOutOfRangeException"><paramref name="seconds"/> 为负时抛出。</exception>
-            public Builder WithTime(float seconds)
+            public Builder WithCraftDuration(float seconds)
             {
                 if (seconds < 0f)
                 {
                     throw new ArgumentOutOfRangeException(nameof(seconds), seconds, "Recipe 的制作耗时不能为负。");
                 }
 
-                m_CraftTimeSec = seconds;
+                m_CraftDurationSeconds = seconds;
                 return this;
             }
 
@@ -213,7 +216,7 @@ namespace EjoyFramework.GamePlay.Crafting
                 // 只要持有「单条」需求量即可通过校验，但 ConsumeInputs 会逐条扣除 → 少付材料、凭空多产。
                 ItemAmount[] inputs = AggregateInputs(m_Inputs);
                 ItemAmount[] outputs = m_Outputs.ToArray();
-                return new Recipe(m_Id, inputs, outputs, m_CraftTimeSec, m_Station, m_Payload);
+                return new Recipe(m_Id, inputs, outputs, m_CraftDurationSeconds, m_Station, m_Payload);
             }
 
             // 按 ItemId 合并输入数量，保留首次出现顺序。无重复时返回原快照。
@@ -253,5 +256,8 @@ namespace EjoyFramework.GamePlay.Crafting
                 return result;
             }
         }
+
+        [System.Obsolete("Use CraftDurationSeconds.")]
+        public float CraftTimeSec => CraftDurationSeconds;
     }
 }

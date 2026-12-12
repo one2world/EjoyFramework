@@ -122,7 +122,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
                 maxHealth: 120f,
                 threat: 9.5f,
                 priority: 4,
-                progress: 0.66f);
+                pathProgress: 0.66f);
 
             List<ITargetableUnit> candidates = new List<ITargetableUnit> { enemy };
             List<TargetInfo> into = new List<TargetInfo>();
@@ -138,7 +138,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
             Assert.AreEqual(120f, info.MaxHealth, Delta);
             Assert.AreEqual(9.5f, info.Threat, Delta);
             Assert.AreEqual(4, info.Priority);
-            Assert.AreEqual(0.66f, info.Progress, Delta);
+            Assert.AreEqual(0.66f, info.PathProgress, Delta);
         }
 
         [Test]

@@ -249,7 +249,7 @@ namespace EjoyFramework.Core.Purchase
             return m_ProductList;
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

@@ -40,7 +40,7 @@ namespace EjoyFramework.Core.Jobs.Unity
         }
 
         /// <summary>刷出本帧调度的批处理 Job，让 Worker 线程尽早开始执行。</summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_Pending.Count > 0 || m_ActiveWaits.Count > 0)
             {
@@ -49,7 +49,7 @@ namespace EjoyFramework.Core.Jobs.Unity
         }
 
         /// <summary>帧末统一完成所有登记的延迟句柄。</summary>
-        public override void LateUpdate(float elapseSeconds, float realElapseSeconds)
+        public override void LateUpdate(float deltaTime, float unscaledDeltaTime)
         {
             CompleteAll();
         }

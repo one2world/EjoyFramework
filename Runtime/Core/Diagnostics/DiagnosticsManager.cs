@@ -150,7 +150,7 @@ namespace EjoyFramework.Core.Diagnostics
             catch (Exception ex) { InternalError("Diagnostics crash reporter SetUserKey threw", ex); }
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

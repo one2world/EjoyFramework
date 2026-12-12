@@ -30,7 +30,7 @@ namespace EjoyFramework.Tests
         private sealed class AlphaModule : FrameworkModule, IAlphaModule, IBetaModule
         {
             public override int Priority => 0;
-            public override void Update(float elapseSeconds, float realElapseSeconds) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { }
         }
 
@@ -38,21 +38,21 @@ namespace EjoyFramework.Tests
         private sealed class UnrelatedModule : FrameworkModule
         {
             public override int Priority => 0;
-            public override void Update(float elapseSeconds, float realElapseSeconds) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { }
         }
 
         private sealed class CycleModuleA : FrameworkModule, ICycleModuleA
         {
             public override int Priority => 0;
-            public override void Update(float elapseSeconds, float realElapseSeconds) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { }
         }
 
         private sealed class CycleModuleB : FrameworkModule, ICycleModuleB
         {
             public override int Priority => 0;
-            public override void Update(float elapseSeconds, float realElapseSeconds) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { }
         }
 

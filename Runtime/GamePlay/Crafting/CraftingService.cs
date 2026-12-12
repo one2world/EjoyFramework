@@ -88,7 +88,7 @@ namespace EjoyFramework.GamePlay.Crafting
         /// <summary>
         /// 制作服务无逐帧工作，留空。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

@@ -141,7 +141,7 @@ namespace EjoyFramework.Core.Ecs
 
         public void Dispose()
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (m_Disposed) return;
             if (!m_World.IsDisposed) m_World.RequireStructuralChange();
             m_Entries = Array.Empty<Entry>();
@@ -191,13 +191,13 @@ namespace EjoyFramework.Core.Ecs
 
         private void RequireUsable(bool mutation)
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (m_Disposed) throw new ObjectDisposedException(nameof(AuthoritativeBaselineStore<T>));
             if (mutation) m_World.RequireStructuralChange();
             else m_World.RequireNotDisposed();
         }
 
-        private void RequireOwnerThread()
+        private void EnsureOwnerThread()
         {
             if (Environment.CurrentManagedThreadId != m_OwnerThreadId)
                 throw new InvalidOperationException("Use baseline storage only on its constructing thread.");

@@ -29,8 +29,8 @@ namespace EjoyFramework.GamePlay.Matchmaking
             public IPEndPoint EndPoint;
             public ProbeStage Stage;
             public uint ChallengeId;
-            public double StageSentAt;
-            public double QuerySentAt;
+            public double StageSentAtSeconds;
+            public double QuerySentAtSeconds;
             public bool HasResult;
             public ServerQueryResult LatestResult;
         }
@@ -44,7 +44,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         private Socket m_Socket;
         private double m_PollIntervalSeconds;
         private double m_RequestTimeoutSeconds;
-        private double m_RefreshAccumulator;
+        private double m_RefreshElapsedSeconds;
 
         public bool IsRunning => m_Socket != null;
         public int LocalPort => m_Socket == null ? 0 : ((IPEndPoint)m_Socket.LocalEndPoint).Port;
@@ -98,7 +98,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 throw;
             }
             m_Socket = socket;
-            m_RefreshAccumulator = m_PollIntervalSeconds; // 首次 Update 立即触发一轮探测
+            m_RefreshElapsedSeconds = m_PollIntervalSeconds; // 首次 Update 立即触发一轮探测
         }
 
         public void Stop()
@@ -149,12 +149,13 @@ namespace EjoyFramework.GamePlay.Matchmaking
             {
                 BeginChallenge(probe, now);
             }
-            m_RefreshAccumulator = 0.0;
+            m_RefreshElapsedSeconds = 0.0;
         }
 
-        public bool QueryEndpoint(IPEndPoint endpoint)
+        /// <summary>启动服务器信息查询。由 Poll 或 Update 接收响应，并通过 OnServerResponded 通知。</summary>
+        public void RequestServerInfo(IPEndPoint endpoint)
         {
-            if (m_Socket == null) throw new InvalidOperationException("Call Start() before QueryEndpoint().");
+            if (m_Socket == null) throw new InvalidOperationException("Call Start() before RequestServerInfo().");
             if (endpoint == null) throw new ArgumentNullException(nameof(endpoint));
             if (!m_Probes.TryGetValue(endpoint, out var probe))
             {
@@ -162,6 +163,12 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 probe = m_Probes[endpoint];
             }
             BeginChallenge(probe, NowSeconds);
+        }
+
+        [Obsolete("Use RequestServerInfo. The return value does not indicate delivery.")]
+        public bool QueryEndpoint(IPEndPoint endpoint)
+        {
+            RequestServerInfo(endpoint);
             return true;
         }
 
@@ -170,7 +177,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             if (m_Socket == null) return;
             if (deltaSeconds > 0.0 && !double.IsNaN(deltaSeconds) && !double.IsInfinity(deltaSeconds))
             {
-                m_RefreshAccumulator += deltaSeconds;
+                m_RefreshElapsedSeconds += deltaSeconds;
             }
 
             Poll(maxPackets);
@@ -180,7 +187,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             for (int i = 0; i < m_ScratchProbes.Count; i++)
             {
                 var probe = m_ScratchProbes[i];
-                if (probe.Stage != ProbeStage.Idle && now - probe.StageSentAt > m_RequestTimeoutSeconds)
+                if (probe.Stage != ProbeStage.Idle && now - probe.StageSentAtSeconds > m_RequestTimeoutSeconds)
                 {
                     probe.Stage = ProbeStage.Idle;
                     probe.ChallengeId = 0;
@@ -188,9 +195,9 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 }
             }
 
-            if (m_RefreshAccumulator >= m_PollIntervalSeconds)
+            if (m_RefreshElapsedSeconds >= m_PollIntervalSeconds)
             {
-                m_RefreshAccumulator = 0.0;
+                m_RefreshElapsedSeconds = 0.0;
                 for (int i = 0; i < m_ScratchProbes.Count; i++)
                 {
                     var probe = m_ScratchProbes[i];
@@ -236,8 +243,8 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 {
                     probe.ChallengeId = challengeId;
                     probe.Stage = ProbeStage.AwaitingQueryResponse;
-                    probe.StageSentAt = now;
-                    probe.QuerySentAt = now;
+                    probe.StageSentAtSeconds = now;
+                    probe.QuerySentAtSeconds = now;
                     if (ServerQueryCodec.TryWriteQueryRequest(challengeId, SqpChunkFlags.ServerInfo, m_SendBuffer, out int written))
                     {
                         SendRaw(probe.EndPoint, written);
@@ -247,7 +254,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
                     && ServerQueryCodec.TryReadQueryResponse(span, out uint respChallenge, out ServerQueryInfo info)
                     && respChallenge == probe.ChallengeId)
                 {
-                    float pingMs = (float)Math.Max(0.0, (now - probe.QuerySentAt) * 1000.0);
+                    float pingMs = (float)Math.Max(0.0, (now - probe.QuerySentAtSeconds) * 1000.0);
                     var result = new ServerQueryResult(probe.EndPoint, info, pingMs, now);
                     probe.HasResult = true;
                     probe.LatestResult = result;
@@ -258,7 +265,12 @@ namespace EjoyFramework.GamePlay.Matchmaking
             }
         }
 
+        [Obsolete("Use TryGetLatestResult.")]
         public bool TryGetResult(IPEndPoint endpoint, out ServerQueryResult result)
+            => TryGetLatestResult(endpoint, out result);
+
+        /// <summary>读取最近一次成功响应。后续超时不会清除缓存，可通过 ReceivedAtSeconds 比较响应先后。</summary>
+        public bool TryGetLatestResult(IPEndPoint endpoint, out ServerQueryResult result)
         {
             result = default;
             if (endpoint != null && m_Probes.TryGetValue(endpoint, out var probe) && probe.HasResult)
@@ -296,7 +308,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             {
                 probe.Stage = ProbeStage.AwaitingChallenge;
                 probe.ChallengeId = 0;
-                probe.StageSentAt = now;
+                probe.StageSentAtSeconds = now;
                 SendRaw(probe.EndPoint, written);
             }
         }

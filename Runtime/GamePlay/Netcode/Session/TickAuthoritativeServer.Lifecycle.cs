@@ -9,7 +9,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>Starts exclusive server ownership. Port zero is permitted by transports supporting ephemeral/local endpoints.</summary>
         public void Start(int port)
         {
-            RequireOwner(); RequireNotDisposed();
+            EnsureOwnerThread(); RequireNotDisposed();
             if (port < 0 || port > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(port));
             if (m_Started || m_Starting || m_Faulted || m_Running || m_NotificationDepth != 0 || m_Terminating)
                 throw new InvalidOperationException("Server startup is single-use.");
@@ -37,7 +37,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
 
         public void Dispose()
         {
-            RequireOwner();
+            EnsureOwnerThread();
             if (m_Disposed) return;
             if (m_Running || m_Starting || m_HandlerDepth != 0 || m_NotificationDepth != 0
                 || m_Authorizing || m_Terminating || m_ApplyingRevokes)

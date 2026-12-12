@@ -83,7 +83,7 @@ namespace EjoyFramework.Core.Performance
         private float[] m_LastAlertTime;
 
         // ----------------------------------------------------------------
-        //  时间（由 Update realElapseSeconds 累积，与 Unity 主线程同步）
+        //  时间（由 Update unscaledDeltaTime 累积，与 Unity 主线程同步）
         // ----------------------------------------------------------------
         private float m_RealTime;
 
@@ -308,9 +308,9 @@ namespace EjoyFramework.Core.Performance
         //  FrameworkModule 生命周期
         // ================================================================
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            m_RealTime += realElapseSeconds;
+            m_RealTime += unscaledDeltaTime;
 
             if (m_FilledCount < MinSamplesBeforeAlert) return;
 

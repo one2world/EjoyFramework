@@ -15,7 +15,7 @@ namespace EjoyGame.Samples.EcsDemo
         private const double TickSeconds = 1d / TickRate;
         private const int MaximumCapacity = 1024;
         private const int MaximumAcceleration = 1024;
-        private readonly int m_OwnerThread = Environment.CurrentManagedThreadId;
+        private readonly int m_OwnerThreadId = Environment.CurrentManagedThreadId;
         private readonly ulong m_Epoch;
         private readonly World m_World;
         private readonly TickClock m_Clock;
@@ -244,8 +244,8 @@ namespace EjoyGame.Samples.EcsDemo
                 && m_World.TryGetComponentLifetime<CorrectionVelocity>(m_Entity, out ulong velocityLifetime)
                 && velocityLifetime == m_VelocityLifetime
                 && ReferenceEquals(m_Loop.World, m_World) && ReferenceEquals(m_Loop.TickCompletedSink, m_Capture)
-                && m_Clock.TickRate == TickRate && m_Clock.TickInterval == TickSeconds
-                && m_Clock.MaxTicksPerFrame == 1 && m_Clock.MaxFrameDelta == TickSeconds;
+                && m_Clock.TickRate == TickRate && m_Clock.TickIntervalSeconds == TickSeconds
+                && m_Clock.MaxTicksPerFrame == 1 && m_Clock.MaxFrameDeltaSeconds == TickSeconds;
         }
 
         private bool TryReadInput(uint tick, out int acceleration)
@@ -275,7 +275,7 @@ namespace EjoyGame.Samples.EcsDemo
             public void Update(World world, CommandBuffer commands, in EcsTime time)
             {
                 if (!ReferenceEquals(world, m_Owner.m_World) || time.DeltaTime != TickSeconds
-                    || time.TickInterval != TickSeconds || time.Alpha != 0)
+                    || time.TickIntervalSeconds != TickSeconds || time.Alpha != 0)
                     throw new InvalidOperationException("Unexpected simulation scope or fixed-step time.");
                 if (!m_Owner.TryReadInput(time.Tick, out int acceleration))
                     throw new InvalidOperationException("Exact current-epoch input is unavailable during execution.");
@@ -320,7 +320,7 @@ namespace EjoyGame.Samples.EcsDemo
         }
         private void RequireUsable()
         {
-            RequireOwner();
+            EnsureOwnerThread();
             if (m_Disposed) throw new ObjectDisposedException(nameof(PredictionCorrectionScenario));
         }
         private void RequireIdle()
@@ -329,15 +329,15 @@ namespace EjoyGame.Samples.EcsDemo
             if (m_Busy) throw new InvalidOperationException("Cannot reenter the sample during execution.");
             if (m_RequiresRecovery) throw new InvalidOperationException("Recreate the sample from a coherent resync; execution failed.");
         }
-        private void RequireOwner()
+        private void EnsureOwnerThread()
         {
-            if (Environment.CurrentManagedThreadId != m_OwnerThread)
+            if (Environment.CurrentManagedThreadId != m_OwnerThreadId)
                 throw new InvalidOperationException("Use the sample only on its constructing thread.");
         }
 
         public void Dispose()
         {
-            RequireOwner();
+            EnsureOwnerThread();
             if (m_Disposed) return;
             if (m_Busy) throw new InvalidOperationException("Cannot dispose a running correction sample.");
             m_Loop.Dispose();

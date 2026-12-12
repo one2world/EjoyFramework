@@ -51,12 +51,12 @@ namespace EjoyFramework.GamePlay.Tests.Crafting
             Recipe recipe = Recipe.Create("sword")
                 .AddInput("ingot", 3)
                 .AddOutput("sword", 1)
-                .WithTime(5f)
+                .WithCraftDuration(5f)
                 .AtStation("forge")
                 .WithPayload(payload)
                 .Build();
 
-            Assert.AreEqual(5f, recipe.CraftTimeSec, 1e-4f);
+            Assert.AreEqual(5f, recipe.CraftDurationSeconds, 1e-4f);
             Assert.AreEqual("forge", recipe.Station);
             Assert.AreSame(payload, recipe.Payload);
         }
@@ -68,7 +68,7 @@ namespace EjoyFramework.GamePlay.Tests.Crafting
                 .AddOutput("gem", 1)
                 .Build();
 
-            Assert.AreEqual(0f, recipe.CraftTimeSec, 1e-4f);
+            Assert.AreEqual(0f, recipe.CraftDurationSeconds, 1e-4f);
             Assert.IsNull(recipe.Station);
             Assert.IsNull(recipe.Payload);
         }
@@ -113,7 +113,7 @@ namespace EjoyFramework.GamePlay.Tests.Crafting
         [Test]
         public void WithTime_Negative_Throws()
         {
-            Assert.Throws<ArgumentOutOfRangeException>(() => Recipe.Create("x").WithTime(-1f));
+            Assert.Throws<ArgumentOutOfRangeException>(() => Recipe.Create("x").WithCraftDuration(-1f));
         }
     }
 }

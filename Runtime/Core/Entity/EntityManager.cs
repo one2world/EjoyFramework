@@ -67,7 +67,7 @@ namespace EjoyFramework.Core.Entity
         // 复用的实体快照缓冲：Update 遍历快照而非字典本身，允许 OnUpdate 内 Hide/Show 实体。
         private IEntity[] m_UpdateBuffer = Array.Empty<IEntity>();
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_EntityHelper == null || m_Entities.Count == 0) return;
             // 快照后驱动每个实体的 OnUpdate（此前从未驱动，EntityLogic.OnUpdate 是死代码）。
@@ -78,7 +78,7 @@ namespace EjoyFramework.Core.Entity
             {
                 IEntity e = m_UpdateBuffer[i];
                 m_UpdateBuffer[i] = null;
-                try { m_EntityHelper.UpdateEntity(e, elapseSeconds, realElapseSeconds); }
+                try { m_EntityHelper.UpdateEntity(e, deltaTime, unscaledDeltaTime); }
                 catch (Exception ex) { FrameworkLog.Error("EntityHelper.UpdateEntity threw: {0}", ex); }
             }
         }

@@ -560,7 +560,7 @@ namespace EjoyFramework.Core.Diagnostics
         //  驱动
         // ================================================================
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             double now = Now();
             WriteHeartbeat(now);

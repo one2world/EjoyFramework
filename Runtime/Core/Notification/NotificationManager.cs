@@ -155,7 +155,7 @@ namespace EjoyFramework.Core.Notification
             }
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

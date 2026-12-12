@@ -41,7 +41,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         private const double DefaultTickRateHz = 30d;
 
         // 客户端上报的 DeltaTime 钳制上限（秒）：防止恶意 / 异常的大步长把权威实体一次推进过远。
-        private const float MaxClientDeltaSec = 0.25f;
+        private const float MaxClientDeltaSeconds = 0.25f;
 
         private INetTransport m_Transport;
         private Func<float[], float[], float, float[]> m_SimulateStep = DefaultSimulateStep;
@@ -62,9 +62,9 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         // 连接 id -> 当前服务器 Tick 窗口内剩余的模拟时间预算（秒）与输入包数，防止高频连发 InputMessage 加速外挂。
         private const float MaxBurstSimulatedSeconds = 1.0f;
         private const int MaxInputsPerServerTick = 32;
-        private readonly Dictionary<int, float> m_TimeCreditSec = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> m_TimeCreditSeconds = new Dictionary<int, float>();
         private readonly Dictionary<int, int> m_InputsThisTick = new Dictionary<int, int>();
-        private double m_LastTickServerTimeSec = double.NaN;
+        private double m_LastTickServerTimeSeconds = double.NaN;
 
         // Tick 复用缓冲（避免每帧/每客户端分配）：实体条目列表 + 连接快照 + 共享 SnapshotMessage 实例。
         private readonly List<SnapshotMessage.EntityState> m_TickEntityStates = new List<SnapshotMessage.EntityState>();
@@ -321,8 +321,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 推进一个服务器 tick：构建一份包含所有实体的 <see cref="WorldSnapshot"/>，
         /// 并向每个已连接客户端下发一条 <see cref="SnapshotMessage"/>（携带该客户端专属的已处理输入序号），最后 tick 自增。
         /// </summary>
-        /// <param name="serverTimeSec">当前服务器时间（秒），写入快照作为客户端插值的时间轴。</param>
-        public void Tick(double serverTimeSec)
+        /// <param name="serverTimeSeconds">当前服务器时间（秒），写入快照作为客户端插值的时间轴。</param>
+        public void Tick(double serverTimeSeconds)
         {
             // 把实体列表物化为线路条目（复用 m_TickEntityStates），所有客户端共享同一份（每客户端仅 ack 不同）。
             // 直接引用 m_Entities 的实时数组（不拷贝）：快照在本方法内经 SendTo 同步序列化为字节，期间 m_Entities
@@ -348,7 +348,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
 
                 // 复用单个 SnapshotMessage 实例：每客户端仅 ack 不同，逐次重置字段后同步序列化下发。
                 m_TickSnapshot.Tick = m_Tick;
-                m_TickSnapshot.ServerTimeSec = serverTimeSec;
+                m_TickSnapshot.ServerTimeSec = serverTimeSeconds;
                 m_TickSnapshot.LastProcessedInputSequence = ack;
                 m_TickSnapshot.Entities = m_TickEntityStates;
 
@@ -363,18 +363,18 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             }
 
             // 按本 Tick 推进的服务器时间补充各连接的模拟时间信用桶（上限 MaxBurstSimulatedSeconds），并清零单 Tick 包计数。
-            double stepSec = 1d / m_TickRateHz;
-            if (double.IsFinite(serverTimeSec) && double.IsFinite(m_LastTickServerTimeSec) && serverTimeSec > m_LastTickServerTimeSec)
+            double stepSeconds = 1d / m_TickRateHz;
+            if (double.IsFinite(serverTimeSeconds) && double.IsFinite(m_LastTickServerTimeSeconds) && serverTimeSeconds > m_LastTickServerTimeSeconds)
             {
-                stepSec = Math.Max(stepSec, serverTimeSec - m_LastTickServerTimeSec);
+                stepSeconds = Math.Max(stepSeconds, serverTimeSeconds - m_LastTickServerTimeSeconds);
             }
-            m_LastTickServerTimeSec = serverTimeSec;
-            float replenish = (float)Math.Min(MaxBurstSimulatedSeconds, stepSec);
+            m_LastTickServerTimeSeconds = serverTimeSeconds;
+            float replenish = (float)Math.Min(MaxBurstSimulatedSeconds, stepSeconds);
             for (int i = 0; i < m_TickConnections.Count; i++)
             {
                 int connId = m_TickConnections[i];
-                float currentCredit = m_TimeCreditSec.TryGetValue(connId, out float c) ? c : MaxBurstSimulatedSeconds;
-                m_TimeCreditSec[connId] = Math.Min(MaxBurstSimulatedSeconds, currentCredit + replenish);
+                float currentCredit = m_TimeCreditSeconds.TryGetValue(connId, out float c) ? c : MaxBurstSimulatedSeconds;
+                m_TimeCreditSeconds[connId] = Math.Min(MaxBurstSimulatedSeconds, currentCredit + replenish);
                 m_InputsThisTick[connId] = 0;
             }
 
@@ -385,7 +385,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 游戏框架模块轮询：启动后每帧排空传输事件，并按配置的 TickRate 以固定步长推进快照。
         /// 未注入传输或尚未 <see cref="Start"/> 时为空操作。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (!m_Started || m_Transport == null)
             {
@@ -394,16 +394,16 @@ namespace EjoyFramework.GamePlay.Netcode.Session
 
             Poll();
 
-            double tickInterval = 1d / m_TickRateHz;
-            if (realElapseSeconds > 0f)
+            double tickIntervalSeconds = 1d / m_TickRateHz;
+            if (unscaledDeltaTime > 0f)
             {
-                m_TickAccumulator += realElapseSeconds;
+                m_TickAccumulator += unscaledDeltaTime;
             }
 
-            while (m_TickAccumulator >= tickInterval)
+            while (m_TickAccumulator >= tickIntervalSeconds)
             {
-                m_TickAccumulator -= tickInterval;
-                m_Now += tickInterval;
+                m_TickAccumulator -= tickIntervalSeconds;
+                m_Now += tickIntervalSeconds;
                 Tick(m_Now);
             }
         }
@@ -423,14 +423,14 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_Entities.Clear();
             m_ClientEntity.Clear();
             m_LastProcessedInput.Clear();
-            m_TimeCreditSec.Clear();
+            m_TimeCreditSeconds.Clear();
             m_InputsThisTick.Clear();
             m_Connections.Clear();
 
             m_Tick = 0u;
             m_Now = 0d;
             m_TickAccumulator = 0d;
-            m_LastTickServerTimeSec = double.NaN;
+            m_LastTickServerTimeSeconds = double.NaN;
             m_Started = false;
 
             OnClientJoined = null;
@@ -446,7 +446,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             {
                 m_LastProcessedInput[connectionId] = 0u;
             }
-            m_TimeCreditSec[connectionId] = MaxBurstSimulatedSeconds;
+            m_TimeCreditSeconds[connectionId] = MaxBurstSimulatedSeconds;
             m_InputsThisTick[connectionId] = 0;
 
             OnClientJoined?.Invoke(connectionId);
@@ -456,7 +456,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         {
             m_Connections.Remove(connectionId);
             m_LastProcessedInput.Remove(connectionId);
-            m_TimeCreditSec.Remove(connectionId);
+            m_TimeCreditSeconds.Remove(connectionId);
             m_InputsThisTick.Remove(connectionId);
 
             // 取回该连接的受控实体（若有），断开时一并从权威实体表移除：否则该实体无人驱动，仍会在后续
@@ -501,15 +501,15 @@ namespace EjoyFramework.GamePlay.Netcode.Session
                 return;
             }
 
-            // 钳制到 [0, MaxClientDeltaSec]：防止恶意 / 异常大步长把实体一次推进过远。
+            // 钳制到 [0, MaxClientDeltaSeconds]：防止恶意 / 异常大步长把实体一次推进过远。
             float deltaTime = message.DeltaTime;
             if (deltaTime < 0f)
             {
                 deltaTime = 0f;
             }
-            else if (deltaTime > MaxClientDeltaSec)
+            else if (deltaTime > MaxClientDeltaSeconds)
             {
-                deltaTime = MaxClientDeltaSec;
+                deltaTime = MaxClientDeltaSeconds;
             }
 
             // —— 单调序号：仅当严格大于已处理序号时才处理；否则丢弃（不模拟、不更新 ack）——
@@ -546,12 +546,12 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             }
             m_InputsThisTick[connectionId] = countThisTick + 1;
 
-            float credit = m_TimeCreditSec.TryGetValue(connectionId, out float rem) ? rem : MaxBurstSimulatedSeconds;
+            float credit = m_TimeCreditSeconds.TryGetValue(connectionId, out float rem) ? rem : MaxBurstSimulatedSeconds;
             if (deltaTime > credit)
             {
                 deltaTime = credit > 0f ? credit : 0f;
             }
-            m_TimeCreditSec[connectionId] = credit - deltaTime;
+            m_TimeCreditSeconds[connectionId] = credit - deltaTime;
 
             // 权威地推进：用确定性 step 计算下一状态并存回（使用钳制后的步长），并拦截非有限状态输出。
             float[] next = m_SimulateStep(current, input, deltaTime) ?? Array.Empty<float>();

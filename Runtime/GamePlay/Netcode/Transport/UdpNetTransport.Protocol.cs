@@ -38,7 +38,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
             catch (SocketException e) when (e.SocketErrorCode == SocketError.WouldBlock || e.SocketErrorCode == SocketError.NoBufferSpaceAvailable || e.SocketErrorCode == SocketError.ConnectionRefused || e.SocketErrorCode == SocketError.ConnectionReset) { }
         }
-        private long CookieBucket() => (long)(Now / Math.Max(0.25, m_Timeout * 0.5));
+        private long CookieBucket() => (long)(Now / Math.Max(0.25, m_TimeoutSeconds * 0.5));
         private uint GetEndpointEpoch(IPEndPoint endpoint) => m_EndpointEpochs.TryGetValue(endpoint, out uint epoch) ? epoch : 0u;
         private void AdvanceEndpointEpoch(IPEndPoint endpoint)
         {

@@ -34,6 +34,55 @@
 - 示例中的局部数据类型、内部辅助系统可与示例入口放在同一文件；不要把示例专属类型提升为 Framework 公共 API。
 - asmdef 的 `name`、文件名、消费者引用必须一致；`rootNamespace` 采用该程序集现有约定。
 
+<a id="naming-migration"></a>
+
+## 公共 API 命名与升级对照（未发布）
+
+使用游戏引擎和 C# 的常用术语。帧回调沿用 Unity 的时间名，其他时长写明单位。区分目标值和实测值、请求和结果、容量和已用数量。布尔属性应说明能保证什么，例如 `HasValidServerEndpoint` 只检查主机名非空和端口范围，不能据此判断服务器可达。
+
+升级时先更新接口实现、测试替身和类型引用，再检查命名实参、反射字符串与编辑器菜单。部分具体类型保留了标为 `Obsolete` 的转发成员。接口和类型名变更需要重新编译消费项目。
+
+| 范围 | 原名称 | 新名称及含义 |
+|---|---|---|
+| 帧回调 | `elapseSeconds`、`realElapseSeconds` | `deltaTime`、`unscaledDeltaTime`，单位为秒 |
+| 固定步长回调 | `fixedElapseSeconds`、`realFixedElapseSeconds` | `fixedDeltaTime`、`fixedUnscaledDeltaTime` |
+| BaseComponent | `FrameRate`、`GameSpeed` | `TargetFrameRate`、`TimeScale` |
+| 暂停与恢复 | `IsGamePaused`、`IsNormalGameSpeed`、`ResetNormalGameSpeed()` | `IsPaused`、`IsDefaultTimeScale`、`ResetTimeScale()` |
+| ILocalizationManager | `DictionaryCount` | `EntryCount` 统计本地化条目 |
+| IServerTimeManager | `Synced`、`OffsetMillis`、`NowUnixMillis` | `IsSynchronized`、`ClockOffsetMs`、`UnixTimeMs` |
+| ITargetableUnit、UnitModel、TargetInfo | `Progress` | `PathProgress` 用于沿路径排序，不要求归一化 |
+| IAbilitySystem | `GetCooldownRemaining` | `GetRemainingCooldownSeconds` |
+| 技能和效果 | `Cooldown`、`Duration`、`Period`、`RemainingTime` | `CooldownSeconds`、`DurationSeconds`、`PeriodSeconds`、`RemainingSeconds` |
+| MechanismSpawnParams、MechanismTrigger | `Cooldown`、`Interval` | `CooldownSeconds`、`TriggerIntervalSeconds`。触发器的 `CooldownRemaining` 改为 `RemainingCooldownSeconds` |
+| Tween | `Duration`、`Elapsed` | `DurationSeconds`、`ElapsedSeconds`，按单次循环计 |
+| Recipe | `WithTime`、`CraftTimeSec` | `WithCraftDuration`、`CraftDurationSeconds` |
+| ActivityDefinition | `DailyStartSec`、`DailyEndSec` | `StartSecondOfDay`、`EndSecondOfDay`，从 UTC 午夜起算，适用于每日和每周窗口 |
+| MatchAssignment | `IsValid` | `HasValidServerEndpoint` |
+| ServerQueryClient | `QueryEndpoint`、`TryGetResult` | `RequestServerInfo` 发起查询，调用 `Poll()` 推进握手。`TryGetLatestResult` 读取最近成功的缓存，新请求超时后可能仍有旧结果 |
+| TickServerOptions | `CommandWindow`、`MaximumFrameBytes` | `CommandWindowSize`、`MaxInputFrameBytes`，后者限制输入帧大小 |
+| ECS 和 Tick 服务器 | `TickInterval`、`MaxFrameDelta` | `TickIntervalSeconds`、`MaxFrameDeltaSeconds` |
+| 网络时钟与插值 | `TickIntervalSec`、`SmoothedRttSec`、`InterpolationDelaySec` | `TickIntervalSeconds`、`SmoothedRttSeconds`、`InterpolationDelaySeconds` |
+| NetworkClock | `EstimatedServerTimeSec`、`RenderTimeSec` | `EstimateServerTimeSeconds`、`CalculateRenderTimeSeconds` |
+| 类型 | `LeaderboardBoard`、`FrameWorkTimeSampler`、`ProcedureGraphViewer` | `LeaderboardModel`、`FrameWorkloadSampler`、`ProcedureBrowser`。流程浏览器菜单为 `EjoyFramework/Core/Procedure/Browser` |
+
+使用 C# 命名实参时同步替换参数名，例如 `commandWindowSize`、`maxFrameDeltaSeconds`、`tickIntervalSeconds`、`pathProgress`、`serverUnixTimeMs`、`startSecondOfDay`、`durationSeconds` 和 `delaySeconds`。网络时间参数中的 `Sec` 改为 `Seconds`。协议数据字段（如 `WorldSnapshot.ServerTimeSec`）保持原名。
+
+### 存档删除结果
+
+`ISaveStorageHelper.Delete(int)` 改为 `SaveSlotDeleteResult DeleteSlot(int slotId)`，`ISaveManager.DeleteSlot` 也返回该枚举。自定义存储实现需区分三种结果。主存档已删除且清理完成时返回 `Deleted`，主存档原本不存在且清理完成时返回 `NotFound`，任一清理失败时返回 `Failed`。文件存储会分别尝试删除主文件、备份和临时文件。存档格式不变。
+
+```csharp
+SaveSlotDeleteResult result = saveManager.DeleteSlot(slotId);
+bool deleted = result == SaveSlotDeleteResult.Deleted;
+bool slotIsEmpty = deleted || result == SaveSlotDeleteResult.NotFound;
+```
+
+旧的 `SaveComponent.Delete` 与 `FileSaveStorageHelper.Delete` 仅在结果为 `Deleted` 时返回 true。需要区分缺失和失败的调用方应直接检查枚举。
+
+### Unity 序列化
+
+组件通过 `FormerlySerializedAs` 读取旧字段 `m_FrameRate`、`m_GameSpeed`、`m_MaxFrameDelta`。自定义 Inspector 和按路径访问的工具应改用 `m_TargetFrameRate`、`m_TimeScale`、`m_MaxFrameDeltaSeconds`。移动脚本时保留对应的 .meta 和 GUID。
+
 ## ECS 的落位
 
 ```text

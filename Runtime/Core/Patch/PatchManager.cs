@@ -57,7 +57,7 @@ namespace EjoyFramework.Core.Patch
 
         // Priority 15：在 Resource (20) 之后、业务模块 (0) 之前，便于 ProcedureCheckVersion 调用。
         public override int Priority { get { return 15; } }
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
         public override void Shutdown() { }
 
         // 必需配置自检：依赖外部注入的 IDownloadHelper 才能执行任何下载（与 ResourceManager 对 IResourceLoader 的处理一致）。

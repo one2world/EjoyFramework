@@ -56,7 +56,7 @@ namespace EjoyFramework.Core.Unity
         private IQualityManager m_Quality;
         private UnityQualityApplier m_UnityApplier;
         private StreamingQualityApplier m_StreamingApplier;
-        private FrameWorkTimeSampler m_WorkTime;
+        private FrameWorkloadSampler m_FrameWorkloadSampler;
 
         protected override void Awake()
         {
@@ -105,7 +105,7 @@ namespace EjoyFramework.Core.Unity
                 m_Quality.AddApplier(m_UnityApplier);
             }
 
-            m_WorkTime = new FrameWorkTimeSampler();
+            m_FrameWorkloadSampler = new FrameWorkloadSampler();
         }
 
         private void Start()
@@ -132,7 +132,7 @@ namespace EjoyFramework.Core.Unity
         {
             float dt = Time.unscaledDeltaTime;
             float work;
-            if (!m_WorkTime.TrySample(out work)) work = dt * 1000f;   // 不支持时退化为墙钟
+            if (!m_FrameWorkloadSampler.TrySample(out work)) work = dt * 1000f;   // 不支持时退化为墙钟
             m_Quality.ReportFrame(work, dt);
         }
 

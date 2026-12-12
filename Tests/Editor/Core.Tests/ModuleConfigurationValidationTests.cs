@@ -27,7 +27,7 @@ namespace EjoyFramework.Tests
 
             public void Configure() { m_Configured = true; }
 
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { }
         }
 
@@ -35,7 +35,7 @@ namespace EjoyFramework.Tests
         private sealed class FakeDefaultModule : FrameworkModule
         {
             public override int Priority => 0;
-            public override void Update(float a, float b) { }
+            public override void Update(float deltaTime, float unscaledDeltaTime) { }
             public override void Shutdown() { }
         }
 

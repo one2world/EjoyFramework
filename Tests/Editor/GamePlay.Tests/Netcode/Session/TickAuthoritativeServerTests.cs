@@ -58,9 +58,9 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
             return frame;
         }
         internal static TickServerOptions Options(int packets = 8, int bytes = 264, int events = 32, int globalBytes = 1056)
-            => new TickServerOptions(maxPeers: 2, commandWindow: 8, maxPayloadBits: 8,
+            => new TickServerOptions(maxPeers: 2, commandWindowSize: 8, maxPayloadBits: 8,
                 maxPollEvents: events, maxPollDataBytes: globalBytes, maxPeerPacketsPerFrame: packets,
-                maxPeerDataBytesPerFrame: bytes, tickRate: 8, maxTicksPerFrame: 4, maxFrameDelta: 1);
+                maxPeerDataBytesPerFrame: bytes, tickRate: 8, maxTicksPerFrame: 4, maxFrameDeltaSeconds: 1);
     }
 
     public class TickAuthoritativeServerTests
@@ -478,17 +478,17 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
         public void OptionsRejectQuotasThatCannotAdmitOneMaximumConfiguredFrame()
         {
             Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(maxPeers: 0));
-            Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(commandWindow: 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(commandWindowSize: 0));
             Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(maxPollEvents: 0));
             Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(tickRate: 0));
-            Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(maxFrameDelta: double.NaN));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(maxFrameDeltaSeconds: double.NaN));
             Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(maxPayloadBits: int.MaxValue));
             Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(maxPayloadBits: 8,
                 maxPollDataBytes: 32, maxPeerDataBytesPerFrame: 32));
             Assert.Throws<ArgumentOutOfRangeException>(() => new TickServerOptions(maxPayloadBits: 8,
                 maxPeerDataBytesPerFrame: 32));
             var valid = new TickServerOptions(maxPayloadBits: 8, maxPollDataBytes: 33, maxPeerDataBytesPerFrame: 33);
-            Assert.That(valid.MaximumFrameBytes, Is.EqualTo(33));
+            Assert.That(valid.MaxInputFrameBytes, Is.EqualTo(33));
             Assert.That(new TickServerOptions().TickRate, Is.EqualTo(30));
         }
 

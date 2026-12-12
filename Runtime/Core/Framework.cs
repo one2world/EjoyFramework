@@ -198,7 +198,7 @@ namespace EjoyFramework.Core
         /// <summary>
         /// 所有游戏框架模块轮询。
         /// </summary>
-        public static void Update(float elapseSeconds, float realElapseSeconds)
+        public static void Update(float deltaTime, float unscaledDeltaTime)
         {
             EnsureMainThread("Framework.Update");
             int session = s_Session;
@@ -214,7 +214,7 @@ namespace EjoyFramework.Core
                     // 万一被业务重写抛异常，也不能逃逸而中断其余模块的轮询（保持逐模块异常隔离）。
                     ValidateModuleConfiguration(m);
                     if (session != s_Session) break;
-                    m.Update(elapseSeconds, realElapseSeconds);
+                    m.Update(deltaTime, unscaledDeltaTime);
                 }
                 catch (Exception ex)
                 {
@@ -260,7 +260,7 @@ namespace EjoyFramework.Core
         /// <summary>
         /// 所有游戏框架模块后期轮询（对应 Unity LateUpdate）。
         /// </summary>
-        public static void LateUpdate(float elapseSeconds, float realElapseSeconds)
+        public static void LateUpdate(float deltaTime, float unscaledDeltaTime)
         {
             EnsureMainThread("Framework.LateUpdate");
             int session = s_Session;
@@ -272,7 +272,7 @@ namespace EjoyFramework.Core
                 if (m == null) continue;
                 try
                 {
-                    m.LateUpdate(elapseSeconds, realElapseSeconds);
+                    m.LateUpdate(deltaTime, unscaledDeltaTime);
                 }
                 catch (Exception ex)
                 {
@@ -284,7 +284,7 @@ namespace EjoyFramework.Core
         /// <summary>
         /// 所有游戏框架模块固定步长轮询（对应 Unity FixedUpdate，物理步长）。
         /// </summary>
-        public static void FixedUpdate(float fixedElapseSeconds, float realFixedElapseSeconds)
+        public static void FixedUpdate(float fixedDeltaTime, float fixedUnscaledDeltaTime)
         {
             EnsureMainThread("Framework.FixedUpdate");
             int session = s_Session;
@@ -296,7 +296,7 @@ namespace EjoyFramework.Core
                 if (m == null) continue;
                 try
                 {
-                    m.FixedUpdate(fixedElapseSeconds, realFixedElapseSeconds);
+                    m.FixedUpdate(fixedDeltaTime, fixedUnscaledDeltaTime);
                 }
                 catch (Exception ex)
                 {

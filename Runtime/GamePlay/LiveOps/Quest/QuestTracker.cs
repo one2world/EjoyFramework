@@ -43,7 +43,7 @@ namespace EjoyFramework.GamePlay.Quest
         /// <summary>
         /// 框架轮询。任务追踪为纯事件驱动（依赖 <see cref="ReportProgress"/> 推送），无每帧工作，留空。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

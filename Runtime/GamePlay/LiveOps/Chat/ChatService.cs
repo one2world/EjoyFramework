@@ -216,7 +216,7 @@ namespace EjoyFramework.GamePlay.Chat
         }
 
         /// <summary>聊天服务无逐帧工作：到达消息由传输层事件驱动，故此处为空实现。</summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

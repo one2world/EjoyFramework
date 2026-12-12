@@ -122,8 +122,8 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
         }
 
         /// <summary>
-        /// 返回包夹 <paramref name="renderTimeSec"/> 的两个相邻快照用于插值：
-        /// 满足 <c>from.ServerTimeSec &lt;= renderTimeSec &lt;= to.ServerTimeSec</c>。
+        /// 返回包夹 <paramref name="renderTimeSeconds"/> 的两个相邻快照用于插值：
+        /// 满足 <c>from.ServerTimeSec &lt;= renderTimeSeconds &lt;= to.ServerTimeSec</c>。
         /// <para>
         /// 边界处理（均钳制，不做外推）：
         /// renderTime 早于最旧快照 → 返回 (Oldest, Oldest, t=0)；
@@ -132,12 +132,12 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
         /// 仅当缓冲为空时返回 false。
         /// </para>
         /// </summary>
-        /// <param name="renderTimeSec">目标渲染时间（服务器时间轴上的秒）。</param>
+        /// <param name="renderTimeSeconds">目标渲染时间（服务器时间轴上的秒）。</param>
         /// <param name="from">输出：较早一侧快照。</param>
         /// <param name="to">输出：较晚一侧快照。</param>
         /// <param name="t">输出：from→to 之间的插值因子，钳制于 [0,1]。</param>
         /// <returns>缓冲非空返回 true；为空返回 false。</returns>
-        public bool GetInterpolationPair(double renderTimeSec, out WorldSnapshot from, out WorldSnapshot to, out float t)
+        public bool GetInterpolationPair(double renderTimeSeconds, out WorldSnapshot from, out WorldSnapshot to, out float t)
         {
             int count = m_Snapshots.Count;
             if (count == 0)
@@ -149,7 +149,7 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
             }
 
             // 早于最旧 —— 钳制到最旧。
-            if (renderTimeSec <= m_Snapshots[0].ServerTimeSec)
+            if (renderTimeSeconds <= m_Snapshots[0].ServerTimeSec)
             {
                 from = m_Snapshots[0];
                 to = m_Snapshots[0];
@@ -159,7 +159,7 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
 
             // 晚于最新 —— 钳制到最新（不外推）。
             WorldSnapshot newest = m_Snapshots[count - 1];
-            if (renderTimeSec >= newest.ServerTimeSec)
+            if (renderTimeSeconds >= newest.ServerTimeSec)
             {
                 from = newest;
                 to = newest;
@@ -172,12 +172,12 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
             {
                 WorldSnapshot lo = m_Snapshots[i];
                 WorldSnapshot hi = m_Snapshots[i + 1];
-                if (renderTimeSec >= lo.ServerTimeSec && renderTimeSec <= hi.ServerTimeSec)
+                if (renderTimeSeconds >= lo.ServerTimeSec && renderTimeSeconds <= hi.ServerTimeSec)
                 {
                     from = lo;
                     to = hi;
                     double span = hi.ServerTimeSec - lo.ServerTimeSec;
-                    t = span > 0d ? GameMath.Clamp01((float)((renderTimeSec - lo.ServerTimeSec) / span)) : 0f;
+                    t = span > 0d ? GameMath.Clamp01((float)((renderTimeSeconds - lo.ServerTimeSec) / span)) : 0f;
                     return true;
                 }
             }
@@ -200,14 +200,14 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
         /// <summary>
         /// 二分查找升序插入位置（首个 ServerTimeSec &gt;= 目标的索引）。
         /// </summary>
-        private int FindInsertIndex(double serverTimeSec)
+        private int FindInsertIndex(double serverTimeSeconds)
         {
             int low = 0;
             int high = m_Snapshots.Count;
             while (low < high)
             {
                 int mid = (low + high) >> 1;
-                if (m_Snapshots[mid].ServerTimeSec < serverTimeSec)
+                if (m_Snapshots[mid].ServerTimeSec < serverTimeSeconds)
                 {
                     low = mid + 1;
                 }

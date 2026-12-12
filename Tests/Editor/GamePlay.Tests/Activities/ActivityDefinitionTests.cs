@@ -34,8 +34,8 @@ namespace EjoyFramework.GamePlay.Tests.Activities
             ActivityDefinition def = ActivityDefinition.Daily("d", 3600, 7200);
 
             Assert.AreEqual(ActivityRecurrence.Daily, def.Recurrence);
-            Assert.AreEqual(3600, def.DailyStartSec);
-            Assert.AreEqual(7200, def.DailyEndSec);
+            Assert.AreEqual(3600, def.StartSecondOfDay);
+            Assert.AreEqual(7200, def.EndSecondOfDay);
             // Daily 每天生效，掩码应为全 1。
             Assert.AreEqual(0x7F, def.WeekdayMask);
         }

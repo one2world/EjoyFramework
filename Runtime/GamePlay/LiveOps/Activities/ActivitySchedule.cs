@@ -18,8 +18,8 @@ namespace EjoyFramework.GamePlay.Activities
     /// 语义（均以 UTC 计算）：
     /// <list type="bullet">
     /// <item><b>Once</b>：当 StartEpochMs &lt;= now &lt; EndEpochMs 时 Active；之前 NotStarted；之后 Ended。</item>
-    /// <item><b>Daily</b>：由 now 取“当日秒数” sod = (now/1000) mod 86400。当 sod 落在 [DailyStartSec, DailyEndSec) 时 Active；
-    /// 若 DailyEndSec &lt;= DailyStartSec，则窗口跨午夜（sod &gt;= start 或 sod &lt; end 时 Active）。Daily 永不 Ended——非 Active 即 NotStarted（报告下一次开始）。</item>
+    /// <item><b>Daily</b>：由 now 取“当日秒数” sod = (now/1000) mod 86400。当 sod 落在 [StartSecondOfDay, EndSecondOfDay) 时 Active；
+    /// 若 EndSecondOfDay &lt;= StartSecondOfDay，则窗口跨午夜（sod &gt;= start 或 sod &lt; end 时 Active）。Daily 永不 Ended——非 Active 即 NotStarted（报告下一次开始）。</item>
     /// <item><b>Weekly</b>：与 Daily 相同，但仅在星期掩码命中的那天生效。星期由 epoch 天数推得（1970-01-01 为周四=4）。</item>
     /// </list>
     /// </summary>
@@ -275,9 +275,9 @@ namespace EjoyFramework.GamePlay.Activities
         /// <summary>
         /// 游戏框架模块轮询。每帧基于当前时钟刷新活动状态并按需触发 <see cref="OnStatusChanged"/>。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间，以秒为单位。</param>
-        /// <param name="realElapseSeconds">真实流逝时间，以秒为单位。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间，以秒为单位。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间，以秒为单位。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             Refresh();
         }
@@ -345,15 +345,15 @@ namespace EjoyFramework.GamePlay.Activities
         private static bool InDailyWindow(ActivityDefinition def, long now)
         {
             int sod = SecondOfDay(now);
-            return SecondInWindow(sod, def.DailyStartSec, def.DailyEndSec);
+            return SecondInWindow(sod, def.StartSecondOfDay, def.EndSecondOfDay);
         }
 
         // 判断 now 是否落在每周窗口（命中星期 + 每日窗口，含跨午夜环绕）内。
         private static bool InWeeklyWindow(ActivityDefinition def, long now)
         {
             int sod = SecondOfDay(now);
-            int start = def.DailyStartSec;
-            int end = def.DailyEndSec;
+            int start = def.StartSecondOfDay;
+            int end = def.EndSecondOfDay;
             bool wraps = end <= start;
 
             if (!wraps)
@@ -436,7 +436,7 @@ namespace EjoyFramework.GamePlay.Activities
         private static long NextDailyStart(ActivityDefinition def, long now, bool requireWeekday)
         {
             long dayStartMs = FloorDiv(now, MsPerDay) * MsPerDay; // 当日 UTC 零点。
-            long startOffsetMs = def.DailyStartSec * MsPerSecond;
+            long startOffsetMs = def.StartSecondOfDay * MsPerSecond;
 
             // 至多扫描 8 天即可覆盖一周内任一命中日（含“今天稍后”的情形）。
             for (int i = 0; i <= DaysPerWeek; i++)
@@ -467,8 +467,8 @@ namespace EjoyFramework.GamePlay.Activities
             // Daily/Weekly：定位包含 now 的窗口的结束时刻（绝对 epoch 毫秒）。
             int sod = SecondOfDay(now);
             long dayStartMs = FloorDiv(now, MsPerDay) * MsPerDay; // 当日 UTC 零点。
-            int start = def.DailyStartSec;
-            int end = def.DailyEndSec;
+            int start = def.StartSecondOfDay;
+            int end = def.EndSecondOfDay;
             long endOffsetMs = end * MsPerSecond;
 
             if (end > start)

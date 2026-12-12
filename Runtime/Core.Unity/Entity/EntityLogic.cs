@@ -31,7 +31,7 @@ namespace EjoyFramework.Core.Unity
         internal void InternalOnShow(object userData) { OnShow(userData); }
         internal void InternalOnHide(bool isShutdown, object userData) { OnHide(isShutdown, userData); }
         internal void InternalOnRecycle() { OnRecycle(); m_Inited = false; }
-        internal void InternalOnUpdate(float elapseSeconds, float realElapseSeconds) { OnUpdate(elapseSeconds, realElapseSeconds); }
+        internal void InternalOnUpdate(float deltaTime, float unscaledDeltaTime) { OnUpdate(deltaTime, unscaledDeltaTime); }
         internal void InternalOnAttached(EntityLogic child, Transform parentTransform, object userData) { OnAttached(child, parentTransform, userData); }
         internal void InternalOnDetached(EntityLogic child, object userData) { OnDetached(child, userData); }
 
@@ -149,9 +149,9 @@ namespace EjoyFramework.Core.Unity
         /// <summary>
         /// 实体轮询。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间。</param>
-        /// <param name="realElapseSeconds">真实流逝时间。</param>
-        protected internal virtual void OnUpdate(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间。</param>
+        protected internal virtual void OnUpdate(float deltaTime, float unscaledDeltaTime)
         {
         }
 

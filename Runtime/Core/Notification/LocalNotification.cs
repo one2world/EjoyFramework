@@ -64,7 +64,7 @@ namespace EjoyFramework.Core.Notification
         /// 构造一条"延迟 N 秒后触发"的本地通知。
         /// FireAt = nowUnixMillis + delaySeconds * 1000。
         /// 接受显式的 <paramref name="nowUnixMillis"/> 锚点以保持 System-only 与可测试；
-        /// 业务侧通常传入 <c>IServerTimeManager.NowUnixMillis</c> 或 <c>DateTimeOffset.UtcNow</c>。
+        /// 业务侧通常传入 <c>IServerTimeManager.UnixTimeMs</c> 或 <c>DateTimeOffset.UtcNow</c>。
         /// </summary>
         /// <param name="id">通知 id；0 表示交由 NotificationManager 自动分配。</param>
         /// <param name="title">标题。</param>

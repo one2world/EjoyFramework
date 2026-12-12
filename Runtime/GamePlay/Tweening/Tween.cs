@@ -13,19 +13,19 @@ namespace EjoyFramework.GamePlay.Tweening
     ///
     /// 时间模型：
     /// 1. <see cref="SetDelay"/> 设置的延迟先被消耗，期间不推进进度也不触发更新；
-    /// 2. 延迟耗尽后，<see cref="Elapsed"/> 随 deltaTime 累加，归一化时间 t = Elapsed/Duration，裁剪到 [0,1]；
+    /// 2. 延迟耗尽后，<see cref="ElapsedSeconds"/> 随 deltaTime 累加，归一化时间 t = ElapsedSeconds/DurationSeconds，裁剪到 [0,1]；
     /// 3. eased = <see cref="Easing.Evaluate"/>(Ease, t)，子类据此应用插值并触发 OnUpdate；
-    /// 4. 到达 Duration 时按 <see cref="SetLoops"/> 处理循环；循环耗尽则标记完成并触发一次 OnComplete。
+    /// 4. 到达 DurationSeconds 时按 <see cref="SetLoops"/> 处理循环；循环耗尽则标记完成并触发一次 OnComplete。
     ///
-    /// Duration &lt;= 0 视为瞬时：首个有效 Tick 直接落到终点并完成。
+    /// DurationSeconds &lt;= 0 视为瞬时：首个有效 Tick 直接落到终点并完成。
     /// 单线程使用，非线程安全。
     /// </summary>
     public abstract class Tween
     {
-        private float m_Duration;
-        private float m_Elapsed;
-        private float m_Delay;
-        private float m_DelayRemaining;
+        private float m_DurationSeconds;
+        private float m_ElapsedSeconds;
+        private float m_DelaySeconds;
+        private float m_RemainingDelaySeconds;
 
         private int m_Loops = 1;        // 总循环次数；<0 表示无限循环。
         private int m_LoopsDone;        // 已完成的循环次数。
@@ -43,17 +43,17 @@ namespace EjoyFramework.GamePlay.Tweening
         /// <summary>
         /// 子类提供的动画时长（秒）。基类构造时通过 <see cref="Initialize"/> 写入。
         /// </summary>
-        public float Duration
+        public float DurationSeconds
         {
-            get { return m_Duration; }
+            get { return m_DurationSeconds; }
         }
 
         /// <summary>
-        /// 当前已推进的时间（秒），范围 [0, Duration]；循环时在每个循环内回绕。
+        /// 当前已推进的时间（秒），范围 [0, DurationSeconds]；循环时在每个循环内回绕。
         /// </summary>
-        public float Elapsed
+        public float ElapsedSeconds
         {
-            get { return m_Elapsed; }
+            get { return m_ElapsedSeconds; }
         }
 
         /// <summary>
@@ -91,10 +91,10 @@ namespace EjoyFramework.GamePlay.Tweening
         /// <summary>
         /// 由子类在构造时调用，写入时长。
         /// </summary>
-        /// <param name="duration">动画时长（秒）。负值按 0 处理。</param>
-        protected void Initialize(float duration)
+        /// <param name="durationSeconds">动画时长（秒）。负值按 0 处理。</param>
+        protected void Initialize(float durationSeconds)
         {
-            m_Duration = duration < 0f ? 0f : duration;
+            m_DurationSeconds = durationSeconds < 0f ? 0f : durationSeconds;
         }
 
         /// <summary>
@@ -109,10 +109,10 @@ namespace EjoyFramework.GamePlay.Tweening
         /// <summary>
         /// 设置启动前的延迟（秒），返回自身以支持链式调用。负值按 0 处理。
         /// </summary>
-        public Tween SetDelay(float delay)
+        public Tween SetDelay(float delaySeconds)
         {
-            m_Delay = delay < 0f ? 0f : delay;
-            m_DelayRemaining = m_Delay;
+            m_DelaySeconds = delaySeconds < 0f ? 0f : delaySeconds;
+            m_RemainingDelaySeconds = m_DelaySeconds;
             return this;
         }
 
@@ -163,8 +163,8 @@ namespace EjoyFramework.GamePlay.Tweening
             if (complete)
             {
                 // 快照到终点：消除延迟，按终态应用一次进度，并标记完成。
-                m_DelayRemaining = 0f;
-                m_Elapsed = m_Duration;
+                m_RemainingDelaySeconds = 0f;
+                m_ElapsedSeconds = m_DurationSeconds;
                 ApplySnapToEnd();
                 InvokeUpdate();
                 MarkComplete();
@@ -190,17 +190,17 @@ namespace EjoyFramework.GamePlay.Tweening
             }
 
             // 先消耗延迟。
-            if (m_DelayRemaining > 0f)
+            if (m_RemainingDelaySeconds > 0f)
             {
-                m_DelayRemaining -= deltaTime;
-                if (m_DelayRemaining > 0f)
+                m_RemainingDelaySeconds -= deltaTime;
+                if (m_RemainingDelaySeconds > 0f)
                 {
                     return false;
                 }
 
                 // 延迟在本帧内耗尽，把溢出的时间转入实际推进。
-                deltaTime = -m_DelayRemaining;
-                m_DelayRemaining = 0f;
+                deltaTime = -m_RemainingDelaySeconds;
+                m_RemainingDelaySeconds = 0f;
             }
 
             return Advance(deltaTime);
@@ -212,23 +212,23 @@ namespace EjoyFramework.GamePlay.Tweening
         private bool Advance(float deltaTime)
         {
             // 瞬时 Tween：直接落到终点。
-            if (m_Duration <= 0f)
+            if (m_DurationSeconds <= 0f)
             {
-                m_Elapsed = 0f;
+                m_ElapsedSeconds = 0f;
                 ApplyProgressForCurrentLoop(1f);
                 InvokeUpdate();
                 return HandleLoopBoundary();
             }
 
-            m_Elapsed += deltaTime;
+            m_ElapsedSeconds += deltaTime;
 
-            bool reachedEnd = m_Elapsed >= m_Duration;
+            bool reachedEnd = m_ElapsedSeconds >= m_DurationSeconds;
             if (reachedEnd)
             {
-                m_Elapsed = m_Duration;
+                m_ElapsedSeconds = m_DurationSeconds;
             }
 
-            float t = m_Elapsed / m_Duration;
+            float t = m_ElapsedSeconds / m_DurationSeconds;
             if (t < 0f)
             {
                 t = 0f;
@@ -261,7 +261,7 @@ namespace EjoyFramework.GamePlay.Tweening
             bool moreLoops = infinite || m_LoopsDone < m_Loops;
             if (moreLoops)
             {
-                m_Elapsed = 0f;
+                m_ElapsedSeconds = 0f;
                 if (m_LoopType == LoopType.Yoyo)
                 {
                     m_Reversed = !m_Reversed;
@@ -326,7 +326,7 @@ namespace EjoyFramework.GamePlay.Tweening
         }
 
         /// <summary>
-        /// 循环边界回调：基类在「仍有剩余循环、且已重置 <see cref="Elapsed"/>」之后调用一次，
+        /// 循环边界回调：基类在「仍有剩余循环、且已重置 <see cref="ElapsedSeconds"/>」之后调用一次，
         /// 供子类复位自身的循环内状态（如 <see cref="Sequence"/> 复位本地时间轴并 Rewind 其子 Tween）。
         /// 默认空实现，非 Sequence 的子类无需关心。
         /// </summary>
@@ -346,12 +346,18 @@ namespace EjoyFramework.GamePlay.Tweening
                 return;
             }
 
-            m_Elapsed = 0f;
-            m_DelayRemaining = m_Delay;
+            m_ElapsedSeconds = 0f;
+            m_RemainingDelaySeconds = m_DelaySeconds;
             m_LoopsDone = 0;
             m_Reversed = false;
             m_IsComplete = false;
             m_CompleteFired = false;
         }
+
+        [System.Obsolete("Use ElapsedSeconds.")]
+        public float Elapsed => ElapsedSeconds;
+
+        [System.Obsolete("Use DurationSeconds.")]
+        public float Duration => DurationSeconds;
     }
 }

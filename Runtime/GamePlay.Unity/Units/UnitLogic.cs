@@ -150,11 +150,11 @@ namespace EjoyFramework.GamePlay.Units
         /// 实体轮询。把 Transform 的世界位置同步回模型的 2D 坐标，使模型位置跟随表现层
         /// （移动系统后续会移动 Transform）。<b>不</b>在此推进模型 Tick——由 <see cref="UnitManager"/> 每帧统一推进世界，避免双重 Tick。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间。</param>
-        /// <param name="realElapseSeconds">真实流逝时间。</param>
-        protected override void OnUpdate(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间。</param>
+        protected override void OnUpdate(float deltaTime, float unscaledDeltaTime)
         {
-            base.OnUpdate(elapseSeconds, realElapseSeconds);
+            base.OnUpdate(deltaTime, unscaledDeltaTime);
 
             UnitModel model = m_Model;
             Transform cached = CachedTransform;

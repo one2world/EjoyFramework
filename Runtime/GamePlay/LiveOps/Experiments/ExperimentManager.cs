@@ -227,9 +227,9 @@ namespace EjoyFramework.GamePlay.Experiments
         /// <summary>
         /// 模块轮询。实验分桶无每帧工作（注册即静态、查询即时计算），此处为空实现。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间（秒）。</param>
-        /// <param name="realElapseSeconds">真实流逝时间（秒）。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间（秒）。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间（秒）。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

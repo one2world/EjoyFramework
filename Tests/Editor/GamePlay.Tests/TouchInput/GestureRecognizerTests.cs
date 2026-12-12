@@ -85,7 +85,7 @@ namespace EjoyFramework.GamePlay.Tests.TouchInput
         [Test]
         public void LongPress_FrameworkDrivenUpdate_FiresUsingSampleClock()
         {
-            // 回归：框架 Update(elapse, realElapse) 路径下，sample.Time 通常是较大的绝对时钟值
+            // 回归：框架 Update(deltaTime, unscaledDeltaTime) 路径下，sample.Time 通常是较大的绝对时钟值
             // （如 realtimeSinceStartup）。修复前 m_Now 从 0 累加、与 sample.Time 不同源 → held 为负 →
             // 长按永不触发。Feed 现在把 m_Now 前向同步到 sample.Time，使两者同源。
             var r = new GestureRecognizer();

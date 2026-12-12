@@ -123,7 +123,7 @@ namespace EjoyFramework.Core.Download
         /// 模块轮询：驱动每个工作中代理的 helper.Update（其内部会回调 Complete / Error，进而由本模块收口）。
         /// 收口可能腾出代理，因此随后再尝试分配等待任务。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             bool anyFreed = false;
             for (int i = 0; i < m_Agents.Count; i++)
@@ -132,7 +132,7 @@ namespace EjoyFramework.Core.Download
                 if (agent.IsWorking)
                 {
                     bool wasWorking = agent.IsWorking;
-                    agent.Update(elapseSeconds, realElapseSeconds);
+                    agent.Update(deltaTime, unscaledDeltaTime);
                     // helper 在 Update 内同步回调使代理被释放
                     if (wasWorking && !agent.IsWorking) anyFreed = true;
                 }
@@ -418,13 +418,13 @@ namespace EjoyFramework.Core.Download
             }
 
             /// <summary>逐帧推进 helper（其内部回调驱动收口）。</summary>
-            public void Update(float elapseSeconds, float realElapseSeconds)
+            public void Update(float deltaTime, float unscaledDeltaTime)
             {
                 if (!m_Working)
                 {
                     return;
                 }
-                m_Helper.Update(elapseSeconds, realElapseSeconds);
+                m_Helper.Update(deltaTime, unscaledDeltaTime);
             }
 
             /// <summary>中止当前任务并释放代理（不触发成功 / 失败事件）。</summary>

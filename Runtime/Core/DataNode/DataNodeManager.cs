@@ -20,7 +20,7 @@ namespace EjoyFramework.Core.DataNode
 
         // Priority 0：业务数据模块（树形 K/V 缓存）。
         public override int Priority { get { return 0; } }
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
         public override void Shutdown() { m_Root.Clear(); }
 
         public IDataNode Root { get { return m_Root; } }

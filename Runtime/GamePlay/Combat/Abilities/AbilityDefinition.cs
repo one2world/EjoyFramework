@@ -86,7 +86,7 @@ namespace EjoyFramework.GamePlay.Abilities
     public sealed class AbilityDefinition
     {
         private readonly string m_Id;
-        private readonly float m_Cooldown;
+        private readonly float m_CooldownSeconds;
         private readonly IReadOnlyList<AbilityCost> m_Costs;
         private readonly IReadOnlyList<GameplayEffectDefinition> m_EffectsOnActivate;
         private readonly IReadOnlyList<string> m_RequiredTags;
@@ -96,14 +96,14 @@ namespace EjoyFramework.GamePlay.Abilities
         /// 构造技能定义。
         /// </summary>
         /// <param name="id">技能唯一标识。</param>
-        /// <param name="cooldown">冷却时长（秒）。</param>
+        /// <param name="cooldownSeconds">冷却时长（秒）。</param>
         /// <param name="costs">消耗列表。</param>
         /// <param name="effectsOnActivate">激活时施加的效果列表。</param>
         /// <param name="requiredTags">必需标签（拥有者须全部满足）。</param>
         /// <param name="blockedByTags">禁止标签（拥有者须一个都不持有）。</param>
         public AbilityDefinition(
             string id,
-            float cooldown = 0f,
+            float cooldownSeconds = 0f,
             IReadOnlyList<AbilityCost> costs = null,
             IReadOnlyList<GameplayEffectDefinition> effectsOnActivate = null,
             IReadOnlyList<string> requiredTags = null,
@@ -115,7 +115,7 @@ namespace EjoyFramework.GamePlay.Abilities
             }
 
             m_Id = id;
-            m_Cooldown = cooldown < 0f ? 0f : cooldown;
+            m_CooldownSeconds = cooldownSeconds < 0f ? 0f : cooldownSeconds;
             m_Costs = costs ?? Array.Empty<AbilityCost>();
             m_EffectsOnActivate = effectsOnActivate ?? Array.Empty<GameplayEffectDefinition>();
             m_RequiredTags = requiredTags ?? Array.Empty<string>();
@@ -133,9 +133,9 @@ namespace EjoyFramework.GamePlay.Abilities
         /// <summary>
         /// 冷却时长（秒）。
         /// </summary>
-        public float Cooldown
+        public float CooldownSeconds
         {
-            get { return m_Cooldown; }
+            get { return m_CooldownSeconds; }
         }
 
         /// <summary>
@@ -186,7 +186,7 @@ namespace EjoyFramework.GamePlay.Abilities
         public sealed class Builder
         {
             private readonly string m_Id;
-            private float m_Cooldown;
+            private float m_CooldownSeconds;
             private readonly List<AbilityCost> m_Costs = new List<AbilityCost>();
             private readonly List<GameplayEffectDefinition> m_Effects = new List<GameplayEffectDefinition>();
             private readonly List<string> m_RequiredTags = new List<string>();
@@ -204,11 +204,11 @@ namespace EjoyFramework.GamePlay.Abilities
             /// <summary>
             /// 设置冷却时长。
             /// </summary>
-            /// <param name="cooldown">冷却时长（秒）。</param>
+            /// <param name="cooldownSeconds">冷却时长（秒）。</param>
             /// <returns>构建器自身。</returns>
-            public Builder WithCooldown(float cooldown)
+            public Builder WithCooldown(float cooldownSeconds)
             {
-                m_Cooldown = cooldown;
+                m_CooldownSeconds = cooldownSeconds;
                 return this;
             }
 
@@ -277,12 +277,15 @@ namespace EjoyFramework.GamePlay.Abilities
             {
                 return new AbilityDefinition(
                     m_Id,
-                    m_Cooldown,
+                    m_CooldownSeconds,
                     m_Costs.ToArray(),
                     m_Effects.ToArray(),
                     m_RequiredTags.ToArray(),
                     m_BlockedByTags.ToArray());
             }
         }
+
+        [System.Obsolete("Use CooldownSeconds.")]
+        public float Cooldown => CooldownSeconds;
     }
 }

@@ -99,7 +99,7 @@ namespace EjoyFramework.Core
             get { return m_IsShutdown; }
         }
 
-        public void Update(float elapseSeconds, float realElapseSeconds)
+        public void Update(float deltaTime, float unscaledDeltaTime)
         {
             int current = Thread.CurrentThread.ManagedThreadId;
             int busy = Interlocked.CompareExchange(ref m_UpdatingThreadId, current, 0);

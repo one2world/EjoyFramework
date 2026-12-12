@@ -287,7 +287,8 @@ namespace EjoyFramework.Tests
             public bool Exists(int slotId) => m_Map.ContainsKey(slotId);
             public byte[] Read(int slotId) => m_Map.TryGetValue(slotId, out var b) ? b : null;
             public void Write(int slotId, byte[] payload) => m_Map[slotId] = payload;
-            public bool Delete(int slotId) => m_Map.Remove(slotId);
+            public SaveSlotDeleteResult DeleteSlot(int slotId) => m_Map.Remove(slotId)
+                ? SaveSlotDeleteResult.Deleted : SaveSlotDeleteResult.NotFound;
             public int[] EnumerateSlotIds()
             {
                 var arr = new int[m_Map.Count];

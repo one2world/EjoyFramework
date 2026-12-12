@@ -37,7 +37,7 @@ namespace EjoyFramework.Core.Unity
         [SerializeField] private string m_Folder = "PerfCaptures";
 
         private readonly PerfCapture m_Capture = new PerfCapture();
-        private FrameWorkTimeSampler m_WorkTime;
+        private FrameWorkloadSampler m_FrameWorkloadSampler;
         private float m_Duration;
         private float m_SinceMemory;
         private bool m_SuspendedQuality;
@@ -47,7 +47,7 @@ namespace EjoyFramework.Core.Unity
         protected override void Awake()
         {
             base.Awake();
-            m_WorkTime = new FrameWorkTimeSampler();
+            m_FrameWorkloadSampler = new FrameWorkloadSampler();
         }
 
         public bool IsCapturing { get { return m_Capture.IsRunning; } }
@@ -107,7 +107,7 @@ namespace EjoyFramework.Core.Unity
             if (!m_Capture.IsRunning) return;
             float dt = Time.unscaledDeltaTime;
             float work;
-            if (!m_WorkTime.TrySample(out work)) work = 0f;
+            if (!m_FrameWorkloadSampler.TrySample(out work)) work = 0f;
             m_Capture.AddFrame(dt * 1000f, work);
 
             m_SinceMemory += dt;

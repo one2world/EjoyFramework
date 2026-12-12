@@ -220,8 +220,8 @@ namespace EjoyFramework.Core.AI
     /// <summary>
     /// Cooldown：时间闸门。子节点上次返回 Success 后，在 cooldownSeconds 内被再次 Tick 时直接返回 Failure。
     /// 冷却就绪时透传子节点结果，并在子节点 Success 时重新开始计时。
-    /// 时间由 BehaviorTree.Tick(context, elapseSeconds) 累加到黑板的保留 key（见 BehaviorTree.DeltaKey）。
-    /// 不依赖 UnityEngine.Time —— 完全由调用方传入的 elapseSeconds 驱动。
+    /// 时间由 BehaviorTree.Tick(context, deltaTime) 累加到黑板的保留 key（见 BehaviorTree.DeltaKey）。
+    /// 不依赖 UnityEngine.Time —— 完全由调用方传入的 deltaTime 驱动。
     /// </summary>
     public sealed class CooldownNode<T> : BehaviorNode<T>
     {
@@ -253,7 +253,7 @@ namespace EjoyFramework.Core.AI
     }
 
     /// <summary>
-    /// Wait：纯时间等待节点。累计被 Tick 的 elapseSeconds 直到达到 waitSeconds，期间返回 Running，达到后返回 Success。
+    /// Wait：纯时间等待节点。累计被 Tick 的 deltaTime 直到达到 waitSeconds，期间返回 Running，达到后返回 Success。
     /// 时间来源同 CooldownNode：黑板保留 key（BehaviorTree.DeltaKey），不使用 UnityEngine.Time。
     /// </summary>
     public sealed class WaitNode<T> : BehaviorNode<T>
@@ -298,12 +298,12 @@ namespace EjoyFramework.Core.AI
         }
 
         /// <summary>
-        /// 带帧时间的 Tick：将 elapseSeconds 写入黑板保留 key，供时间闸门节点（Cooldown / Wait）读取。
+        /// 带帧时间的 Tick：将 deltaTime 写入黑板保留 key，供时间闸门节点（Cooldown / Wait）读取。
         /// 时间完全由调用方传入，不依赖 UnityEngine.Time。
         /// </summary>
-        public NodeStatus Tick(TContext context, float elapseSeconds)
+        public NodeStatus Tick(TContext context, float deltaTime)
         {
-            Blackboard.Set(DeltaKey, elapseSeconds);
+            Blackboard.Set(DeltaKey, deltaTime);
             return Tick(context);
         }
 

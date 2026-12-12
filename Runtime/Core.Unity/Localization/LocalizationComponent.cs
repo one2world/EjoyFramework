@@ -66,7 +66,7 @@ namespace EjoyFramework.Core.Unity
             }
         }
 
-        public int DictionaryCount { get { return m_LocalizationManager != null ? m_LocalizationManager.DictionaryCount : 0; } }
+        public int EntryCount { get { return m_LocalizationManager != null ? m_LocalizationManager.EntryCount : 0; } }
 
         public string GetString(string key) { return m_LocalizationManager != null ? m_LocalizationManager.GetString(key) : key; }
         public string GetString(string key, params object[] args) { return m_LocalizationManager != null ? m_LocalizationManager.GetString(key, args) : key; }
@@ -106,5 +106,8 @@ namespace EjoyFramework.Core.Unity
             try { LoadDictionaryFailure?.Invoke(e.DictionaryAssetName, e.ErrorMessage, e.UserData); }
             catch (Exception ex) { Log.Error("LocalizationComponent.LoadDictionaryFailure threw: {0}", ex); }
         }
+
+        [System.Obsolete("Use EntryCount.")]
+        public int DictionaryCount => EntryCount;
     }
 }

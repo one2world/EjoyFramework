@@ -46,13 +46,13 @@ namespace EjoyFramework.GamePlay.Targeting
         HighestPriority,
 
         /// <summary>
-        /// 路径进度最靠前（按 <see cref="TargetInfo.Progress"/> 取最大）。
+        /// 路径进度最靠前（按 <see cref="TargetInfo.PathProgress"/> 取最大）。
         /// 塔防约定：进度越大表示越接近终点，即“队首”目标。
         /// </summary>
         FirstInProgress,
 
         /// <summary>
-        /// 路径进度最靠后（按 <see cref="TargetInfo.Progress"/> 取最小）。
+        /// 路径进度最靠后（按 <see cref="TargetInfo.PathProgress"/> 取最小）。
         /// 塔防约定：进度越小表示刚出生不久，即“队尾”目标。
         /// </summary>
         LastInProgress

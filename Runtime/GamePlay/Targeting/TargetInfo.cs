@@ -21,7 +21,7 @@ namespace EjoyFramework.GamePlay.Targeting
         private readonly float m_MaxHealth;
         private readonly float m_Threat;
         private readonly int m_Priority;
-        private readonly float m_Progress;
+        private readonly float m_PathProgress;
 
         /// <summary>
         /// 构造一个候选目标快照。
@@ -33,8 +33,8 @@ namespace EjoyFramework.GamePlay.Targeting
         /// <param name="maxHealth">最大血量，用于计算血量百分比。</param>
         /// <param name="threat">累计仇恨值，越高越容易被选中（配合 <see cref="TargetingStrategy.HighestThreat"/>）。</param>
         /// <param name="priority">优先级，越大越重要（例如 Boss）。</param>
-        /// <param name="progress">沿路径已行进的进度（塔防中用于选取首/末目标）。</param>
-        public TargetInfo(int id, float x, float y, float health, float maxHealth, float threat, int priority, float progress)
+        /// <param name="pathProgress">沿路径已行进的进度（塔防中用于选取首/末目标）。</param>
+        public TargetInfo(int id, float x, float y, float health, float maxHealth, float threat, int priority, float pathProgress)
         {
             m_Id = id;
             m_X = x;
@@ -43,7 +43,7 @@ namespace EjoyFramework.GamePlay.Targeting
             m_MaxHealth = maxHealth;
             m_Threat = threat;
             m_Priority = priority;
-            m_Progress = progress;
+            m_PathProgress = pathProgress;
         }
 
         /// <summary>
@@ -105,9 +105,12 @@ namespace EjoyFramework.GamePlay.Targeting
         /// <summary>
         /// 沿路径已行进的进度（塔防中用于选取首/末目标）。
         /// </summary>
-        public float Progress
+        public float PathProgress
         {
-            get { return m_Progress; }
+            get { return m_PathProgress; }
         }
+
+        [System.Obsolete("Use PathProgress.")]
+        public float Progress => PathProgress;
     }
 }

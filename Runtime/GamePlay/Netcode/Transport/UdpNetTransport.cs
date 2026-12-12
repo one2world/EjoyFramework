@@ -39,9 +39,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public readonly PeerTelemetry Telemetry = new PeerTelemetry();
         }
         private struct Event { public Kind Kind; public int Id; public byte[] Data; public NetDisconnectReason Reason; }
-        private readonly int m_Owner = Environment.CurrentManagedThreadId;
+        private readonly int m_OwnerThreadId = Environment.CurrentManagedThreadId;
         private readonly IPAddress m_BindAddress;
-        private readonly double m_Retry, m_Timeout;
+        private readonly double m_RetryIntervalSeconds, m_TimeoutSeconds;
         private readonly int m_MaxPeers;
         private readonly Stopwatch m_Time = Stopwatch.StartNew();
         private readonly Dictionary<int, Peer> m_Peers = new Dictionary<int, Peer>();
@@ -74,13 +74,13 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (maxPeers < 1 || maxPeers > 128) throw new ArgumentOutOfRangeException(nameof(maxPeers));
             if (double.IsNaN(retrySeconds) || double.IsInfinity(retrySeconds) || retrySeconds < 0.01 || retrySeconds > 2) throw new ArgumentOutOfRangeException(nameof(retrySeconds));
             if (double.IsNaN(timeoutSeconds) || double.IsInfinity(timeoutSeconds) || timeoutSeconds < retrySeconds * 4 || timeoutSeconds > 120) throw new ArgumentOutOfRangeException(nameof(timeoutSeconds));
-            m_MaxPeers = maxPeers; m_Retry = retrySeconds; m_Timeout = timeoutSeconds;
+            m_MaxPeers = maxPeers; m_RetryIntervalSeconds = retrySeconds; m_TimeoutSeconds = timeoutSeconds;
             var cookieKey = new byte[32];
             using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(cookieKey);
             m_CookieHmac = new HMACSHA256(cookieKey);
         }
         private double Now => m_Time.Elapsed.TotalSeconds;
-        private void Owner() { if (Environment.CurrentManagedThreadId != m_Owner) throw new InvalidOperationException("Use the transport on its owner thread."); }
+        private void EnsureOwnerThread() { if (Environment.CurrentManagedThreadId != m_OwnerThreadId) throw new InvalidOperationException("Use the transport on its owner thread."); }
         private void Open(int port)
         {
             if (port < 0 || port > 65535) throw new ArgumentOutOfRangeException(nameof(port));
@@ -91,12 +91,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         }
         public void StartServer(int port)
         {
-            Owner(); if (m_Socket != null) throw new InvalidOperationException("Transport is already started.");
+            EnsureOwnerThread(); if (m_Socket != null) throw new InvalidOperationException("Transport is already started.");
             Open(port); IsServer = true; LastDisconnectReason = NetDisconnectReason.None;
         }
         public void Connect(string host, int port)
         {
-            Owner(); if (m_Socket != null) throw new InvalidOperationException("Transport is already started.");
+            EnsureOwnerThread(); if (m_Socket != null) throw new InvalidOperationException("Transport is already started.");
             if (!IPAddress.TryParse(host, out var address) || address.AddressFamily != AddressFamily.InterNetwork || port < 1 || port > 65535)
                 throw new ArgumentException("An IPv4 literal and valid destination port are required.");
             Open(0); IsClient = true; ClientState = NetConnectionState.Connecting; LastDisconnectReason = NetDisconnectReason.None;
@@ -113,7 +113,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         }
         public void Send(int connectionId, ArraySegment<byte> data, NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered)
         {
-            Owner();
+            EnsureOwnerThread();
             if (data.Count > MaximumMessageBytes || (data.Array == null && data.Count != 0)) throw new ArgumentOutOfRangeException(nameof(data));
             if (method < NetDeliveryMethod.ReliableOrdered || method > NetDeliveryMethod.UnreliableSequenced) throw new ArgumentOutOfRangeException(nameof(method));
             Peer peer = m_Client;
@@ -134,31 +134,31 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         /// Returns false only for an unavailable peer; payload errors and reliable backpressure still throw.</summary>
         public bool TrySend(int connectionId,ArraySegment<byte> data,NetDeliveryMethod method=NetDeliveryMethod.ReliableOrdered)
         {
-            Owner();Peer peer=m_Client;if(IsServer)m_Peers.TryGetValue(connectionId,out peer);
+            EnsureOwnerThread();Peer peer=m_Client;if(IsServer)m_Peers.TryGetValue(connectionId,out peer);
             if(peer==null||!peer.Connected)return false;
             Send(connectionId,data,method);return true;
         }
         public void Broadcast(ArraySegment<byte> data, NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered)
         {
-            Owner(); if (!IsServer) throw new InvalidOperationException("Server role required.");
+            EnsureOwnerThread(); if (!IsServer) throw new InvalidOperationException("Server role required.");
             foreach (var peer in m_Peers.Values) if (peer.Connected) Send(peer.Id, data, method);
         }
-        public void Kick(int connectionId) { Owner(); if (IsServer && m_Peers.TryGetValue(connectionId, out var peer)) Drop(peer, true, NetDisconnectReason.LocalRequest); }
+        public void Kick(int connectionId) { EnsureOwnerThread(); if (IsServer && m_Peers.TryGetValue(connectionId, out var peer)) Drop(peer, true, NetDisconnectReason.LocalRequest); }
         public void Disconnect()
         {
-            Owner(); if (!IsClient) return;
+            EnsureOwnerThread(); if (!IsClient) return;
             LastDisconnectReason = NetDisconnectReason.LocalRequest;
             if (m_Client != null) Drop(m_Client, true, NetDisconnectReason.LocalRequest);
             CloseSocket();
         }
         public void StopServer()
         {
-            Owner(); if (!IsServer) return;
+            EnsureOwnerThread(); if (!IsServer) return;
             SnapshotPeers(); foreach (var peer in m_Scratch) Drop(peer, true, NetDisconnectReason.LocalRequest);
             m_EndpointEpochs.Clear();
             CloseSocket();
         }
-        public void Shutdown() { Owner(); StopServer(); Disconnect(); m_EndpointEpochs.Clear(); m_Events.Clear(); m_QueuedBytes = 0; m_Epoch++; }
+        public void Shutdown() { EnsureOwnerThread(); StopServer(); Disconnect(); m_EndpointEpochs.Clear(); m_Events.Clear(); m_QueuedBytes = 0; m_Epoch++; }
         public void Dispose() => Shutdown();
         private void CloseSocket() { m_Socket?.Dispose(); m_Socket = null; IsServer = IsClient = false; ClientState = NetConnectionState.Disconnected; }
         private void Drop(Peer peer, bool notifyRemote, NetDisconnectReason reason = NetDisconnectReason.KeepAliveTimeout)
@@ -175,7 +175,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         public void Poll() => Poll(256, 4 * 1024 * 1024);
         public void Poll(int maxEvents, int maxDataBytes)
         {
-            Owner(); if (maxEvents < 0 || maxDataBytes < 0) throw new ArgumentOutOfRangeException();
+            EnsureOwnerThread(); if (maxEvents < 0 || maxDataBytes < 0) throw new ArgumentOutOfRangeException();
             if (m_Polling) throw new InvalidOperationException("Poll cannot overlap or reenter.");
             m_Polling = true;
             try
@@ -202,13 +202,13 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 SnapshotPeers(); double now = Now;
                 foreach (var peer in m_Scratch)
                 {
-                    if (now - peer.Seen > m_Timeout)
+                    if (now - peer.Seen > m_TimeoutSeconds)
                     {
                         Drop(peer, true, peer.Connected ? NetDisconnectReason.KeepAliveTimeout : NetDisconnectReason.ConnectTimeout);
                         continue;
                     }
-                    double pingInterval = peer.Telemetry.RttSampleCount == 0 ? Math.Min(0.02, m_Retry) : Math.Min(0.25, m_Timeout / 4);
-                    if (now - peer.ControlSent >= (peer.Connected ? pingInterval : m_Retry))
+                    double pingIntervalSeconds = peer.Telemetry.RttSampleCount == 0 ? Math.Min(0.02, m_RetryIntervalSeconds) : Math.Min(0.25, m_TimeoutSeconds / 4);
+                    if (now - peer.ControlSent >= (peer.Connected ? pingIntervalSeconds : m_RetryIntervalSeconds))
                     {
                         if (peer.Connected) SendPing(peer, now);
                         else if (IsClient)
@@ -217,9 +217,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                             Control(peer, peer.Token == 0 ? Kind.Hello : Kind.Confirm);
                         }
                     }
-                    if (peer.Outgoing.Count > 0 && peer.Outgoing.Peek().FirstSent >= 0 && now - peer.Outgoing.Peek().FirstSent > m_Timeout)
+                    if (peer.Outgoing.Count > 0 && peer.Outgoing.Peek().FirstSent >= 0 && now - peer.Outgoing.Peek().FirstSent > m_TimeoutSeconds)
                     { Drop(peer, true, NetDisconnectReason.KeepAliveTimeout); continue; }
-                    if (peer.Connected && peer.Outgoing.Count > 0 && now - peer.Outgoing.Peek().Sent >= m_Retry)
+                    if (peer.Connected && peer.Outgoing.Count > 0 && now - peer.Outgoing.Peek().Sent >= m_RetryIntervalSeconds)
                     { Retransmissions++; peer.Telemetry.RecordOutcome(false); Transmit(peer, peer.Outgoing.Peek(), NetDeliveryMethod.ReliableOrdered); }
                 }
             }

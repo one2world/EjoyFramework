@@ -27,7 +27,7 @@ namespace EjoyFramework.Core.Debugger
         // Priority 0：调试模块，独立于业务依赖图。
         public override int Priority => 0;
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             // 始终推进 wait 延迟命令队列（即使调试窗口处于收起状态）
             m_Console.TickFrame();
@@ -35,7 +35,7 @@ namespace EjoyFramework.Core.Debugger
             if (!m_Active) return;
             foreach (var kv in m_Windows)
             {
-                try { kv.Value.OnUpdate(elapseSeconds, realElapseSeconds); }
+                try { kv.Value.OnUpdate(deltaTime, unscaledDeltaTime); }
                 catch (Exception e) { FrameworkLog.Error("Debugger window '{0}' OnUpdate: {1}", kv.Key, e); }
             }
         }

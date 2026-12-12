@@ -48,11 +48,11 @@ namespace EjoyFramework.GamePlay.Tweening
         /// <summary>
         /// 游戏框架模块轮询：以本帧时间增量推进所有活跃 Tween。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑时间增量（秒）。</param>
-        /// <param name="realElapseSeconds">真实时间增量（秒，未使用）。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑时间增量（秒）。</param>
+        /// <param name="unscaledDeltaTime">真实时间增量（秒，未使用）。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            Tick(elapseSeconds);
+            Tick(deltaTime);
         }
 
         /// <summary>

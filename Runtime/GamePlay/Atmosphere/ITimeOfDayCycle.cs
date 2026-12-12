@@ -13,7 +13,7 @@ namespace EjoyFramework.GamePlay.Atmosphere
     /// 暴露昼夜进度的读取、时间跳转、昼夜时长配置与时段/天数事件。
     /// </summary>
     /// <remarks>
-    /// 每帧推进由框架的 Update 驱动（按 <c>elapseSeconds / DayLengthSeconds</c> 前进）。
+    /// 每帧推进由框架的 Update 驱动（按 <c>deltaTime / DayLengthSeconds</c> 前进）。
     /// 时段映射与太阳角度映射见实现类 <see cref="TimeOfDayCycle"/> 的 remarks。
     /// </remarks>
     public interface ITimeOfDayCycle

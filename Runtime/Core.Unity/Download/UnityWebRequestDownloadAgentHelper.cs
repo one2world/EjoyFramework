@@ -71,7 +71,7 @@ namespace EjoyFramework.Core.Unity
         }
 
         /// <inheritdoc />
-        public void Update(float elapseSeconds, float realElapseSeconds)
+        public void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_UnityWebRequest == null || m_Operation == null)
             {

@@ -240,7 +240,7 @@ namespace EjoyFramework.Core.Unity
             return true;
         }
 
-        public void Update(float elapseSeconds, float realElapseSeconds)
+        public void Update(float deltaTime, float unscaledDeltaTime)
         {
             // 必须先处理连接/关闭/错误回调（含 NotifyConnected），再 drain 收到的 Packet：
             // 否则接收线程抢先入队的服务器首包会在 Connected 事件之前派发，业务以 Connected 门控时会丢包。
@@ -567,7 +567,7 @@ namespace EjoyFramework.Core.Unity
             throw new FrameworkException(WebGlUnsupported);
         }
 
-        public void Update(float elapseSeconds, float realElapseSeconds) { }
+        public void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public void Shutdown() { Dispose(); }
 

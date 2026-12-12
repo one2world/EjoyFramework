@@ -44,9 +44,9 @@ namespace EjoyFramework.Core.Http
         // Priority 0：业务模块，不参与依赖图排序。
         public override int Priority { get { return 0; } }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            float delta = realElapseSeconds > 0f ? realElapseSeconds : 0f;
+            float delta = unscaledDeltaTime > 0f ? unscaledDeltaTime : 0f;
             for (int i = m_PendingRetries.Count - 1; i >= 0; i--)
             {
                 PendingRetry pending = m_PendingRetries[i];

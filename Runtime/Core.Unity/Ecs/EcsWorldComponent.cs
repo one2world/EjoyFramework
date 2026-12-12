@@ -17,7 +17,8 @@ namespace EjoyFramework.Core.Unity
         [SerializeField] private EcsTimeSource m_TimeSource = EcsTimeSource.Scaled;
         [SerializeField, Range(1, 1000)] private int m_TickRate = 30;
         [SerializeField, Min(1)] private int m_MaxTicksPerFrame = 4;
-        [SerializeField] private double m_MaxFrameDelta = 0.25;
+        [UnityEngine.Serialization.FormerlySerializedAs("m_MaxFrameDelta")]
+        [SerializeField] private double m_MaxFrameDeltaSeconds = 0.25;
         // Unity 可能在加载线程上构造组件；不能在字段初始化器中捕获所属线程。
         private int m_OwnerThreadId;
         private World m_World;
@@ -28,13 +29,13 @@ namespace EjoyFramework.Core.Unity
         public EcsUpdateMode UpdateMode
         {
             get => NormalizeMode(m_UpdateMode);
-            set { RequireOwnerThread(); m_UpdateMode = NormalizeMode(value); }
+            set { EnsureOwnerThread(); m_UpdateMode = NormalizeMode(value); }
         }
 
         public EcsTimeSource TimeSource
         {
             get => m_TimeSource;
-            set { RequireOwnerThread(); ValidateTimeSource(value); m_TimeSource = value; }
+            set { EnsureOwnerThread(); ValidateTimeSource(value); m_TimeSource = value; }
         }
 
         public World World => m_World ?? throw new InvalidOperationException("ECS world has not been initialized.");
@@ -46,12 +47,12 @@ namespace EjoyFramework.Core.Unity
 
         public void Initialize()
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (m_Destroyed) throw new ObjectDisposedException(nameof(EcsWorldComponent));
             if (m_World != null) return;
             EcsUpdateMode mode = NormalizeMode(m_UpdateMode);
             ValidateTimeSource(m_TimeSource);
-            var clock = new TickClock(m_TickRate, m_MaxTicksPerFrame, m_MaxFrameDelta);
+            var clock = new TickClock(m_TickRate, m_MaxTicksPerFrame, m_MaxFrameDeltaSeconds);
             var world = new World();
             EcsLoop loop;
             try { loop = new EcsLoop(world, clock); }
@@ -71,7 +72,7 @@ namespace EjoyFramework.Core.Unity
         /// </summary>
         public int Step(double deltaTime)
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             try { return Loop.RunFrame(deltaTime); }
             catch { enabled = false; throw; }
         }
@@ -79,7 +80,7 @@ namespace EjoyFramework.Core.Unity
         /// <summary>仅重置时钟和循环故障状态，不回滚世界，也不自动启用组件。</summary>
         public void ResetClock(uint tick)
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             Loop.ResetClock(tick);
         }
 
@@ -97,7 +98,7 @@ namespace EjoyFramework.Core.Unity
 
         public void Shutdown()
         {
-            RequireOwnerThread();
+            EnsureOwnerThread();
             if (m_World == null) return;
             // 拒绝推进过程中的关停，不能先释放 World 再由 Loop.Dispose 报错。
             if (m_Loop.IsRunning) throw new InvalidOperationException("Cannot shut down a running ECS loop.");
@@ -130,7 +131,7 @@ namespace EjoyFramework.Core.Unity
                 throw new ArgumentOutOfRangeException(nameof(source));
         }
 
-        private void RequireOwnerThread()
+        private void EnsureOwnerThread()
         {
             int current = Environment.CurrentManagedThreadId;
             int owner = System.Threading.Interlocked.CompareExchange(ref m_OwnerThreadId, current, 0);

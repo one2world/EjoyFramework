@@ -173,13 +173,13 @@ namespace EjoyFramework.GamePlay.Atmosphere
         }
 
         /// <summary>
-        /// 框架每帧轮询。把 <paramref name="elapseSeconds"/> 作为推进步长驱动昼夜前进。
+        /// 框架每帧轮询。把 <paramref name="deltaTime"/> 作为推进步长驱动昼夜前进。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间（秒）。</param>
-        /// <param name="realElapseSeconds">真实流逝时间（秒），昼夜推进不使用。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间（秒）。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间（秒），昼夜推进不使用。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            Tick(elapseSeconds);
+            Tick(deltaTime);
         }
 
         /// <summary>

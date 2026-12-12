@@ -27,7 +27,7 @@ namespace EjoyFramework.GamePlay.Units
         /// <summary>
         /// 两次发火之间的冷却（秒，&gt;= 0）。
         /// </summary>
-        public float Cooldown;
+        public float CooldownSeconds;
 
         /// <summary>
         /// 邻近触发半径（世界单位）。仅 <see cref="TriggerMode.Proximity"/> 使用。
@@ -37,7 +37,7 @@ namespace EjoyFramework.GamePlay.Units
         /// <summary>
         /// 定时发火周期（秒，&gt; 0）。仅 <see cref="TriggerMode.Timer"/> 使用。
         /// </summary>
-        public float Interval;
+        public float TriggerIntervalSeconds;
 
         /// <summary>
         /// 最大触发次数（<c>&lt;= 0</c> 无限）。
@@ -125,12 +125,12 @@ namespace EjoyFramework.GamePlay.Units
 
             if (m_Params != null)
             {
-                m_Trigger.Cooldown = m_Params.Cooldown;
+                m_Trigger.CooldownSeconds = m_Params.CooldownSeconds;
                 m_Trigger.Radius = m_Params.Radius;
-                // Interval 仅在为正时有意义；MechanismTrigger 对非正值会回退为 1。
-                if (m_Params.Interval > 0f)
+                // TriggerIntervalSeconds 仅在为正时有意义；MechanismTrigger 对非正值会回退为 1。
+                if (m_Params.TriggerIntervalSeconds > 0f)
                 {
-                    m_Trigger.Interval = m_Params.Interval;
+                    m_Trigger.TriggerIntervalSeconds = m_Params.TriggerIntervalSeconds;
                 }
                 m_Trigger.MaxTriggers = m_Params.MaxTriggers;
             }
@@ -142,11 +142,11 @@ namespace EjoyFramework.GamePlay.Units
         /// 实体轮询。先调用基类（把 Transform 世界位置同步回模型）。随后：
         /// 邻近模式计算 <c>targetInRange</c> 并以此推进触发器；定时 / 手动模式仅推进冷却 / 周期。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间。</param>
-        /// <param name="realElapseSeconds">真实流逝时间。</param>
-        protected override void OnUpdate(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间。</param>
+        protected override void OnUpdate(float deltaTime, float unscaledDeltaTime)
         {
-            base.OnUpdate(elapseSeconds, realElapseSeconds);
+            base.OnUpdate(deltaTime, unscaledDeltaTime);
 
             MechanismTrigger trigger = m_Trigger;
             if (trigger == null)

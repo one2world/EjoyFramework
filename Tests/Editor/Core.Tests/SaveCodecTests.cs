@@ -131,7 +131,8 @@ namespace EjoyFramework.Tests
             public bool Exists(int slotId) { return m_Data.ContainsKey(slotId); }
             public byte[] Read(int slotId) { return m_Data.TryGetValue(slotId, out byte[] value) ? value : null; }
             public void Write(int slotId, byte[] payload) { m_Data[slotId] = payload; }
-            public bool Delete(int slotId) { return m_Data.Remove(slotId); }
+            public SaveSlotDeleteResult DeleteSlot(int slotId) => m_Data.Remove(slotId)
+                ? SaveSlotDeleteResult.Deleted : SaveSlotDeleteResult.NotFound;
             public int[] EnumerateSlotIds()
             {
                 var result = new int[m_Data.Count];

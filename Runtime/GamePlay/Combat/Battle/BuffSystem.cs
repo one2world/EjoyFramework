@@ -84,7 +84,7 @@ namespace EjoyFramework.GamePlay.Battle
         /// DOT/HOT 通过 BuffInstance.Target（ApplyBuff 时缓存）作用于目标。
         /// 到期 buff 在遍历完成后统一移除并触发 BuffRemoved，避免迭代中修改集合。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_ByTarget.Count == 0 || m_UpdateInstances.Count != 0) return;
             try
@@ -94,11 +94,11 @@ namespace EjoyFramework.GamePlay.Battle
                 foreach (var inst in m_UpdateInstances)
                 {
                     if (inst.Removed) continue;
-                    float activeSeconds = elapseSeconds;
+                    float activeSeconds = deltaTime;
                     bool expires = false;
                     if (inst.Def.DurationSeconds > 0)
                     {
-                        activeSeconds = Math.Min(elapseSeconds, inst.RemainingSeconds);
+                        activeSeconds = Math.Min(deltaTime, inst.RemainingSeconds);
                         inst.RemainingSeconds -= activeSeconds;
                         expires = inst.RemainingSeconds <= 0;
                         if (expires) m_Expired.Add(inst);

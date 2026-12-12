@@ -57,7 +57,7 @@ namespace EjoyFramework.Tests.Ecs
         private object[] ClockState() => new object[]
         {
             m_Clock.Tick, m_Clock.PendingTicks, m_Clock.Alpha, m_Clock.DroppedTicks,
-            m_Clock.TickRate, m_Clock.TickInterval, m_Clock.MaxTicksPerFrame, m_Clock.MaxFrameDelta
+            m_Clock.TickRate, m_Clock.TickIntervalSeconds, m_Clock.MaxTicksPerFrame, m_Clock.MaxFrameDeltaSeconds
         };
 
         private System Add(EcsPhase phase, Action<World, CommandBuffer, EcsTime> callback,
@@ -96,7 +96,7 @@ namespace EjoyFramework.Tests.Ecs
             {
                 Assert.That(times[i].Tick, Is.EqualTo((uint)(11 + i)));
                 Assert.That(times[i].DeltaTime, Is.EqualTo(0.125));
-                Assert.That(times[i].TickInterval, Is.EqualTo(0.125));
+                Assert.That(times[i].TickIntervalSeconds, Is.EqualTo(0.125));
                 Assert.That(times[i].Alpha, Is.Zero);
                 Assert.That(times[i].ElapsedTime, Is.EqualTo((11 + i) * 0.125));
                 Assert.That(times[i].IsReplay, Is.True);

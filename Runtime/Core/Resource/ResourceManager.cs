@@ -115,7 +115,7 @@ namespace EjoyFramework.Core.Resource
         public int LoadedAssetCount { get { return m_Loader != null ? m_Loader.LoadedAssetCount : 0; } }
         public int LoadingTaskCount { get { return m_Loader != null ? m_Loader.LoadingTaskCount : 0; } }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

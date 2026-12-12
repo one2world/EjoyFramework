@@ -70,7 +70,7 @@ namespace EjoyFramework.Core.Tests.Video
                 m_IsPaused = false;
             }
 
-            public void Update(float elapseSeconds, float realElapseSeconds)
+            public void Update(float deltaTime, float unscaledDeltaTime)
             {
                 UpdateCount++;
             }

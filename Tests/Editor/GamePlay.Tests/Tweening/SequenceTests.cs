@@ -21,7 +21,7 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
             seq.Append(a);
             seq.Append(b);
 
-            Assert.AreEqual(2f, seq.Duration, Delta, "总时长为两段之和");
+            Assert.AreEqual(2f, seq.DurationSeconds, Delta, "总时长为两段之和");
 
             // 第一段进行中：A 推进，B 未开始。
             seq.Tick(0.5f);
@@ -52,13 +52,13 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
         public void SetLoops_Restart_ReplaysChildrenEachLoop()
         {
             // 回归：SetLoops(>1) 的 Sequence 必须在每一轮重新驱动子 Tween。
-            // 修复前 DriveTo 的单调本地时间线会把第二轮目标时间钳回 Duration，使循环静默无效。
+            // 修复前 DriveTo 的单调本地时间线会把第二轮目标时间钳回 DurationSeconds，使循环静默无效。
             var a = new FloatTween(0f, 10f, 1f);
             var seq = new Sequence();
             seq.Append(a);
             seq.SetLoops(2);
 
-            Assert.AreEqual(1f, seq.Duration, Delta);
+            Assert.AreEqual(1f, seq.DurationSeconds, Delta);
 
             // 第 1 轮跑完。
             seq.Tick(1f);
@@ -85,7 +85,7 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
             seq.Append(new FloatTween(0f, 1f, 2f));
             seq.OnComplete(() => completeCount++);
 
-            Assert.AreEqual(3f, seq.Duration, Delta);
+            Assert.AreEqual(3f, seq.DurationSeconds, Delta);
 
             seq.Tick(1.5f);
             Assert.IsFalse(seq.IsComplete);
@@ -104,7 +104,7 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
             seq.Append(a);
             seq.Join(b); // 与 a 并行，起点同为 0。
 
-            Assert.AreEqual(1f, seq.Duration, Delta, "并行项不增加总时长");
+            Assert.AreEqual(1f, seq.DurationSeconds, Delta, "并行项不增加总时长");
 
             seq.Tick(0.5f);
             Assert.AreEqual(5f, a.Value, Delta);
@@ -119,7 +119,7 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
             seq.AppendInterval(1f);
             seq.Append(a);
 
-            Assert.AreEqual(2f, seq.Duration, Delta);
+            Assert.AreEqual(2f, seq.DurationSeconds, Delta);
 
             // 间隔期间，a 还未开始。
             seq.Tick(1f);
@@ -139,7 +139,7 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
             seq.AppendCallback(() => fired = true);
             seq.Append(new FloatTween(0f, 10f, 1f));
 
-            Assert.AreEqual(2f, seq.Duration, Delta, "零时长回调不增加总时长");
+            Assert.AreEqual(2f, seq.DurationSeconds, Delta, "零时长回调不增加总时长");
 
             // 第一段进行中，回调（位于 t=1）尚未触发。
             seq.Tick(0.5f);
@@ -189,7 +189,7 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
         public void EmptySequence_HasZeroDuration_CompletesOnFirstTick()
         {
             var seq = new Sequence();
-            Assert.AreEqual(0f, seq.Duration, Delta);
+            Assert.AreEqual(0f, seq.DurationSeconds, Delta);
 
             bool finished = seq.Tick(0.016f);
             Assert.IsTrue(finished);

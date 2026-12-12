@@ -6,6 +6,8 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.IO;
+using EjoyFramework.Core.Unity;
 using NUnit.Framework;
 using EjoyFramework.Core.Save;
 
@@ -54,7 +56,8 @@ namespace EjoyFramework.Tests
             Assert.IsFalse(m_SM.HasSlot(1));
             m_SM.WriteSlot(1, new TestData(), new SaveSlotMetadata());
             Assert.IsTrue(m_SM.HasSlot(1));
-            Assert.IsTrue(m_SM.DeleteSlot(1));
+            Assert.AreEqual(SaveSlotDeleteResult.Deleted, m_SM.DeleteSlot(1));
+            Assert.AreEqual(SaveSlotDeleteResult.NotFound, m_SM.DeleteSlot(1));
             Assert.IsFalse(m_SM.HasSlot(1));
         }
 
@@ -71,6 +74,48 @@ namespace EjoyFramework.Tests
             foreach (var s in slots) names.Add(s.Metadata.PlayerName);
             CollectionAssert.Contains(names, "A");
             CollectionAssert.Contains(names, "B");
+        }
+
+        [Test]
+        public void DeleteSlot_RemovesBackupAndTemp_ThenReportsNotFound()
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            var storage = new FileSaveStorageHelper(root);
+            try
+            {
+                m_SM.SetStorageHelper(storage);
+                storage.Write(7, new byte[] { 1 });
+                storage.Write(7, new byte[] { 2 });
+                Assert.IsTrue(storage.BackupExists(7));
+                File.WriteAllText(Path.Combine(root, "slot_7.sav.tmp"), "partial");
+                Assert.AreEqual(SaveSlotDeleteResult.Deleted, m_SM.DeleteSlot(7));
+                Assert.IsEmpty(Directory.GetFiles(root));
+                Assert.AreEqual(SaveSlotDeleteResult.NotFound, m_SM.DeleteSlot(7));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [TestCase("")]
+        [TestCase(".bak")]
+        [TestCase(".tmp")]
+        public void DeleteSlot_ReportsPartialFailureAndCleansRemainingFiles(string blockedSuffix)
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            var storage = new FileSaveStorageHelper(root);
+            try
+            {
+                m_SM.SetStorageHelper(storage);
+                string primary = Path.Combine(root, "slot_7.sav");
+                foreach (string suffix in new[] { "", ".bak", ".tmp" })
+                {
+                    if (suffix == blockedSuffix) Directory.CreateDirectory(primary + suffix);
+                    else File.WriteAllText(primary + suffix, "data");
+                }
+                Assert.AreEqual(SaveSlotDeleteResult.Failed, m_SM.DeleteSlot(7));
+                Assert.IsTrue(Directory.Exists(primary + blockedSuffix));
+                Assert.IsEmpty(Directory.GetFiles(root));
+            }
+            finally { Directory.Delete(root, true); }
         }
 
         [Test]
@@ -261,7 +306,8 @@ namespace EjoyFramework.Tests
                 if (ThrowOnWrite) throw new InvalidOperationException("simulated disk full");
                 m_Map[slotId] = payload;
             }
-            public bool Delete(int slotId) => m_Map.Remove(slotId);
+            public SaveSlotDeleteResult DeleteSlot(int slotId) => m_Map.Remove(slotId)
+                ? SaveSlotDeleteResult.Deleted : SaveSlotDeleteResult.NotFound;
             public int[] EnumerateSlotIds()
             {
                 var arr = new int[m_Map.Count];

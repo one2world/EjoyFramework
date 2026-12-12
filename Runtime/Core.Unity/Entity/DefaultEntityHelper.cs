@@ -74,11 +74,11 @@ namespace EjoyFramework.Core.Unity
             catch (System.Exception ex) { FrameworkLog.Error("EntityLogic.OnHide threw: {0}", ex); }
         }
 
-        public void UpdateEntity(IEntity entity, float elapseSeconds, float realElapseSeconds)
+        public void UpdateEntity(IEntity entity, float deltaTime, float unscaledDeltaTime)
         {
             EntityLogic logic = LogicOf(entity);
             if (logic == null) return;
-            logic.InternalOnUpdate(elapseSeconds, realElapseSeconds);
+            logic.InternalOnUpdate(deltaTime, unscaledDeltaTime);
         }
 
         public void AttachEntity(IEntity child, IEntity parent, object userData)

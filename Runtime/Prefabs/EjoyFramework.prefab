@@ -68,8 +68,8 @@ MonoBehaviour:
   m_EditorLanguage: 0
   m_LogHelperTypeName: EjoyFramework.Core.Unity.DefaultLogHelper
   m_JsonHelperTypeName: EjoyFramework.Core.Unity.DefaultJsonHelper
-  m_FrameRate: 60
-  m_GameSpeed: 1
+  m_TargetFrameRate: 60
+  m_TimeScale: 1
   m_RunInBackground: 1
   m_NeverSleep: 1
   m_DontDestroyOnLoad: 1

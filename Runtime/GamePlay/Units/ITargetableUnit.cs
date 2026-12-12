@@ -67,6 +67,6 @@ namespace EjoyFramework.GamePlay.Units
         /// <summary>
         /// 沿路径已行进的进度。
         /// </summary>
-        float Progress { get; }
+        float PathProgress { get; }
     }
 }

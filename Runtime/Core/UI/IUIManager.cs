@@ -144,7 +144,7 @@ namespace EjoyFramework.Core.UI
         void OnCover();
         void OnReveal();
         void OnRefocus(object userData);
-        void OnUpdate(float elapseSeconds, float realElapseSeconds);
+        void OnUpdate(float deltaTime, float unscaledDeltaTime);
         void OnDepthChanged(int uiGroupDepth, int depthInUIGroup);
     }
 

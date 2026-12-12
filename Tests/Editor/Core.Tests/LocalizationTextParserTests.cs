@@ -29,14 +29,14 @@ namespace EjoyFramework.Tests
         public void Parse_NullText_ReturnsTrue_NoSideEffect()
         {
             Assert.IsTrue(LocalizationTextParser.Parse(m_Manager, null));
-            Assert.AreEqual(0, m_Manager.DictionaryCount);
+            Assert.AreEqual(0, m_Manager.EntryCount);
         }
 
         [Test]
         public void Parse_EmptyText_ReturnsTrue_NoSideEffect()
         {
             Assert.IsTrue(LocalizationTextParser.Parse(m_Manager, string.Empty));
-            Assert.AreEqual(0, m_Manager.DictionaryCount);
+            Assert.AreEqual(0, m_Manager.EntryCount);
         }
 
         [Test]
@@ -49,7 +49,7 @@ namespace EjoyFramework.Tests
         public void Parse_SingleValidLine_AddsEntry()
         {
             Assert.IsTrue(LocalizationTextParser.Parse(m_Manager, "Hello\t你好"));
-            Assert.AreEqual(1, m_Manager.DictionaryCount);
+            Assert.AreEqual(1, m_Manager.EntryCount);
             Assert.AreEqual("你好", m_Manager.GetRawString("Hello"));
         }
 
@@ -62,7 +62,7 @@ namespace EjoyFramework.Tests
                 "Hello\tHi\n" +
                 "# trailer\n";
             Assert.IsTrue(LocalizationTextParser.Parse(m_Manager, text));
-            Assert.AreEqual(1, m_Manager.DictionaryCount);
+            Assert.AreEqual(1, m_Manager.EntryCount);
             Assert.AreEqual("Hi", m_Manager.GetRawString("Hello"));
         }
 
@@ -71,7 +71,7 @@ namespace EjoyFramework.Tests
         {
             string text = "A\t1\r\nB\t2\nC\t3\rD\t4";
             Assert.IsTrue(LocalizationTextParser.Parse(m_Manager, text));
-            Assert.AreEqual(4, m_Manager.DictionaryCount);
+            Assert.AreEqual(4, m_Manager.EntryCount);
             Assert.AreEqual("1", m_Manager.GetRawString("A"));
             Assert.AreEqual("4", m_Manager.GetRawString("D"));
         }
@@ -84,7 +84,7 @@ namespace EjoyFramework.Tests
                 "BadNoTab\n" +
                 "AlsoOK\tvalue2\n";
             Assert.IsTrue(LocalizationTextParser.Parse(m_Manager, text));
-            Assert.AreEqual(2, m_Manager.DictionaryCount);
+            Assert.AreEqual(2, m_Manager.EntryCount);
             Assert.IsFalse(m_Manager.HasRawString("BadNoTab"));
             Assert.IsTrue(m_Manager.HasRawString("OK"));
             Assert.IsTrue(m_Manager.HasRawString("AlsoOK"));
@@ -94,7 +94,7 @@ namespace EjoyFramework.Tests
         public void Parse_DuplicateKeySkippedSecondTime()
         {
             Assert.IsTrue(LocalizationTextParser.Parse(m_Manager, "Dup\tfirst\nDup\tsecond"));
-            Assert.AreEqual(1, m_Manager.DictionaryCount);
+            Assert.AreEqual(1, m_Manager.EntryCount);
             Assert.AreEqual("first", m_Manager.GetRawString("Dup"));
         }
 

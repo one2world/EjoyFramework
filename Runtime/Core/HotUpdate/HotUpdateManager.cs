@@ -40,7 +40,7 @@ namespace EjoyFramework.Core.HotUpdate
         public override bool IsModuleConfigured { get { return m_Loader != null; } }
         public override string ConfigurationHint { get { return "Call SetLoader(...) before use (e.g. new IFixPatchLoader())."; } }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         /// <summary>关闭模块：清空账本与 loader 引用（已应用的补丁无法撤销，仅清本地记录）。</summary>
         public override void Shutdown()

@@ -14,7 +14,7 @@ namespace EjoyFramework.GamePlay.Activities
     /// <list type="bullet">
     /// <item>Once：使用绝对窗口 <see cref="StartEpochMs"/>/<see cref="EndEpochMs"/>（UTC epoch 毫秒）。</item>
     /// <item>Daily/Weekly：使用一天内的窗口，单位为自 UTC 零点起的秒数，范围 [0,86400)。
-    /// 若 <see cref="DailyEndSec"/> 小于等于 <see cref="DailyStartSec"/>，视为跨午夜的环绕窗口。</item>
+    /// 若 <see cref="EndSecondOfDay"/> 小于等于 <see cref="StartSecondOfDay"/>，视为跨午夜的环绕窗口。</item>
     /// <item>Weekly：额外以 <see cref="WeekdayMask"/> 位掩码限定生效的星期几，bit0=周日 .. bit6=周六。</item>
     /// </list>
     /// </summary>
@@ -30,8 +30,8 @@ namespace EjoyFramework.GamePlay.Activities
         private readonly ActivityRecurrence m_Recurrence;
         private readonly long m_StartEpochMs;
         private readonly long m_EndEpochMs;
-        private readonly int m_DailyStartSec;
-        private readonly int m_DailyEndSec;
+        private readonly int m_StartSecondOfDay;
+        private readonly int m_EndSecondOfDay;
         private readonly int m_WeekdayMask;
         private readonly object m_Payload;
 
@@ -41,8 +41,8 @@ namespace EjoyFramework.GamePlay.Activities
             ActivityRecurrence recurrence,
             long startEpochMs,
             long endEpochMs,
-            int dailyStartSec,
-            int dailyEndSec,
+            int startSecondOfDay,
+            int endSecondOfDay,
             int weekdayMask,
             object payload)
         {
@@ -50,8 +50,8 @@ namespace EjoyFramework.GamePlay.Activities
             m_Recurrence = recurrence;
             m_StartEpochMs = startEpochMs;
             m_EndEpochMs = endEpochMs;
-            m_DailyStartSec = dailyStartSec;
-            m_DailyEndSec = dailyEndSec;
+            m_StartSecondOfDay = startSecondOfDay;
+            m_EndSecondOfDay = endSecondOfDay;
             m_WeekdayMask = weekdayMask;
             m_Payload = payload;
         }
@@ -91,18 +91,18 @@ namespace EjoyFramework.GamePlay.Activities
         /// <summary>
         /// Daily/Weekly：每日窗口起点，自 UTC 零点起的秒数，范围 [0,86400)（含）。
         /// </summary>
-        public int DailyStartSec
+        public int StartSecondOfDay
         {
-            get { return m_DailyStartSec; }
+            get { return m_StartSecondOfDay; }
         }
 
         /// <summary>
         /// Daily/Weekly：每日窗口终点，自 UTC 零点起的秒数，范围 [0,86400)（不含）。
-        /// 若小于等于 <see cref="DailyStartSec"/>，则窗口跨午夜环绕（生效条件：sod &gt;= start 或 sod &lt; end）。
+        /// 若小于等于 <see cref="StartSecondOfDay"/>，则窗口跨午夜环绕（生效条件：sod &gt;= start 或 sod &lt; end）。
         /// </summary>
-        public int DailyEndSec
+        public int EndSecondOfDay
         {
-            get { return m_DailyEndSec; }
+            get { return m_EndSecondOfDay; }
         }
 
         /// <summary>
@@ -145,42 +145,42 @@ namespace EjoyFramework.GamePlay.Activities
         }
 
         /// <summary>
-        /// 构造一个每日活动：在每天（UTC）的 [startSec, endSec) 时间窗内开放。
-        /// 若 endSec 小于等于 startSec，则窗口跨午夜环绕。
+        /// 构造一个每日活动：在每天（UTC）的 [startSecondOfDay, endSecondOfDay) 时间窗内开放。
+        /// 若 endSecondOfDay 小于等于 startSecondOfDay，则窗口跨午夜环绕。
         /// </summary>
         /// <param name="id">活动唯一标识，不可为空。</param>
-        /// <param name="startSec">每日窗口起点，自 UTC 零点起秒数，范围 [0,86400)。</param>
-        /// <param name="endSec">每日窗口终点，自 UTC 零点起秒数，范围 [0,86400)。</param>
+        /// <param name="startSecondOfDay">每日窗口起点，自 UTC 零点起秒数，范围 [0,86400)。</param>
+        /// <param name="endSecondOfDay">每日窗口终点，自 UTC 零点起秒数，范围 [0,86400)。</param>
         /// <param name="payload">不透明载荷数据，可为空。</param>
         /// <returns>不可变的活动定义。</returns>
         /// <exception cref="ArgumentException">id 为空，或秒数不在 [0,86400) 范围内。</exception>
-        public static ActivityDefinition Daily(string id, int startSec, int endSec, object payload = null)
+        public static ActivityDefinition Daily(string id, int startSecondOfDay, int endSecondOfDay, object payload = null)
         {
             RequireId(id);
-            RequireSecondOfDay(startSec, nameof(startSec));
-            RequireSecondOfDay(endSec, nameof(endSec));
+            RequireSecondOfDay(startSecondOfDay, nameof(startSecondOfDay));
+            RequireSecondOfDay(endSecondOfDay, nameof(endSecondOfDay));
 
             return new ActivityDefinition(
-                id, ActivityRecurrence.Daily, 0, 0, startSec, endSec, FullWeekMask, payload);
+                id, ActivityRecurrence.Daily, 0, 0, startSecondOfDay, endSecondOfDay, FullWeekMask, payload);
         }
 
         /// <summary>
-        /// 构造一个每周活动：仅在 weekdayMask 命中的星期几（UTC），于每天的 [startSec, endSec) 时间窗内开放。
-        /// 若 endSec 小于等于 startSec，则每日窗口跨午夜环绕（环绕计入“起始那天”的星期掩码）。
+        /// 构造一个每周活动：仅在 weekdayMask 命中的星期几（UTC），于每天的 [startSecondOfDay, endSecondOfDay) 时间窗内开放。
+        /// 若 endSecondOfDay 小于等于 startSecondOfDay，则每日窗口跨午夜环绕（环绕计入“起始那天”的星期掩码）。
         /// </summary>
         /// <param name="id">活动唯一标识，不可为空。</param>
-        /// <param name="startSec">每日窗口起点，自 UTC 零点起秒数，范围 [0,86400)。</param>
-        /// <param name="endSec">每日窗口终点，自 UTC 零点起秒数，范围 [0,86400)。</param>
+        /// <param name="startSecondOfDay">每日窗口起点，自 UTC 零点起秒数，范围 [0,86400)。</param>
+        /// <param name="endSecondOfDay">每日窗口终点，自 UTC 零点起秒数，范围 [0,86400)。</param>
         /// <param name="weekdayMask">星期位掩码，bit0=周日 .. bit6=周六。须命中至少一位有效星期。</param>
         /// <param name="payload">不透明载荷数据，可为空。</param>
         /// <returns>不可变的活动定义。</returns>
         /// <exception cref="ArgumentException">id 为空、秒数越界，或星期掩码未命中任何有效星期。</exception>
         public static ActivityDefinition Weekly(
-            string id, int startSec, int endSec, int weekdayMask, object payload = null)
+            string id, int startSecondOfDay, int endSecondOfDay, int weekdayMask, object payload = null)
         {
             RequireId(id);
-            RequireSecondOfDay(startSec, nameof(startSec));
-            RequireSecondOfDay(endSec, nameof(endSec));
+            RequireSecondOfDay(startSecondOfDay, nameof(startSecondOfDay));
+            RequireSecondOfDay(endSecondOfDay, nameof(endSecondOfDay));
 
             if ((weekdayMask & FullWeekMask) == 0)
             {
@@ -189,7 +189,7 @@ namespace EjoyFramework.GamePlay.Activities
             }
 
             return new ActivityDefinition(
-                id, ActivityRecurrence.Weekly, 0, 0, startSec, endSec, weekdayMask & FullWeekMask, payload);
+                id, ActivityRecurrence.Weekly, 0, 0, startSecondOfDay, endSecondOfDay, weekdayMask & FullWeekMask, payload);
         }
 
         // 校验 id 非空。
@@ -210,5 +210,11 @@ namespace EjoyFramework.GamePlay.Activities
                     $"每日时间窗的秒数必须落在 [0,{SecondsPerDay}) 范围内，实际为 {value}。", paramName);
             }
         }
+
+        [System.Obsolete("Use StartSecondOfDay.")]
+        public int DailyStartSec => StartSecondOfDay;
+
+        [System.Obsolete("Use EndSecondOfDay.")]
+        public int DailyEndSec => EndSecondOfDay;
     }
 }

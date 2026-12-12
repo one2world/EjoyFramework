@@ -365,18 +365,18 @@ namespace EjoyFramework.GamePlay.Tests.Units
             Assert.AreSame(abilities, unit.Behavior);
 
             // 授予一个带 2 秒冷却的技能并激活，使其进入冷却。
-            AbilityDefinition ability = new AbilityDefinition("dash", cooldown: 2f);
+            AbilityDefinition ability = new AbilityDefinition("dash", cooldownSeconds: 2f);
             abilities.GrantAbility(ability);
             AbilityActivationResult activation = abilities.TryActivate("dash");
             Assert.AreEqual(AbilityActivationResult.Success, activation);
-            Assert.AreEqual(2f, abilities.GetCooldownRemaining("dash"), Delta);
+            Assert.AreEqual(2f, abilities.GetRemainingCooldownSeconds("dash"), Delta);
 
             // 通过单位 Tick 推进时间，冷却应递减。
             unit.Tick(0.5f);
-            Assert.AreEqual(1.5f, abilities.GetCooldownRemaining("dash"), Delta);
+            Assert.AreEqual(1.5f, abilities.GetRemainingCooldownSeconds("dash"), Delta);
 
             unit.Tick(1.5f);
-            Assert.AreEqual(0f, abilities.GetCooldownRemaining("dash"), Delta);
+            Assert.AreEqual(0f, abilities.GetRemainingCooldownSeconds("dash"), Delta);
             Assert.IsFalse(abilities.IsOnCooldown("dash"));
         }
 
@@ -424,7 +424,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
             UnitModel unit = new UnitModel(77, 1);
             unit.ConfigureHealth(100f, 40f);
             unit.SetPosition(10f, 20f);
-            unit.Progress = 5f;
+            unit.PathProgress = 5f;
             unit.Threat = 3f;
             unit.Priority = 9;
             unit.IsTargetable = false;
@@ -441,7 +441,7 @@ namespace EjoyFramework.GamePlay.Tests.Units
             Assert.AreEqual(0f, unit.MaxHealth, Delta);
             Assert.AreEqual(0f, unit.PositionX, Delta);
             Assert.AreEqual(0f, unit.PositionY, Delta);
-            Assert.AreEqual(0f, unit.Progress, Delta);
+            Assert.AreEqual(0f, unit.PathProgress, Delta);
             Assert.AreEqual(0f, unit.Threat, Delta);
             Assert.AreEqual(0, unit.Priority);
             Assert.IsTrue(unit.IsTargetable);

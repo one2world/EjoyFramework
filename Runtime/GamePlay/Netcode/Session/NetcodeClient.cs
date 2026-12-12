@@ -31,7 +31,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
     public sealed class NetcodeClient : FrameworkModule, INetcodeClient
     {
         private const int LocalEntityUnassigned = -1;
-        private const double DefaultInterpolationDelaySec = 0.1d;
+        private const double DefaultInterpolationDelaySeconds = 0.1d;
 
         // 默认模拟步进：原样返回当前状态（无操作）。保证未注入步进时模块仍可解析并运行。
         private static readonly Func<float[], float[], float, float[]> DefaultSimulateStep =
@@ -53,8 +53,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         private ClientPrediction<float[], float[]> m_Prediction;
 
         private int m_LocalEntityId = LocalEntityUnassigned;
-        private double m_InterpolationDelaySec = DefaultInterpolationDelaySec;
-        private double m_LastLocalTimeSec;
+        private double m_InterpolationDelaySeconds = DefaultInterpolationDelaySeconds;
+        private double m_LastLocalTimeSeconds;
         private bool m_Started;
 
         // 由 Update 驱动时累加的本地时间（秒）。
@@ -74,18 +74,18 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// </summary>
         /// <param name="transport">底层传输（客户端角色），不可为 null。</param>
         /// <param name="simulateStep">与服务器<b>完全一致</b>的确定性模拟步进 <c>(state, input, dt) =&gt; nextState</c>，不可为 null。</param>
-        /// <param name="interpolationDelaySec">远端实体插值延迟（秒），默认 0.1（100ms）。</param>
+        /// <param name="interpolationDelaySeconds">远端实体插值延迟（秒），默认 0.1（100ms）。</param>
         /// <exception cref="ArgumentNullException"><paramref name="transport"/> 或 <paramref name="simulateStep"/> 为 null。</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="interpolationDelaySec"/> 为负。</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="interpolationDelaySeconds"/> 为负。</exception>
         internal NetcodeClient(
             INetTransport transport,
             Func<float[], float[], float, float[]> simulateStep,
-            double interpolationDelaySec = DefaultInterpolationDelaySec)
+            double interpolationDelaySeconds = DefaultInterpolationDelaySeconds)
         {
             Initialize();
             SetTransport(transport);
             SetSimulateStep(simulateStep);
-            SetInterpolationDelay(interpolationDelaySec);
+            SetInterpolationDelay(interpolationDelaySeconds);
         }
 
         private void Initialize()
@@ -100,7 +100,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_Dispatcher.On<SnapshotMessage>(HandleSnapshot);
 
             m_SnapshotBuffer = new SnapshotBuffer();
-            m_Interpolator = new SnapshotInterpolator(m_SnapshotBuffer, m_InterpolationDelaySec);
+            m_Interpolator = new SnapshotInterpolator(m_SnapshotBuffer, m_InterpolationDelaySeconds);
             m_Clock = new NetworkClock();
         }
 
@@ -221,19 +221,19 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>
         /// 设置远端实体插值延迟（秒）。须在 <see cref="Connect"/> 之前设置以生效。
         /// </summary>
-        /// <param name="interpolationDelaySec">插值延迟（秒），不可为负。</param>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="interpolationDelaySec"/> 为负。</exception>
-        public void SetInterpolationDelay(double interpolationDelaySec)
+        /// <param name="interpolationDelaySeconds">插值延迟（秒），不可为负。</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="interpolationDelaySeconds"/> 为负。</exception>
+        public void SetInterpolationDelay(double interpolationDelaySeconds)
         {
-            if (interpolationDelaySec < 0d)
+            if (interpolationDelaySeconds < 0d)
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(interpolationDelaySec), "插值延迟不可为负数。");
+                    nameof(interpolationDelaySeconds), "插值延迟不可为负数。");
             }
 
-            m_InterpolationDelaySec = interpolationDelaySec;
+            m_InterpolationDelaySeconds = interpolationDelaySeconds;
             // 重建插值器以采用新延迟；绑定同一抖动缓冲，已入缓冲的快照不受影响。
-            m_Interpolator = new SnapshotInterpolator(m_SnapshotBuffer, m_InterpolationDelaySec);
+            m_Interpolator = new SnapshotInterpolator(m_SnapshotBuffer, m_InterpolationDelaySeconds);
         }
 
         /// <summary>
@@ -305,10 +305,10 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 推进客户端本地时间：记录当前本地时间以供快照到达时喂入网络时钟与渲染采样。
         /// 插值在 <see cref="GetInterpolatedEntities"/> 中按需进行，本方法不直接产生可见副作用。
         /// </summary>
-        /// <param name="localTimeSec">当前本地时间（秒）。</param>
-        public void Tick(double localTimeSec)
+        /// <param name="localTimeSeconds">当前本地时间（秒）。</param>
+        public void Tick(double localTimeSeconds)
         {
-            m_LastLocalTimeSec = localTimeSec;
+            m_LastLocalTimeSeconds = localTimeSeconds;
         }
 
         /// <summary>
@@ -317,12 +317,12 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 渲染时间取「估计服务器时间 - 插值延迟」，由 <see cref="SnapshotInterpolator"/> 在抖动缓冲上插值得到。
         /// </para>
         /// </summary>
-        /// <param name="localTimeSec">当前本地时间（秒）。</param>
+        /// <param name="localTimeSeconds">当前本地时间（秒）。</param>
         /// <returns>远端实体插值状态集合（新列表，已排除本地玩家）。</returns>
-        public IReadOnlyList<EntitySnapshot> GetInterpolatedEntities(double localTimeSec)
+        public IReadOnlyList<EntitySnapshot> GetInterpolatedEntities(double localTimeSeconds)
         {
             var result = new List<EntitySnapshot>();
-            GetInterpolatedEntities(localTimeSec, result);
+            GetInterpolatedEntities(localTimeSeconds, result);
             return result;
         }
 
@@ -330,19 +330,19 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 非分配重载：把所有<b>远端</b>实体（排除本地玩家受控实体）的插值状态填入 <paramref name="into"/>（先清空）。
         /// 复用内部采样缓冲，避免每帧为列表分配；各实体的状态数组仍按需新建（调用方读取后不应长期持有）。
         /// </summary>
-        /// <param name="localTimeSec">当前本地时间（秒）。</param>
+        /// <param name="localTimeSeconds">当前本地时间（秒）。</param>
         /// <param name="into">装载结果的列表，调用前会被清空；不可为 null。</param>
         /// <exception cref="ArgumentNullException"><paramref name="into"/> 为 null 时抛出。</exception>
-        public void GetInterpolatedEntities(double localTimeSec, List<EntitySnapshot> into)
+        public void GetInterpolatedEntities(double localTimeSeconds, List<EntitySnapshot> into)
         {
             if (into == null)
             {
                 throw new ArgumentNullException(nameof(into));
             }
 
-            m_LastLocalTimeSec = localTimeSec;
+            m_LastLocalTimeSeconds = localTimeSeconds;
 
-            double serverTime = m_Clock.EstimatedServerTimeSec(localTimeSec);
+            double serverTime = m_Clock.EstimateServerTimeSeconds(localTimeSeconds);
             m_Interpolator.Sample(serverTime, m_SampleBuffer);
 
             into.Clear();
@@ -362,9 +362,9 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 游戏框架模块轮询：累加本地时间、排空传输事件并推进本地时间轴。
         /// 未注入传输或尚未 <see cref="Connect"/> 时为空操作。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
-            m_Now += elapseSeconds;
+            m_Now += deltaTime;
 
             if (!m_Started || m_Transport == null)
             {
@@ -388,11 +388,11 @@ namespace EjoyFramework.GamePlay.Netcode.Session
 
             m_Prediction = null;
             m_SnapshotBuffer = new SnapshotBuffer();
-            m_Interpolator = new SnapshotInterpolator(m_SnapshotBuffer, m_InterpolationDelaySec);
+            m_Interpolator = new SnapshotInterpolator(m_SnapshotBuffer, m_InterpolationDelaySeconds);
             m_Clock = new NetworkClock();
 
             m_LocalEntityId = LocalEntityUnassigned;
-            m_LastLocalTimeSec = 0d;
+            m_LastLocalTimeSeconds = 0d;
             m_Now = 0d;
             m_Started = false;
 
@@ -459,12 +459,12 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_SnapshotBuffer.Add(world);
 
             // 2) 喂网络时钟：若底层传输提供实时 RTT，折算秒级往返时延补偿单向网络延迟；回环传输 RTT=0。
-            double rttSec = 0d;
+            double rttSeconds = 0d;
             if (m_Transport is INetDiagnosticsTransport diag && diag.TryGetConnectionStats(0, out var netStats) && netStats.RttMs > 0f)
             {
-                rttSec = netStats.RttMs * 0.001d;
+                rttSeconds = netStats.RttMs * 0.001d;
             }
-            m_Clock.OnServerTimeReceived(message.ServerTimeSec, m_LastLocalTimeSec, rttSec);
+            m_Clock.OnServerTimeReceived(message.ServerTimeSec, m_LastLocalTimeSeconds, rttSeconds);
 
             // 3) 和解本地预测：若快照含本地实体，用其权威状态 + 服务器已处理输入序号纠正预测。
             if (hasLocal && m_Prediction != null)

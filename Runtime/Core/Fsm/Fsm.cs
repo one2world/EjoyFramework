@@ -469,15 +469,15 @@ namespace EjoyFramework.Core.Fsm
         /// <summary>
         /// 有限状态机轮询。
         /// </summary>
-        internal override void Update(float elapseSeconds, float realElapseSeconds)
+        internal override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_CurrentState == null)
             {
                 return;
             }
 
-            m_CurrentStateTime += elapseSeconds;
-            m_CurrentState.OnUpdate(this, elapseSeconds, realElapseSeconds);
+            m_CurrentStateTime += deltaTime;
+            m_CurrentState.OnUpdate(this, deltaTime, unscaledDeltaTime);
         }
 
         /// <summary>

@@ -102,7 +102,7 @@ namespace EjoyFramework.Tests
             public void Connect(string ip, int port, object userData) { Channel.NotifyConnected(userData); }
             public void Close() { Channel.NotifyClosed(); }
             public bool Send<T>(T packet) where T : Packet => true;
-            public void Update(float a, float b) { }
+            public void Update(float deltaTime, float unscaledDeltaTime) { }
             public Packet CreateHeartBeatPacket() => null;
             public void Shutdown() { }
         }

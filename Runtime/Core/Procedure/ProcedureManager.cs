@@ -56,7 +56,7 @@ namespace EjoyFramework.Core.Procedure
             }
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

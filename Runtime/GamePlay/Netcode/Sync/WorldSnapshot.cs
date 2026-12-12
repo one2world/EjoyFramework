@@ -25,11 +25,11 @@ namespace EjoyFramework.GamePlay.Netcode.Sync
         /// 构造一个世界快照。
         /// </summary>
         /// <param name="tick">服务器 tick 序号。</param>
-        /// <param name="serverTimeSec">该 tick 对应的服务器时间（秒）。</param>
-        public WorldSnapshot(uint tick, double serverTimeSec)
+        /// <param name="serverTimeSeconds">该 tick 对应的服务器时间（秒）。</param>
+        public WorldSnapshot(uint tick, double serverTimeSeconds)
         {
             m_Tick = tick;
-            m_ServerTimeSec = serverTimeSec;
+            m_ServerTimeSec = serverTimeSeconds;
             m_Entities = new List<EntitySnapshot>();
             m_IndexById = new Dictionary<int, int>();
         }

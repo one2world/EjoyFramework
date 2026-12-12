@@ -126,7 +126,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         /// <summary>
         /// 模块轮询。匹配客户端无逐帧工作（一切由后端回调驱动），故为空实现。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

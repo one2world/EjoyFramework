@@ -37,7 +37,7 @@ namespace EjoyFramework.Core.Coroutines
         public override bool IsModuleConfigured { get { return HasHelper; } }
         public override string ConfigurationHint { get { return "CoroutineManager needs ICoroutineHelper — call GameEntry.Coroutine.SetHelper(...) (or the framework's helper-injection) before use."; } }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
 
         public override void Shutdown()
         {

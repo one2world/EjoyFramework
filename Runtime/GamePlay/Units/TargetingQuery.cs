@@ -141,7 +141,7 @@ namespace EjoyFramework.GamePlay.Units
                     candidate.MaxHealth,
                     candidate.Threat,
                     candidate.Priority,
-                    candidate.Progress));
+                    candidate.PathProgress));
             }
         }
 
@@ -206,7 +206,7 @@ namespace EjoyFramework.GamePlay.Units
                     candidate.MaxHealth,
                     candidate.Threat,
                     candidate.Priority,
-                    candidate.Progress));
+                    candidate.PathProgress));
 
                 // 后写覆盖前写：若候选 Id 重复，回映到最后一个通过过滤的同 Id 单位。
                 m_UnitById[candidate.Id] = candidate;

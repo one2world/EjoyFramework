@@ -89,9 +89,9 @@ namespace EjoyFramework.GamePlay.Items
         /// <summary>
         /// 游戏框架模块轮询。物品目录无每帧逻辑，空实现。
         /// </summary>
-        /// <param name="elapseSeconds">逻辑流逝时间，以秒为单位。</param>
-        /// <param name="realElapseSeconds">真实流逝时间，以秒为单位。</param>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        /// <param name="deltaTime">逻辑流逝时间，以秒为单位。</param>
+        /// <param name="unscaledDeltaTime">真实流逝时间，以秒为单位。</param>
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

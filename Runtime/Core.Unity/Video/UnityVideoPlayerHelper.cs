@@ -162,7 +162,7 @@ namespace EjoyFramework.Core.Unity
             m_Paused = false;
         }
 
-        public void Update(float elapseSeconds, float realElapseSeconds)
+        public void Update(float deltaTime, float unscaledDeltaTime)
         {
             // VideoPlayer 自驱，无需每帧推进。保留入口以便将来做超时 / 进度上报。
         }

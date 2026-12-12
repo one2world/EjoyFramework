@@ -188,7 +188,7 @@ namespace EjoyFramework.Core.Entity
         /// <summary>
         /// 轮询实体（每帧由 EntityManager.Update 驱动，触发 OnUpdate）。
         /// </summary>
-        void UpdateEntity(IEntity entity, float elapseSeconds, float realElapseSeconds);
+        void UpdateEntity(IEntity entity, float deltaTime, float unscaledDeltaTime);
 
         /// <summary>
         /// 把子实体附加到父实体（触发父的 OnAttached）。

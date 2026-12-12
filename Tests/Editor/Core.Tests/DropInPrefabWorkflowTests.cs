@@ -22,6 +22,29 @@ namespace EjoyFramework.Tests
             ((EjoyFramework.Core.FrameworkModule)manager).Shutdown();Assert.IsFalse(manager.IsInitialized);
         }
         const string PrefabPath="Packages/com.ejoy.framework/Runtime/Prefabs/EjoyFramework.prefab";
+
+        [Test]
+        public void LegacyPrefab_RetainsCustomTargetFrameRateAndTimeScale()
+        {
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(PrefabPath);
+            string source = System.IO.Path.Combine(package.resolvedPath, "Runtime/Prefabs/EjoyFramework.prefab");
+            string yaml = System.IO.File.ReadAllText(source)
+                .Replace("m_TargetFrameRate: 60", "m_FrameRate: 37")
+                .Replace("m_TimeScale: 1", "m_GameSpeed: 0.375");
+            string path = AssetDatabase.GenerateUniqueAssetPath("Assets/EjoyLegacySettings.prefab");
+            try
+            {
+                System.IO.File.WriteAllText(path, yaml);
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var settings = AssetDatabase.LoadAssetAtPath<GameObject>(path).GetComponent<BaseComponent>();
+                Assert.AreEqual(37, settings.TargetFrameRate);
+                Assert.AreEqual(0.375f, settings.TimeScale);
+                Assert.IsFalse(settings.IsPaused);
+                Assert.IsFalse(settings.IsDefaultTimeScale);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
         [TestCase("m_LogHelperTypeName",typeof(DefaultLogHelper))]
         [TestCase("m_JsonHelperTypeName",typeof(DefaultJsonHelper))]
         [TestCase("m_UIFormHelperTypeName",typeof(DefaultUIFormHelper))]

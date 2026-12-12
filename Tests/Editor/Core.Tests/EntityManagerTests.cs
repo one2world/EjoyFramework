@@ -60,7 +60,7 @@ namespace EjoyFramework.Tests
                 instance.Hides++;
                 if (isShutdown) instance.ShutdownHides++;
             }
-            public void UpdateEntity(IEntity entity, float elapseSeconds, float realElapseSeconds)
+            public void UpdateEntity(IEntity entity, float deltaTime, float unscaledDeltaTime)
             {
                 UpdateCount++;
                 ((FakeInstance)entity.Handle).Updates++;

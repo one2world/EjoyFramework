@@ -55,7 +55,7 @@ namespace EjoyFramework.Core.UI
             return true;
         }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             Refresh();
         }

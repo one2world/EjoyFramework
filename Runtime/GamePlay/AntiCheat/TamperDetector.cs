@@ -58,7 +58,7 @@ namespace EjoyFramework.GamePlay.AntiCheat
         /// 篡改探测由调用方在低频心跳里显式调用 <see cref="CheckIntegrity"/> 驱动，
         /// 模块本身无逐帧工作，故此处为空实现。
         /// </remarks>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

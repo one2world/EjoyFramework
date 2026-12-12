@@ -131,12 +131,12 @@ namespace EjoyFramework.Core.Telemetry
 
         // ---- 驱动 ----
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             if (m_InSession)
             {
-                m_SessionTime += realElapseSeconds;
-                m_SinceFlush += realElapseSeconds;
+                m_SessionTime += unscaledDeltaTime;
+                m_SinceFlush += unscaledDeltaTime;
                 if (m_FlushInterval > 0f && m_SinceFlush >= m_FlushInterval && m_PendingCount > 0)
                 {
                     SealBatch();

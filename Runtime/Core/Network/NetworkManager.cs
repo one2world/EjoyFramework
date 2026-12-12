@@ -91,13 +91,13 @@ namespace EjoyFramework.Core.Network
         // Priority 0：业务网络模块，独立于业务依赖图。
         public override int Priority { get { return 0; } }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             int count = SnapshotChannels();
             for (int i = 0; i < count; i++)
             {
                 NetworkChannel ch = m_ChannelBuffer[i];
-                try { ch.Update(elapseSeconds, realElapseSeconds); }
+                try { ch.Update(deltaTime, unscaledDeltaTime); }
                 catch (Exception ex) { FrameworkLog.Error("NetworkChannel.Update threw: {0}", ex); }
             }
         }
@@ -301,9 +301,9 @@ namespace EjoyFramework.Core.Network
                 else m_Owner.RaiseError(this, -6, "Helper.Send returned false.");
             }
 
-            internal void Update(float elapseSeconds, float realElapseSeconds)
+            internal void Update(float deltaTime, float unscaledDeltaTime)
             {
-                try { m_Helper.Update(elapseSeconds, realElapseSeconds); }
+                try { m_Helper.Update(deltaTime, unscaledDeltaTime); }
                 catch (Exception ex) { m_Owner.RaiseError(this, -7, "Helper.Update threw: " + ex.Message); }
 
                 DrainPendingNotifications();
@@ -312,7 +312,7 @@ namespace EjoyFramework.Core.Network
 
                 if (m_HeartBeatInterval > 0f)
                 {
-                    m_SinceLastHeartBeat += realElapseSeconds;
+                    m_SinceLastHeartBeat += unscaledDeltaTime;
                     if (m_SinceLastHeartBeat >= m_HeartBeatInterval)
                     {
                         m_SinceLastHeartBeat = 0f;
@@ -329,7 +329,7 @@ namespace EjoyFramework.Core.Network
 
                 if (m_HeartBeatTimeout > 0f)
                 {
-                    m_SinceLastRecv += realElapseSeconds;
+                    m_SinceLastRecv += unscaledDeltaTime;
                     if (m_SinceLastRecv >= m_HeartBeatTimeout)
                     {
                         m_Owner.RaiseError(this, -9, "Heart beat timed out.");

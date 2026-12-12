@@ -198,7 +198,7 @@ WS1 与 WS4 可并行；WS3 依赖 WS1/WS2。每个 WS 拆里程碑（M），见
       多样本统计：最小 / 中位 / 均值 / P95 / 标准差、分配在计时外单独测）、`IAllocationProbe`、`BenchmarkReport`
       （带环境头的制表符文本，可解析 / 可 diff）、`BenchmarkComparison`（抗噪：变慢需中位比超阈值且最快样本仍慢于基线中位；
       分配增加即回归）、`PerfCapture`（0.1ms 桶直方图分位、卡顿计数、内存峰值、标记，零分配）。Unity：`UnityAllocationProbe`
-      （Profiler GC.Alloc 事件，Boehm 下有效，已用已知分配自校准）、`FrameWorkTimeSampler`（QualityComponent 共用）、
+      （Profiler GC.Alloc 事件，Boehm 下有效，已用已知分配自校准）、`FrameWorkloadSampler`（QualityComponent 共用）、
       `PerfCaptureComponent`（时长自动停、写报告、PerfCapture 遥测、采集期间暂停自动画质并标记崩溃阶段）。
       `FrameworkBenchmarks` 9 项热路径（全部实测 0 分配并硬断言）+ `Tools~/Benchmarks/RunBenchmarks.ps1`（结果写工程内
       `TestResults/Benchmarks`，基线保存与对比）。测试：BenchmarkInfraTests 9 + FrameworkBenchmarks 9 + PerfCapturePlayModeTests 1；

@@ -33,7 +33,7 @@ namespace EjoyFramework.GamePlay.Achievements
         }
 
         /// <summary>成就为事件驱动（依赖进度推送），无每帧工作，留空。</summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

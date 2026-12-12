@@ -69,7 +69,7 @@ namespace EjoyFramework.Core.Unity
         public virtual void OnCover() { }
         public virtual void OnReveal() { }
         public virtual void OnRefocus(object userData) { LastUserData = userData; }
-        public virtual void OnUpdate(float elapseSeconds, float realElapseSeconds) { }
+        public virtual void OnUpdate(float deltaTime, float unscaledDeltaTime) { }
         public virtual void OnDepthChanged(int uiGroupDepth, int depthInUIGroup)
         {
             DepthInUIGroup = depthInUIGroup;

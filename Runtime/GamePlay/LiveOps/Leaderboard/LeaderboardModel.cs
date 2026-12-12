@@ -15,7 +15,7 @@ namespace EjoyFramework.GamePlay.Leaderboard
     /// 以便 O(1) 命中查询 <see cref="TryGet"/> 与定位“我”的邻居窗口 <see cref="GetAroundSelf"/>。
     /// 数据由游戏侧通过 HTTP 拉取后写入；该类型不负责任何网络请求。
     /// </summary>
-    public sealed class LeaderboardBoard
+    public sealed class LeaderboardModel
     {
         private readonly string m_Id;
 
@@ -32,7 +32,7 @@ namespace EjoyFramework.GamePlay.Leaderboard
         /// 构造一个空排行榜。
         /// </summary>
         /// <param name="id">排行榜标识（如赛季、玩法维度）。</param>
-        public LeaderboardBoard(string id)
+        public LeaderboardModel(string id)
         {
             m_Id = id;
             m_Entries = new List<LeaderboardEntry>();
@@ -184,13 +184,13 @@ namespace EjoyFramework.GamePlay.Leaderboard
         /// </summary>
         private void RaiseChanged()
         {
-            Action<LeaderboardBoard> handler = OnChanged;
+            Action<LeaderboardModel> handler = OnChanged;
             handler?.Invoke(this);
         }
 
         /// <summary>
         /// 快照（<see cref="SetEntries"/>）或“我”的记录（<see cref="SetSelf"/>）变更时触发。参数为本榜单实例。
         /// </summary>
-        public event Action<LeaderboardBoard> OnChanged;
+        public event Action<LeaderboardModel> OnChanged;
     }
 }

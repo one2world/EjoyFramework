@@ -48,7 +48,7 @@ namespace EjoyFramework.EcsSampleTests
         private object[] ClockState() => new object[]
         {
             Clock.Tick, Clock.PendingTicks, Clock.Alpha, Clock.DroppedTicks,
-            Clock.TickRate, Clock.TickInterval, Clock.MaxTicksPerFrame, Clock.MaxFrameDelta
+            Clock.TickRate, Clock.TickIntervalSeconds, Clock.MaxTicksPerFrame, Clock.MaxFrameDeltaSeconds
         };
 
         private static object[] Storage(object store)
@@ -272,7 +272,7 @@ namespace EjoyFramework.EcsSampleTests
         {
             Publish();
             if (corruption == "fault") Replace(Loop, "<IsFaulted>k__BackingField", true);
-            if (corruption == "clock-batch") Clock.Accumulate(Clock.TickInterval);
+            if (corruption == "clock-batch") Clock.Accumulate(Clock.TickIntervalSeconds);
             if (corruption == "commands")
             {
                 var group = Read<Array>(Loop, "m_Groups").GetValue((int)EcsPhase.TickSimulation);
@@ -299,7 +299,7 @@ namespace EjoyFramework.EcsSampleTests
                 case "despawn": World.RequestDespawn(Entity); break;
                 case "capture-null": Loop.TickCompletedSink = null; break;
                 case "capture-replaced": Loop.TickCompletedSink = new EmptySink(); break;
-                case "clock-config": Replace(Clock, "<TickInterval>k__BackingField", 0.25); break;
+                case "clock-config": Replace(Clock, "<TickIntervalSeconds>k__BackingField", 0.25); break;
             }
             NoChange(CorrectionReason.ScopeChanged);
         }

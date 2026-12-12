@@ -28,9 +28,9 @@ namespace EjoyFramework.GamePlay.Tests.Targeting
             float maxHealth = 100f,
             float threat = 0f,
             int priority = 0,
-            float progress = 0f)
+            float pathProgress = 0f)
         {
-            return new TargetInfo(id, x, y, health, maxHealth, threat, priority, progress);
+            return new TargetInfo(id, x, y, health, maxHealth, threat, priority, pathProgress);
         }
 
         [Test]
@@ -179,9 +179,9 @@ namespace EjoyFramework.GamePlay.Tests.Targeting
             // 塔防约定：进度最大 = 最接近终点 = 队首。
             List<TargetInfo> candidates = new List<TargetInfo>
             {
-                Make(1, progress: 0.2f),
-                Make(2, progress: 0.9f),
-                Make(3, progress: 0.5f),
+                Make(1, pathProgress: 0.2f),
+                Make(2, pathProgress: 0.9f),
+                Make(3, pathProgress: 0.5f),
             };
 
             bool ok = TargetSelector.TrySelect(candidates, 0f, 0f, TargetingStrategy.FirstInProgress, 0f, out TargetInfo best);
@@ -196,9 +196,9 @@ namespace EjoyFramework.GamePlay.Tests.Targeting
             // 塔防约定：进度最小 = 刚出生 = 队尾。
             List<TargetInfo> candidates = new List<TargetInfo>
             {
-                Make(1, progress: 0.2f),
-                Make(2, progress: 0.9f),
-                Make(3, progress: 0.5f),
+                Make(1, pathProgress: 0.2f),
+                Make(2, pathProgress: 0.9f),
+                Make(3, pathProgress: 0.5f),
             };
 
             bool ok = TargetSelector.TrySelect(candidates, 0f, 0f, TargetingStrategy.LastInProgress, 0f, out TargetInfo best);

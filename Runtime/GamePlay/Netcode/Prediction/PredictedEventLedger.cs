@@ -33,7 +33,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
     /// Scope changes require Reset; delayed packets must retain their original scope. Not a durable event log.</summary>
     public sealed class PredictedEventLedger
     {
-        private readonly int ownerThread=Environment.CurrentManagedThreadId;
+        private readonly int m_OwnerThreadId=Environment.CurrentManagedThreadId;
         private readonly PredictionEventId[] pending;
         private int count;
         private PredictionEventScope scope;
@@ -44,7 +44,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         {if(capacity<1||capacity>4096)throw new ArgumentOutOfRangeException(nameof(capacity));pending=new PredictionEventId[capacity];}
         public int Reset(PredictionEventScope next,Span<PredictionEventTransition> output,uint resolvedThrough=0)
         {
-            Owner();if(next.Epoch==0||next.Owner==0||next.Generation==0)throw new ArgumentException("Invalid scope.");
+            EnsureOwnerThread();if(next.Epoch==0||next.Owner==0||next.Generation==0)throw new ArgumentException("Invalid scope.");
             if(scope.Epoch!=0&&scope.Equals(next))throw new ArgumentException("Reset requires a new session or lifetime scope.");
             if(output.Length<count)throw new ArgumentException("Output too small.");
             for(int i=0;i<count;i++)output[i]=new PredictionEventTransition(scope,pending[i],PredictionEventResolution.ScopeReset);
@@ -53,13 +53,13 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         /// <summary>Retracts pending effects and closes the scope, for disconnect/disposal. Reset admits a new scope.</summary>
         public int Close(Span<PredictionEventTransition> output)
         {
-            Owner();if(output.Length<count)throw new ArgumentException("Output too small.");
+            EnsureOwnerThread();if(output.Length<count)throw new ArgumentException("Output too small.");
             for(int i=0;i<count;i++)output[i]=new PredictionEventTransition(scope,pending[i],PredictionEventResolution.ScopeReset);
             int written=count;count=0;open=false;return written;
         }
         public PredictedEventAdmission Predict(PredictionEventScope expected,PredictionEventId id)
         {
-            Owner();if(id.Tick==0)throw new ArgumentException("Invalid event.");
+            EnsureOwnerThread();if(id.Tick==0)throw new ArgumentException("Invalid event.");
             if(!open||!scope.Equals(expected))return PredictedEventAdmission.WrongScope;
             if(id.Tick<=ResolvedThrough)return PredictedEventAdmission.AlreadyResolved;
             if(Find(id)>=0)return PredictedEventAdmission.Duplicate;
@@ -71,7 +71,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         /// Returns -1 for a foreign scope and 0 for an older/duplicate window. Inputs validate before mutation.</summary>
         public int ResolveWindow(PredictionEventScope expected,uint first,uint last,ReadOnlySpan<PredictionEventId> events,Span<PredictionEventTransition> output)
         {
-            Owner();if(!open||!scope.Equals(expected))return -1;
+            EnsureOwnerThread();if(!open||!scope.Equals(expected))return -1;
             if(first==0||last<first||events.Length>pending.Length)throw new ArgumentException("Invalid complete window.");
             if(output.Length<count+events.Length)throw new ArgumentException("Output too small.");
             for(int i=0;i<events.Length;i++)
@@ -97,6 +97,6 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         }
         private int Find(PredictionEventId id){for(int i=0;i<count;i++)if(pending[i].Equals(id))return i;return -1;}
         private void Remove(int index){pending[index]=pending[--count];pending[count]=default;}
-        private void Owner(){if(Environment.CurrentManagedThreadId!=ownerThread)throw new InvalidOperationException("Use the constructing thread.");}
+        private void EnsureOwnerThread(){if(Environment.CurrentManagedThreadId!=m_OwnerThreadId)throw new InvalidOperationException("Use the constructing thread.");}
     }
 }

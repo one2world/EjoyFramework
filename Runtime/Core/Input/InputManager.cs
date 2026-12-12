@@ -32,7 +32,7 @@ namespace EjoyFramework.Core.Input
         public override bool IsModuleConfigured { get { return m_Helper != null; } }
         public override string ConfigurationHint { get { return "InputManager needs IInputHelper — call GameEntry.Input.SetHelper(...) (or the framework's helper-injection) before use."; } }
 
-        public override void Update(float a, float b) { }
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
         public override void Shutdown()
         {
             m_Bindings.Clear();

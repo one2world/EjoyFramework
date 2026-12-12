@@ -101,12 +101,12 @@ namespace EjoyFramework.Core.Benchmarking
             if (frameMs > m_MaxFrame) m_MaxFrame = frameMs;
             if (frameMs > 50f) m_Hitch50++;
             if (frameMs > 100f) m_Hitch100++;
-            m_FrameHist[Bucket(frameMs)]++;
+            m_FrameHist[GetBucketIndex(frameMs)]++;
             if (workMs > 0f)
             {
                 m_WorkFrames++;
                 m_WorkSum += workMs;
-                m_WorkHist[Bucket(workMs)]++;
+                m_WorkHist[GetBucketIndex(workMs)]++;
             }
         }
 
@@ -175,20 +175,20 @@ namespace EjoyFramework.Core.Benchmarking
                 }
             }
 
-            Kv(w, "frames", s.Frames.ToString(CultureInfo.InvariantCulture));
-            Kv(w, "duration_s", s.DurationSeconds.ToString("0.###", CultureInfo.InvariantCulture));
-            Kv(w, "avg_ms", F(s.AvgFrameMs));
-            Kv(w, "p50_ms", F(s.P50FrameMs));
-            Kv(w, "p95_ms", F(s.P95FrameMs));
-            Kv(w, "p99_ms", F(s.P99FrameMs));
-            Kv(w, "max_ms", F(s.MaxFrameMs));
-            Kv(w, "avg_work_ms", F(s.AvgWorkMs));
-            Kv(w, "p95_work_ms", F(s.P95WorkMs));
-            Kv(w, "hitches_50ms", s.Hitches50.ToString(CultureInfo.InvariantCulture));
-            Kv(w, "hitches_100ms", s.Hitches100.ToString(CultureInfo.InvariantCulture));
-            Kv(w, "peak_managed_mb", s.PeakManagedMB.ToString(CultureInfo.InvariantCulture));
-            Kv(w, "peak_total_mb", s.PeakTotalMB.ToString(CultureInfo.InvariantCulture));
-            Kv(w, "peak_gfx_mb", s.PeakGraphicsMB.ToString(CultureInfo.InvariantCulture));
+            WriteMetric(w, "frames", s.Frames.ToString(CultureInfo.InvariantCulture));
+            WriteMetric(w, "duration_s", s.DurationSeconds.ToString("0.###", CultureInfo.InvariantCulture));
+            WriteMetric(w, "avg_ms", FormatMilliseconds(s.AvgFrameMs));
+            WriteMetric(w, "p50_ms", FormatMilliseconds(s.P50FrameMs));
+            WriteMetric(w, "p95_ms", FormatMilliseconds(s.P95FrameMs));
+            WriteMetric(w, "p99_ms", FormatMilliseconds(s.P99FrameMs));
+            WriteMetric(w, "max_ms", FormatMilliseconds(s.MaxFrameMs));
+            WriteMetric(w, "avg_work_ms", FormatMilliseconds(s.AvgWorkMs));
+            WriteMetric(w, "p95_work_ms", FormatMilliseconds(s.P95WorkMs));
+            WriteMetric(w, "hitches_50ms", s.Hitches50.ToString(CultureInfo.InvariantCulture));
+            WriteMetric(w, "hitches_100ms", s.Hitches100.ToString(CultureInfo.InvariantCulture));
+            WriteMetric(w, "peak_managed_mb", s.PeakManagedMB.ToString(CultureInfo.InvariantCulture));
+            WriteMetric(w, "peak_total_mb", s.PeakTotalMB.ToString(CultureInfo.InvariantCulture));
+            WriteMetric(w, "peak_gfx_mb", s.PeakGraphicsMB.ToString(CultureInfo.InvariantCulture));
             for (int i = 0; i < m_Markers.Count; i++)
             {
                 w.Write("marker\t");
@@ -206,7 +206,7 @@ namespace EjoyFramework.Core.Benchmarking
             return sw.ToString();
         }
 
-        private static void Kv(TextWriter w, string key, string value)
+        private static void WriteMetric(TextWriter w, string key, string value)
         {
             w.Write(key);
             w.Write('\t');
@@ -214,12 +214,12 @@ namespace EjoyFramework.Core.Benchmarking
             w.Write('\n');
         }
 
-        private static string F(float v)
+        private static string FormatMilliseconds(float v)
         {
             return v.ToString("0.##", CultureInfo.InvariantCulture);
         }
 
-        private static int Bucket(float ms)
+        private static int GetBucketIndex(float ms)
         {
             int b = (int)(ms * BucketsPerMs);
             return b < 0 ? 0 : b > BucketCount ? BucketCount : b;

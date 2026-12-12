@@ -81,7 +81,7 @@ namespace EjoyFramework.GamePlay.CloudSave
         /// <summary>
         /// 云存档同步为回调驱动，无每帧工作，留空。
         /// </summary>
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
         }
 

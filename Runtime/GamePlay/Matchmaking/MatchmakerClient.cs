@@ -40,7 +40,11 @@ namespace EjoyFramework.GamePlay.Matchmaking
         public string ServerHost { get; }
         public int ServerPort { get; }
 
-        public bool IsValid => !string.IsNullOrEmpty(ServerHost) && ServerPort > 0 && ServerPort <= 65535;
+        /// <summary>检查主机名非空、端口在有效范围内，不检查票据或服务器可达性。</summary>
+        public bool HasValidServerEndpoint => !string.IsNullOrEmpty(ServerHost) && ServerPort > 0 && ServerPort <= 65535;
+
+        [Obsolete("Use HasValidServerEndpoint.")]
+        public bool IsValid => HasValidServerEndpoint;
 
         public MatchAssignment(string ticketId, string matchId, string serverHost, int serverPort)
         {
@@ -113,31 +117,31 @@ namespace EjoyFramework.GamePlay.Matchmaking
     public sealed class MatchmakerClient : IMatchmakerClient, IDisposable
     {
         private readonly IMatchmakerTransport m_Transport;
-        private readonly object m_Gate = new object();
-        private PendingRequest m_Active;
+        private readonly object m_StateLock = new object();
+        private PendingRequest m_ActiveRequest;
         private MatchmakingState m_State = MatchmakingState.Idle;
         private string m_Endpoint;
         private TimeSpan m_DefaultTimeout;
 
-        private enum StopReason { Explicit, Caller, Timeout, Superseded }
+        private enum RequestCancellationReason { Explicit, Caller, Timeout, Superseded }
 
         private sealed class PendingRequest : IDisposable
         {
-            private readonly CancellationTokenSource m_Source = new CancellationTokenSource();
-            private int m_Users = 1;
-            public CancellationToken Token => m_Source.Token;
-            public StopReason Reason { get; private set; }
+            private readonly CancellationTokenSource m_TransportCancellation = new CancellationTokenSource();
+            private int m_ReferenceCount = 1;
+            public CancellationToken Token => m_TransportCancellation.Token;
+            public RequestCancellationReason Reason { get; private set; }
 
             // 在锁内确定唯一的取消原因。锁外通知 transport，允许回调同步完成请求或发起新请求。
-            public void BeginCancellation(StopReason reason)
+            public void BeginCancellation(RequestCancellationReason reason)
             {
                 Reason = reason;
-                Interlocked.Increment(ref m_Users);
+                Interlocked.Increment(ref m_ReferenceCount);
             }
 
             public void SignalCancellation()
             {
-                try { m_Source.Cancel(); }
+                try { m_TransportCancellation.Cancel(); }
                 catch (AggregateException ex)
                 {
                     EjoyFramework.Core.FrameworkLog.Error("Matchmaker cancellation callback failed: {0}", ex);
@@ -150,11 +154,11 @@ namespace EjoyFramework.GamePlay.Matchmaking
 
             private void Release()
             {
-                if (Interlocked.Decrement(ref m_Users) == 0) m_Source.Dispose();
+                if (Interlocked.Decrement(ref m_ReferenceCount) == 0) m_TransportCancellation.Dispose();
             }
         }
 
-        public MatchmakingState State { get { lock (m_Gate) return m_State; } }
+        public MatchmakingState State { get { lock (m_StateLock) return m_State; } }
 
         public string Endpoint
         {
@@ -195,21 +199,21 @@ namespace EjoyFramework.GamePlay.Matchmaking
             using var deadline = new CancellationTokenSource(effectiveTimeout);
             using var current = new PendingRequest();
             PendingRequest previous;
-            lock (m_Gate)
+            lock (m_StateLock)
             {
-                previous = m_Active;
-                previous?.BeginCancellation(StopReason.Superseded);
-                m_Active = current;
+                previous = m_ActiveRequest;
+                previous?.BeginCancellation(RequestCancellationReason.Superseded);
+                m_ActiveRequest = current;
                 m_State = MatchmakingState.Requesting;
             }
 
-            using var callerRegistration = cancellationToken.Register(() => Stop(current, StopReason.Caller));
-            using var timeoutRegistration = deadline.Token.Register(() => Stop(current, StopReason.Timeout));
+            using var callerRegistration = cancellationToken.Register(() => CancelRequest(current, RequestCancellationReason.Caller));
+            using var timeoutRegistration = deadline.Token.Register(() => CancelRequest(current, RequestCancellationReason.Timeout));
             previous?.SignalCancellation();
 
-            lock (m_Gate)
+            lock (m_StateLock)
             {
-                if (m_Active != current) return StoppedResult(current);
+                if (m_ActiveRequest != current) return CreateCancellationResult(current);
                 m_State = MatchmakingState.Searching;
             }
 
@@ -217,7 +221,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             try
             {
                 result = await m_Transport.ExchangeAsync(endpoint, request, current.Token).ConfigureAwait(false);
-                if (result.IsSuccess && !result.Assignment.IsValid)
+                if (result.IsSuccess && !result.Assignment.HasValidServerEndpoint)
                     result = MatchmakingResult.Failure("Matchmaker returned an invalid server assignment.");
             }
             catch (OperationCanceledException)
@@ -230,10 +234,10 @@ namespace EjoyFramework.GamePlay.Matchmaking
             }
 
             // 结果、异常和取消共用同一个提交点，身份检查和状态提交不可分割。
-            lock (m_Gate)
+            lock (m_StateLock)
             {
-                if (m_Active != current) return StoppedResult(current);
-                m_Active = null;
+                if (m_ActiveRequest != current) return CreateCancellationResult(current);
+                m_ActiveRequest = null;
                 m_State = result.IsSuccess ? MatchmakingState.Found
                     : result.IsCancelled ? MatchmakingState.Cancelled : MatchmakingState.Error;
                 return result;
@@ -242,30 +246,30 @@ namespace EjoyFramework.GamePlay.Matchmaking
 
         private MatchmakingResult Reject(string error)
         {
-            lock (m_Gate)
+            lock (m_StateLock)
             {
-                if (m_Active == null) m_State = MatchmakingState.Error;
+                if (m_ActiveRequest == null) m_State = MatchmakingState.Error;
             }
             return MatchmakingResult.Failure(error);
         }
 
-        private static MatchmakingResult StoppedResult(PendingRequest request)
-            => request.Reason == StopReason.Timeout
+        private static MatchmakingResult CreateCancellationResult(PendingRequest request)
+            => request.Reason == RequestCancellationReason.Timeout
                 ? MatchmakingResult.Failure("Matchmaking timed out.")
                 : MatchmakingResult.Cancelled();
 
-        public void Cancel() => Stop(null, StopReason.Explicit);
+        public void Cancel() => CancelRequest(null, RequestCancellationReason.Explicit);
 
-        private void Stop(PendingRequest expected, StopReason reason)
+        private void CancelRequest(PendingRequest expected, RequestCancellationReason reason)
         {
             PendingRequest current;
-            lock (m_Gate)
+            lock (m_StateLock)
             {
-                current = m_Active;
+                current = m_ActiveRequest;
                 if (current == null || (expected != null && current != expected)) return;
                 current.BeginCancellation(reason);
-                m_Active = null;
-                m_State = reason == StopReason.Timeout ? MatchmakingState.Error : MatchmakingState.Cancelled;
+                m_ActiveRequest = null;
+                m_State = reason == RequestCancellationReason.Timeout ? MatchmakingState.Error : MatchmakingState.Cancelled;
             }
             current.SignalCancellation();
         }

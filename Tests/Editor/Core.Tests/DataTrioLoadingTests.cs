@@ -170,7 +170,7 @@ namespace EjoyFramework.Tests
             lm.LoadDictionary("Loc/zh.txt", 0, null);
 
             Assert.AreEqual("Loc/zh.txt", ok);
-            Assert.AreEqual(2, lm.DictionaryCount);
+            Assert.AreEqual(2, lm.EntryCount);
             Assert.AreEqual("hello", lm.GetRawString("greet"));
             Assert.AreEqual("goodbye", lm.GetRawString("bye"));
         }

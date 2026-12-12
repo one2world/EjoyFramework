@@ -100,8 +100,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// 推进一个服务器 tick：构建一份包含所有实体的 <see cref="WorldSnapshot"/>，
         /// 并向每个已连接客户端下发一条 <see cref="SnapshotMessage"/>（携带该客户端专属的已处理输入序号），最后 tick 自增。
         /// </summary>
-        /// <param name="serverTimeSec">当前服务器时间（秒），写入快照作为客户端插值的时间轴。</param>
-        void Tick(double serverTimeSec);
+        /// <param name="serverTimeSeconds">当前服务器时间（秒），写入快照作为客户端插值的时间轴。</param>
+        void Tick(double serverTimeSeconds);
 
         /// <summary>
         /// 查询指定已连接客户端的传输层实时诊断指标（RTT、抖动、丢包率与每秒收发速率）。

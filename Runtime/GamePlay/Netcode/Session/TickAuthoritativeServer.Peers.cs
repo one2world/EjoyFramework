@@ -12,7 +12,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// </summary>
         public TickPeerAuthorizationResult AuthorizePeer(TickPeerHandle handle, in TickInputFrameContext context)
         {
-            RequireOwner(); RequireNotDisposed();
+            EnsureOwnerThread(); RequireNotDisposed();
             if (!m_Started || m_Faulted || m_Starting || m_Terminating || m_TickActive || m_Loop.IsRunning
                 || m_ApplyingRevokes || m_Authorizing || (m_HandlerDepth != 0 && !m_ConnectionNotification))
                 throw new InvalidOperationException("Authorize peers only at an idle owner boundary or connection notification.");
@@ -28,7 +28,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             try
             {
                 var inbox = new TickCommandInbox<TCommand, TCodec>(in context, m_Codec, m_LastCompletedTick,
-                    m_Options.CommandWindow, m_Options.MaxPayloadBits);
+                    m_Options.CommandWindowSize, m_Options.MaxPayloadBits);
                 ThrowLatched();
                 peer.Inbox = inbox;
                 peer.Authorized = true;
@@ -41,7 +41,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>Revocation during simulation is deferred until the complete peer tick batch commits.</summary>
         public bool RevokePeer(TickPeerHandle handle)
         {
-            RequireOwner(); RequireNotDisposed();
+            EnsureOwnerThread(); RequireNotDisposed();
             if (m_Faulted || m_Terminating || m_Authorizing || (m_HandlerDepth != 0 && m_NotificationDepth == 0))
                 throw new InvalidOperationException("Cannot revoke a peer from this callback or terminal state.");
             if (!m_Running && m_NotificationDepth == 0 && !m_ApplyingRevokes) m_World.EnsureEntityCapacity(0);
@@ -61,7 +61,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         /// <summary>Closed-peer diagnostics remain readable until that slot is reused with a new generation.</summary>
         public bool TryGetPeerDiagnostics(TickPeerHandle handle, out TickPeerDiagnostics diagnostics)
         {
-            RequireOwner();
+            EnsureOwnerThread();
             diagnostics = default;
             if (!Matches(handle)) return false;
             ref PeerSlot peer = ref m_Peers[handle.SlotIndex];

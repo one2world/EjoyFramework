@@ -12,12 +12,12 @@ namespace EjoyFramework.Core.Unity
     /// 墙钟帧间隔会被 targetFrameRate / 垂直同步封顶，看不出富余；工作耗时才反映真实负载。
     /// 需 Player Settings 勾选 Frame Timing Stats；不可用时 <see cref="TrySample"/> 返回 false。每帧最多调用一次。
     /// </summary>
-    public sealed class FrameWorkTimeSampler
+    public sealed class FrameWorkloadSampler
     {
         private readonly FrameTiming[] m_Timings = new FrameTiming[1];
         private readonly bool m_Supported;
 
-        public FrameWorkTimeSampler()
+        public FrameWorkloadSampler()
         {
             m_Supported = FrameTimingManager.IsFeatureEnabled();
         }

@@ -80,11 +80,11 @@ namespace EjoyFramework.Core.UI
 
         public int UIGroupCount { get { return m_UIGroups.Count; } }
 
-        public override void Update(float elapseSeconds, float realElapseSeconds)
+        public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             foreach (var kv in m_UIGroups)
             {
-                try { kv.Value.Update(elapseSeconds, realElapseSeconds, ref m_UpdateSnapshotBuffer); }
+                try { kv.Value.Update(deltaTime, unscaledDeltaTime, ref m_UpdateSnapshotBuffer); }
                 catch (Exception ex) { FrameworkLog.Error("UIGroup '{0}' Update threw: {1}", kv.Key, ex); }
             }
         }
@@ -732,7 +732,7 @@ namespace EjoyFramework.Core.UI
                 }
             }
 
-            internal void Update(float elapseSeconds, float realElapseSeconds, ref UIFormState[] snapshotBuffer)
+            internal void Update(float deltaTime, float unscaledDeltaTime, ref UIFormState[] snapshotBuffer)
             {
                 if (m_Pause) return;
                 // 拷贝快照避免 OnUpdate 中调用 CloseUIForm 改链表。
@@ -752,7 +752,7 @@ namespace EjoyFramework.Core.UI
                     for (int j = 0; j < n; j++)
                     {
                         if (snapshotBuffer[j].WasPaused) continue;
-                        try { snapshotBuffer[j].Form.OnUpdate(elapseSeconds, realElapseSeconds); }
+                        try { snapshotBuffer[j].Form.OnUpdate(deltaTime, unscaledDeltaTime); }
                         catch (Exception ex) { FrameworkLog.Error("UIForm '{0}' OnUpdate threw: {1}", snapshotBuffer[j].Form.UIFormAssetName, ex); }
                     }
                 }

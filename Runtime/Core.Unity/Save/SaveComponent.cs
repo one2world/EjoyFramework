@@ -104,7 +104,10 @@ namespace EjoyFramework.Core.Unity
 
         public SaveSlot[] AllSlots => m_SaveManager.GetAllSlots();
         public bool Has(int slotId) => m_SaveManager.HasSlot(slotId);
-        public bool Delete(int slotId) => m_SaveManager.DeleteSlot(slotId);
+        public SaveSlotDeleteResult DeleteSlot(int slotId) => m_SaveManager.DeleteSlot(slotId);
+
+        [System.Obsolete("Use DeleteSlot and inspect SaveSlotDeleteResult.")]
+        public bool Delete(int slotId) => DeleteSlot(slotId) == SaveSlotDeleteResult.Deleted;
         public void DeleteAll() => m_SaveManager.DeleteAllSlots();
 
         public void SetMigrator(SaveMigrator migrator) => m_SaveManager.SetMigrator(migrator);
