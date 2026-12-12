@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `MatchmakerClient` distinguishes cancellation from timeout. Superseded requests return cancellation and cannot overwrite the current search or assignment.
 - Framework shutdown stops the current update phase. Closing a timer manager from a callback also cancels pending callbacks.
 - Pausing a repeating timer inside its callback stops catch-up. Resuming waits one full interval.
 - Dispelled buffs stop dealing damage immediately. Large frames settle periodic effects due before expiry.
