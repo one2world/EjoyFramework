@@ -39,7 +39,10 @@ pub struct SnapQuery {
     /// `"native"`, `"managed"`, `"root"`, or `None` (all)
     pub kind: Option<String>,
     pub type_substr: Option<String>,
+    pub type_exact: Option<String>,
     pub name_substr: Option<String>,
+    pub instance_id_eq: Option<i64>,
+    pub node_id_eq: Option<usize>,
     pub free_tokens: Vec<String>,
     pub shallow_cmp: Option<(NumericOp, u64)>,
     pub retained_cmp: Option<(NumericOp, u64)>,
@@ -149,13 +152,35 @@ impl SnapQuery {
             if tok.eq_ignore_ascii_case("&&") || tok.eq_ignore_ascii_case("and") {
                 continue;
             }
+            if let Some(nid_s) = tok.strip_prefix('#') {
+                if let Ok(nid) = nid_s.trim().parse::<usize>() {
+                    q.node_id_eq = Some(nid);
+                    continue;
+                }
+            }
             if let Some((k, v)) = tok.split_once(':') {
                 let key = k.trim().to_lowercase();
                 let val = v.trim();
                 match key.as_str() {
                     "kind" => q.kind = Some(val.to_lowercase()),
-                    "type" | "class" => q.type_substr = Some(val.to_lowercase()),
+                    "type" | "class" => {
+                        if let Some(ex) = val.strip_prefix('=') {
+                            q.type_exact = Some(ex.trim().to_lowercase());
+                        } else {
+                            q.type_substr = Some(val.to_lowercase());
+                        }
+                    }
                     "name" => q.name_substr = Some(val.to_lowercase()),
+                    "id" | "instance" => {
+                        if let Ok(iid) = val.parse::<i64>() {
+                            q.instance_id_eq = Some(iid);
+                        }
+                    }
+                    "node" => {
+                        if let Ok(nid) = val.trim_start_matches('#').parse::<usize>() {
+                            q.node_id_eq = Some(nid);
+                        }
+                    }
                     "size" | "shallow" => q.shallow_cmp = parse_cmp_expr(val),
                     "retained" | "ret" => q.retained_cmp = parse_cmp_expr(val),
                     "readable" | "rw" => {
@@ -191,6 +216,30 @@ impl SnapQuery {
 }
 
 pub fn execute_snap_query(snap: &AnalyzedSnapshot, query_str: &str) -> SnapQueryReport {
+    let (q, matched, total_shallow_bytes, total_retained_bytes) =
+        execute_snap_query_all_rows(snap, query_str);
+    let total_matched = matched.len();
+    let page_rows: Vec<SnapQueryRow> = matched
+        .into_iter()
+        .skip(q.offset)
+        .take(q.limit)
+        .collect();
+
+    SnapQueryReport {
+        raw_query: query_str.to_string(),
+        total_matched,
+        offset: q.offset,
+        limit: q.limit,
+        total_shallow_bytes,
+        total_retained_bytes,
+        rows: page_rows,
+    }
+}
+
+fn execute_snap_query_all_rows(
+    snap: &AnalyzedSnapshot,
+    query_str: &str,
+) -> (SnapQuery, Vec<SnapQueryRow>, u64, u64) {
     let q = SnapQuery::parse(query_str);
     let mut matched = Vec::new();
     let mut total_shallow_bytes = 0u64;
@@ -199,6 +248,11 @@ pub fn execute_snap_query(snap: &AnalyzedSnapshot, query_str: &str) -> SnapQuery
     for node in &snap.graph.nodes {
         if node.id == snap.graph.virtual_root_id {
             continue;
+        }
+        if let Some(want_nid) = q.node_id_eq {
+            if node.id != want_nid {
+                continue;
+            }
         }
         let shallow = node.shallow_size;
         let retained = snap.dominator.retained_sizes[node.id];
@@ -233,7 +287,7 @@ pub fn execute_snap_query(snap: &AnalyzedSnapshot, query_str: &str) -> SnapQuery
                         b.push("Read/Write".to_string());
                     }
                     if ds {
-                        b.push("DontSave/Persistent".to_string());
+                        b.push("DontSave".to_string());
                     }
                     if n.flags.contains(ObjectFlags::IS_PERSISTENT) {
                         b.push("Persistent".to_string());
@@ -273,6 +327,11 @@ pub fn execute_snap_query(snap: &AnalyzedSnapshot, query_str: &str) -> SnapQuery
                 NodeKind::VirtualRoot => continue,
             };
 
+        if let Some(want_iid) = q.instance_id_eq {
+            if instance_id != Some(want_iid) {
+                continue;
+            }
+        }
         if let Some(ref k) = q.kind {
             if !kind_str.to_lowercase().starts_with(k) {
                 continue;
@@ -299,6 +358,21 @@ pub fn execute_snap_query(snap: &AnalyzedSnapshot, query_str: &str) -> SnapQuery
         let type_low = type_name.to_lowercase();
         let name_low = disp_name.to_lowercase();
 
+        if let Some(ref te) = q.type_exact {
+            let ucls_low = snap
+                .graph
+                .unity_object_class_label(node.id, &snap.raw)
+                .map(|s| s.to_lowercase());
+            let exact_ok = type_low == *te
+                || ucls_low.as_deref() == Some(te.as_str())
+                || ucls_low
+                    .as_deref()
+                    .map(|u| format!("native::{u}") == *te)
+                    .unwrap_or(false);
+            if !exact_ok {
+                continue;
+            }
+        }
         if let Some(ref ts) = q.type_substr {
             if !type_low.contains(ts) {
                 continue;
@@ -351,22 +425,7 @@ pub fn execute_snap_query(snap: &AnalyzedSnapshot, query_str: &str) -> SnapQuery
         }),
     }
 
-    let total_matched = matched.len();
-    let page_rows: Vec<SnapQueryRow> = matched
-        .into_iter()
-        .skip(q.offset)
-        .take(q.limit)
-        .collect();
-
-    SnapQueryReport {
-        raw_query: query_str.to_string(),
-        total_matched,
-        offset: q.offset,
-        limit: q.limit,
-        total_shallow_bytes,
-        total_retained_bytes,
-        rows: page_rows,
-    }
+    (q, matched, total_shallow_bytes, total_retained_bytes)
 }
 
 // ============================================================================
@@ -439,13 +498,91 @@ pub fn compute_merged_backtraces(
     target_filter: &str,
     max_depth: usize,
 ) -> MergedBacktraceReport {
-    let tf_low = target_filter.trim().to_lowercase();
+    let tf_trim = target_filter.trim();
+    let tf_low = tf_trim.to_lowercase();
     let mut targets: Vec<usize> = Vec::new();
 
-    if tf_low == "leaked" || tf_low == "leakshells" {
+    let is_oql_expr = [
+        "kind:",
+        "type:",
+        "class:",
+        "name:",
+        "size:",
+        "shallow:",
+        "retained:",
+        "ret:",
+        "readable:",
+        "rw:",
+        "leaked:",
+        "leakshell:",
+        "dontsave:",
+        "node:",
+    ]
+    .iter()
+    .any(|p| tf_low.contains(p));
+
+    if is_oql_expr {
+        let (_, rows, _, _) = execute_snap_query_all_rows(snap, tf_trim);
+        targets.extend(rows.into_iter().map(|r| r.node_id));
+    } else if tf_low == "leaked" || tf_low == "leakshells" {
         for m in &snap.graph.managed_objects {
             if m.is_leaked_shell {
                 targets.push(snap.graph.managed_to_node[m.index]);
+            }
+        }
+    } else if let Some(nid_s) = tf_trim.strip_prefix('#') {
+        if let Ok(nid) = nid_s.trim().parse::<usize>() {
+            if nid < snap.graph.nodes.len() && nid != snap.graph.virtual_root_id {
+                targets.push(nid);
+            }
+        }
+    } else if let Some(iid_s) = tf_low.strip_prefix("id:") {
+        if let Ok(want_iid) = iid_s.trim().parse::<i64>() {
+            for n in &snap.raw.native_objects {
+                if n.instance_id == want_iid {
+                    targets.push(snap.graph.native_to_node[n.index]);
+                }
+            }
+        }
+    } else if tf_low == "readable" || tf_low == "rw" || tf_low == "readable>64kb" {
+        let min_sz = if tf_low == "readable>64kb" { 64 * 1024 } else { 0 };
+        for n in &snap.raw.native_objects {
+            let rw = matches!(
+                &n.metadata,
+                Some(NativeObjectMeta::Texture2D { is_readable: true, .. })
+                    | Some(NativeObjectMeta::Texture { is_readable: true, .. })
+                    | Some(NativeObjectMeta::Mesh { is_readable: true, .. })
+            );
+            if rw && n.size > min_sz {
+                targets.push(snap.graph.native_to_node[n.index]);
+            }
+        }
+    } else if tf_low == "managed>64kb" {
+        for m in &snap.graph.managed_objects {
+            let nid = snap.graph.managed_to_node[m.index];
+            if snap.dominator.retained_sizes[nid] > 64 * 1024 {
+                targets.push(nid);
+            }
+        }
+    } else if let Some(ex) = tf_low.strip_prefix('=') {
+        let ex = ex.trim();
+        for node in &snap.graph.nodes {
+            if node.id == snap.graph.virtual_root_id {
+                continue;
+            }
+            let tlabel = snap.graph.node_type_label(node.id, &snap.raw).to_lowercase();
+            let ucls = snap
+                .graph
+                .unity_object_class_label(node.id, &snap.raw)
+                .map(|s| s.to_lowercase());
+            if tlabel == ex
+                || ucls.as_deref() == Some(ex)
+                || ucls
+                    .as_deref()
+                    .map(|u| format!("native::{u}") == ex)
+                    .unwrap_or(false)
+            {
+                targets.push(node.id);
             }
         }
     } else {
@@ -625,6 +762,17 @@ pub struct ReadableAssetWasteItem {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DuplicateAssetWasteItem {
+    pub sample_node_id: usize,
+    pub sample_instance_id: i64,
+    pub native_type: String,
+    pub object_name: String,
+    pub copies: usize,
+    pub each_bytes: u64,
+    pub wasted_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemoryWasteReport {
     pub total_wasted_bytes: u64,
     pub duplicate_strings_wasted_bytes: u64,
@@ -633,6 +781,10 @@ pub struct MemoryWasteReport {
     pub readable_assets_wasted_bytes: u64,
     pub duplicate_assets_wasted_bytes: u64,
     pub leaked_shells_retained_bytes: u64,
+    pub total_duplicate_groups_count: usize,
+    pub total_readable_nondup_count: usize,
+    pub total_readable_all_count: usize,
+    pub duplicate_assets: Vec<DuplicateAssetWasteItem>,
     pub duplicate_strings: Vec<DuplicateStringGroup>,
     pub sparse_collections: Vec<SparseCollectionEntry>,
     pub empty_arrays: Vec<EmptyArrayGroup>,
@@ -821,7 +973,31 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
 
     // Read/Write Enabled Native Assets (excluding redundant duplicate copies to prevent double-counting)
     let dups = snap.potential_duplicates();
+    let total_duplicate_groups_count = dups.len();
     let duplicate_assets_wasted_bytes: u64 = dups.iter().map(|d| d.wasted_bytes).sum();
+    let mut iid_to_node: FxHashMap<i64, usize> = FxHashMap::default();
+    for nobj in &snap.raw.native_objects {
+        iid_to_node.insert(nobj.instance_id, snap.graph.native_to_node[nobj.index]);
+    }
+    let mut duplicate_assets: Vec<DuplicateAssetWasteItem> = dups
+        .iter()
+        .take(top_n.max(25))
+        .map(|d| {
+            let sid = d.instance_ids.first().copied().unwrap_or(0);
+            let snid = iid_to_node.get(&sid).copied().unwrap_or(0);
+            DuplicateAssetWasteItem {
+                sample_node_id: snid,
+                sample_instance_id: sid,
+                native_type: d.native_type.clone(),
+                object_name: d.object_name.clone(),
+                copies: d.count,
+                each_bytes: d.each_size,
+                wasted_bytes: d.wasted_bytes,
+            }
+        })
+        .collect();
+    duplicate_assets.sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+
     let mut dup_redundant_ids = FxHashSet::default();
     for d in &dups {
         for &iid in d.instance_ids.iter().skip(1) {
@@ -830,7 +1006,17 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
     }
 
     let mut readable_assets = Vec::new();
+    let mut total_readable_all_count = 0usize;
     for nobj in &snap.raw.native_objects {
+        let is_rw_any = matches!(
+            &nobj.metadata,
+            Some(NativeObjectMeta::Texture2D { is_readable: true, .. })
+                | Some(NativeObjectMeta::Texture { is_readable: true, .. })
+                | Some(NativeObjectMeta::Mesh { is_readable: true, .. })
+        );
+        if is_rw_any {
+            total_readable_all_count += 1;
+        }
         if dup_redundant_ids.contains(&nobj.instance_id) || nobj.size == 0 {
             continue;
         }
@@ -869,6 +1055,7 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
         b.estimated_cpu_copy_bytes
             .cmp(&a.estimated_cpu_copy_bytes)
     });
+    let total_readable_nondup_count = readable_assets.len();
     let readable_assets_wasted_bytes: u64 = readable_assets
         .iter()
         .map(|r| r.estimated_cpu_copy_bytes)
@@ -896,6 +1083,10 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
         readable_assets_wasted_bytes,
         duplicate_assets_wasted_bytes,
         leaked_shells_retained_bytes,
+        total_duplicate_groups_count,
+        total_readable_nondup_count,
+        total_readable_all_count,
+        duplicate_assets,
         duplicate_strings,
         sparse_collections,
         empty_arrays,
@@ -1025,32 +1216,42 @@ pub fn build_virtual_memory_map(snap: &AnalyzedSnapshot) -> VirtualMemoryMapRepo
                 .and_then(|rp| rp.region_resident_bytes(idx, sr.size))
                 .unwrap_or(sr.resident)
                 .min(sr.size);
-            let category = match sr.memory_type {
-                SystemMemoryType::Mapped => "Executable",
-                SystemMemoryType::Device => "Graphics",
-                SystemMemoryType::Private | SystemMemoryType::Shared | SystemMemoryType::Unknown => {
-                    if sr.name.contains("il2cpp")
-                        || sr.name.contains("mono")
-                        || sr.name.contains("[anon:dalvik-")
-                        || sr.name.contains("GC")
-                    {
-                        "Managed"
-                    } else if sr.name.contains("Metal")
-                        || sr.name.contains("IOAccelerator")
-                        || sr.name.contains("vulkan")
-                        || sr.name.contains("kgsl")
-                        || sr.name.starts_with("/dev/")
-                    {
-                        "Graphics"
-                    } else if sr.name.ends_with(".dylib")
-                        || sr.name.ends_with(".so")
-                        || sr.name.contains("__TEXT")
-                    {
-                        "Executable"
-                    } else if sr.name.contains("ALLOC_") || sr.name.contains("MALLOC") || sr.name.contains("Heap") {
-                        "Native"
-                    } else {
-                        "Untracked"
+            let sr_end = sr.address.saturating_add(sr.size);
+            let overlaps_gc_heap = snap
+                .raw
+                .heap_sections
+                .iter()
+                .any(|hs| hs.start_address < sr_end && sr.address < hs.end_address());
+            let category = if overlaps_gc_heap {
+                "Managed"
+            } else {
+                match sr.memory_type {
+                    SystemMemoryType::Mapped => "Executable",
+                    SystemMemoryType::Device => "Graphics",
+                    SystemMemoryType::Private | SystemMemoryType::Shared | SystemMemoryType::Unknown => {
+                        if sr.name.contains("il2cpp")
+                            || sr.name.contains("mono")
+                            || sr.name.contains("[anon:dalvik-")
+                            || sr.name.contains("GC")
+                        {
+                            "Managed"
+                        } else if sr.name.contains("Metal")
+                            || sr.name.contains("IOAccelerator")
+                            || sr.name.contains("vulkan")
+                            || sr.name.contains("kgsl")
+                            || sr.name.starts_with("/dev/")
+                        {
+                            "Graphics"
+                        } else if sr.name.ends_with(".dylib")
+                            || sr.name.ends_with(".so")
+                            || sr.name.contains("__TEXT")
+                        {
+                            "Executable"
+                        } else if sr.name.contains("ALLOC_") || sr.name.contains("MALLOC") || sr.name.contains("Heap") {
+                            "Native"
+                        } else {
+                            "Untracked"
+                        }
                     }
                 }
             };
@@ -1076,6 +1277,29 @@ pub fn build_virtual_memory_map(snap: &AnalyzedSnapshot) -> VirtualMemoryMapRepo
                 },
                 fragmentation_pct: frag,
             });
+        }
+        // If OS regions did not expose GC heap addresses directly, append crawled ManagedHeapSections so Managed VM view is never empty
+        if !blocks.iter().any(|b| b.category == "Managed") {
+            for (i, hs) in snap.raw.heap_sections.iter().enumerate() {
+                let sz = hs.size();
+                if sz == 0 {
+                    continue;
+                }
+                let used = section_live_bytes[i].min(sz);
+                let frag = ((sz.saturating_sub(used)) as f64 / sz as f64) * 100.0;
+                blocks.push(VirtualMemoryBlock {
+                    start_address: hs.start_address,
+                    end_address: hs.end_address(),
+                    start_address_hex: format!("0x{:X}", hs.start_address),
+                    end_address_hex: format!("0x{:X}", hs.end_address()),
+                    reserved_bytes: sz,
+                    used_bytes: used,
+                    resident_bytes: used,
+                    category: "Managed".to_string(),
+                    name: format!("ManagedHeapSection#{i}"),
+                    fragmentation_pct: frag,
+                });
+            }
         }
     } else {
         // Fallback when OS `system_regions` weren't captured: synthesize from `native_regions` + `heap_sections`
@@ -1442,11 +1666,40 @@ pub struct OmemSearchReport {
     pub items: Vec<ObjectSummaryItem>,
 }
 
+pub fn omem_entry_canonical_root_name(e: &crate::object_memory::ObjectMemoryEntry) -> &'static str {
+    match e.kind {
+        ObjectEntryKind::UnityObject => match e.reason {
+            LoadedObjectReason::AssetReferenced
+            | LoadedObjectReason::AssetReferencedByNativeCodeOnly
+            | LoadedObjectReason::AssetDirtyInEditor => "Assets",
+            LoadedObjectReason::SceneObject
+            | LoadedObjectReason::SceneAssetReferenced
+            | LoadedObjectReason::SceneAssetReferencedByNativeCodeOnly => "Scene Memory",
+            LoadedObjectReason::MarkedDontSave => "Not Saved",
+            LoadedObjectReason::BuiltinResources => "Builtin Resources",
+            LoadedObjectReason::NotApplicable | LoadedObjectReason::Unknown(_) => "Other",
+        },
+        _ => "Other",
+    }
+}
+
 /// Full-dataset paginated search across 100% of `.omem` entries (zero silent truncation!).
 pub fn search_object_memory_entries(
     snap: &ObjectMemorySnapshot,
     query: Option<&str>,
     class_exact: Option<&str>,
+    orphans_only: bool,
+    offset: usize,
+    limit: usize,
+) -> OmemSearchReport {
+    search_object_memory_entries_scoped(snap, query, class_exact, None, orphans_only, offset, limit)
+}
+
+pub fn search_object_memory_entries_scoped(
+    snap: &ObjectMemorySnapshot,
+    query: Option<&str>,
+    class_exact: Option<&str>,
+    root_filter: Option<&str>,
     orphans_only: bool,
     offset: usize,
     limit: usize,
@@ -1459,6 +1712,10 @@ pub fn search_object_memory_entries(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase);
+    let root_low = root_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
 
     let mut matched_indices = Vec::new();
     let mut total_matched_bytes = 0u64;
@@ -1466,6 +1723,11 @@ pub fn search_object_memory_entries(
     for e in &snap.entries {
         if e.kind == ObjectEntryKind::GcRootReference && e.byte_size() == 0 {
             continue;
+        }
+        if let Some(ref rl) = root_low {
+            if omem_entry_canonical_root_name(e).to_lowercase() != *rl {
+                continue;
+            }
         }
         if orphans_only {
             let is_orphan = e.kind == ObjectEntryKind::UnityObject

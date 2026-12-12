@@ -636,6 +636,33 @@ impl ObjectGraph {
             }
         }
     }
+
+    /// Disambiguated Unity Object class label matching `build_unity_objects_breakdown`
+    /// (e.g., `"MonoBehaviour (TMPro.TextMeshProUGUI)"` or `"Texture2D"` for Native objects).
+    pub fn unity_object_class_label(&self, node_id: usize, raw: &RawSnapshotData) -> Option<String> {
+        match self.nodes[node_id].kind {
+            NodeKind::NativeObject { native_index } => {
+                let n = &raw.native_objects[native_index];
+                let native_type = raw
+                    .native_types
+                    .get(n.native_type_index)
+                    .map(|t| t.name.as_str())
+                    .unwrap_or("UnknownNativeType");
+                let managed_type = n
+                    .managed_object_index
+                    .and_then(|m_idx| self.managed_objects.get(m_idx))
+                    .and_then(|m| raw.managed_types.get(m.type_index))
+                    .map(|t| t.name.as_str());
+                Some(match (native_type, managed_type) {
+                    ("MonoBehaviour" | "ScriptableObject" | "EditorScriptableObject", Some(mt)) => {
+                        format!("{native_type} ({mt})")
+                    }
+                    _ => native_type.to_string(),
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 fn push_node(nodes: &mut Vec<GraphNode>, kind: NodeKind, shallow_size: u64) -> usize {

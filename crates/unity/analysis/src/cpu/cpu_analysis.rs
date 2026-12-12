@@ -878,11 +878,16 @@ pub fn build_left_heavy_flamegraph(
                     continue;
                 }
 
-                let (_, _, is_wait, is_overhead) = marker_meta(session, s.marker_id);
+                let (_, cat_name, is_wait, is_overhead) = marker_meta(session, s.marker_id);
                 if filter.exclude_wait_and_overhead && (is_wait || is_overhead) {
                     continue;
                 }
-                if let Some(ref pq) = filter.parent_marker {
+                if let Some(ref cq) = filter.category_filter.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                    if !cat_name.to_lowercase().contains(&cq.to_lowercase()) {
+                        continue;
+                    }
+                }
+                if let Some(ref pq) = filter.parent_marker.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
                     let pq_low = pq.to_lowercase();
                     let ok = stack_ids.iter().any(|&id| {
                         session
@@ -1006,7 +1011,12 @@ pub fn build_sandwich_view(
     focus_query: &str,
 ) -> SandwichReport {
     let frames = select_frames(session, filter);
-    let q_low = focus_query.trim().to_lowercase();
+    let cleaned_focus = focus_query
+        .trim()
+        .strip_suffix("-> GC.Alloc")
+        .unwrap_or(focus_query)
+        .trim();
+    let q_low = cleaned_focus.to_lowercase();
 
     // Prefer exact case-insensitive marker match if one exists, otherwise substring match
     let exact_ids: rustc_hash::FxHashSet<u32> = session
@@ -1039,6 +1049,8 @@ pub fn build_sandwich_view(
 
     // Immediate caller -> (calls, total_ns_contributed, self_ns_contributed, gc_bytes)
     let mut caller_acc: FxHashMap<u32, (usize, u64, u64, u64)> = FxHashMap::default();
+    // Root-depth entries (no parent marker on thread stack): thread_id -> (calls, total_ns, self_ns, gc_bytes)
+    let mut root_caller_acc: FxHashMap<u64, (usize, u64, u64, u64)> = FxHashMap::default();
     // Immediate callee -> (calls, total_ns_inside_focus, self_ns_inside_focus, gc_bytes)
     let mut callee_acc: FxHashMap<u32, (usize, u64, u64, u64)> = FxHashMap::default();
 
@@ -1068,6 +1080,12 @@ pub fn build_sandwich_view(
                             c.1 = c.1.saturating_add(s.duration_ns);
                             c.2 = c.2.saturating_add(s.self_ns());
                             c.3 = c.3.saturating_add(s.gc_alloc_bytes);
+                        } else {
+                            let rc = root_caller_acc.entry(tid).or_insert((0, 0, 0, 0));
+                            rc.0 += 1;
+                            rc.1 = rc.1.saturating_add(s.duration_ns);
+                            rc.2 = rc.2.saturating_add(s.self_ns());
+                            rc.3 = rc.3.saturating_add(s.gc_alloc_bytes);
                         }
                     }
                     focus_self_ns = focus_self_ns.saturating_add(s.self_ns());
@@ -1107,6 +1125,29 @@ pub fn build_sandwich_view(
             }
         })
         .collect();
+    for (tid, (calls, tns, sns, gcb)) in root_caller_acc {
+        let tname = session
+            .threads
+            .get(&tid)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| {
+                if tid == session.header.main_thread_id {
+                    "Main Thread".to_string()
+                } else {
+                    format!("Thread 0x{tid:X}")
+                }
+            });
+        let tms = tns as f64 / 1_000_000.0;
+        callers.push(SandwichPeerRow {
+            marker_name: format!("<Root: {tname}>"),
+            category_name: "ThreadRoot".to_string(),
+            calls,
+            total_ms: tms,
+            self_ms: sns as f64 / 1_000_000.0,
+            share_pct: ((tms / denom) * 100.0).min(100.0),
+            gc_alloc_bytes: gcb,
+        });
+    }
     callers.sort_by(|a, b| {
         b.total_ms
             .partial_cmp(&a.total_ms)
@@ -1139,7 +1180,7 @@ pub fn build_sandwich_view(
 
     let fcnt = frames.len().max(1);
     SandwichReport {
-        focus_query: focus_query.to_string(),
+        focus_query: cleaned_focus.to_string(),
         matched_markers: matched_names,
         frame_count: frames.len(),
         total_ms,

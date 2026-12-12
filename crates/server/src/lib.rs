@@ -20,11 +20,11 @@ use unity_analysis::multi_compare::{
     detect_scene_unload_leaks_omem, detect_scene_unload_leaks_snap,
 };
 use unity_analysis::object_memory::{diff_object_memory, ObjectMemorySnapshot};
-use unity_analysis::profiler::CpuProfileSession;
+use unity_analysis::profiler::{analyze_cpu_profile_frames, CpuProfileSession};
 use unity_analysis::snap_deep::{
     audit_memory_waste, build_object_memory_deep_report, build_virtual_memory_map,
     compute_merged_backtraces, execute_snap_query, inspect_object_memory_entry,
-    search_object_memory_entries,
+    search_object_memory_entries_scoped,
 };
 use unity_analysis::store::{
     compute_format_trends, compute_historical_trends, evaluate_budget_gate, IngestMetaInput,
@@ -210,7 +210,13 @@ pub fn start_server_background(config: ServerConfig) -> Result<RunningServerHand
     let local_addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
 
-    let lifetime_store = LifetimeTraceStore::open_or_init(&config.data_dir)?;
+    let mut lifetime_store = LifetimeTraceStore::open_or_init(&config.data_dir)?;
+    if let Some(ref scan_dir) = config.auto_scan_dir {
+        let alt_cnt = lifetime_store.auto_import_loose_archives(scan_dir);
+        if alt_cnt > 0 {
+            eprintln!("Auto-imported {alt_cnt} .alt archive(s) from {}", scan_dir.display());
+        }
+    }
     let state = Arc::new(SharedAppState {
         repo,
         auto_scan_dir: config.auto_scan_dir,
@@ -271,7 +277,13 @@ pub fn run_server_blocking(config: ServerConfig) -> Result<()> {
     eprintln!("  Press Ctrl+C to stop.");
     eprintln!("========================================================================");
 
-    let lifetime_store = LifetimeTraceStore::open_or_init(&config.data_dir)?;
+    let mut lifetime_store = LifetimeTraceStore::open_or_init(&config.data_dir)?;
+    if let Some(ref scan_dir) = config.auto_scan_dir {
+        let alt_cnt = lifetime_store.auto_import_loose_archives(scan_dir);
+        if alt_cnt > 0 {
+            eprintln!("Auto-imported {alt_cnt} .alt archive(s) from {}", scan_dir.display());
+        }
+    }
     let state = Arc::new(SharedAppState {
         repo,
         auto_scan_dir: config.auto_scan_dir,
@@ -1077,16 +1089,28 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
             let sess = state.load_raw(id)?;
             let filter = build_cpu_filter_from_query(&req.query)?;
             let deep = analyze_cpu_deep(&sess, &filter);
-            let legacy_adv = sess.analyze(25);
+            let selected_frames: Vec<_> = sess
+                .frames
+                .iter()
+                .filter(|f| {
+                    f.frame_index >= deep.distribution.frame_start_index
+                        && f.frame_index <= deep.distribution.frame_end_index
+                })
+                .collect();
+            let slice_adv = if selected_frames.is_empty() {
+                sess.analyze(25)
+            } else {
+                analyze_cpu_profile_frames(&sess, &selected_frames, 25)
+            };
             json_ok(&json!({
                 "deep": deep,
-                "bottleneck_zh": legacy_adv.bottleneck_summary_zh,
-                "bottleneck_en": legacy_adv.bottleneck_summary_en,
-                "health_score": legacy_adv.health_score,
-                "recommendations": legacy_adv.recommendations,
-                "gc_hotspots": legacy_adv.gc_alloc_hotspots,
-                "threads": legacy_adv.thread_summaries,
-                "worst_frames": legacy_adv.worst_frames,
+                "bottleneck_zh": slice_adv.bottleneck_summary_zh,
+                "bottleneck_en": slice_adv.bottleneck_summary_en,
+                "health_score": slice_adv.health_score,
+                "recommendations": slice_adv.recommendations,
+                "gc_hotspots": slice_adv.gc_alloc_hotspots,
+                "threads": slice_adv.thread_summaries,
+                "worst_frames": slice_adv.worst_frames,
             }))
         }
 
@@ -1123,10 +1147,12 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
             let omem = state.load_omem(id)?;
             let report = omem.analyze();
             let deep = build_object_memory_deep_report(&omem, 60);
+            let tracked_entries: usize = deep.canonical_roots.iter().map(|r| r.count).sum();
             json_ok(&json!({
                 "report": report,
                 "deep": deep,
-                "total_entries": omem.entries.len(),
+                "total_entries": tracked_entries,
+                "raw_entries_with_gcroots": omem.entries.len(),
                 "total_references": omem.referenced_indices.len(),
             }))
         }
@@ -1136,6 +1162,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
             let omem = state.load_omem(id)?;
             let q = req.query.get("q").map(|s| s.as_str());
             let cls = req.query.get("class").map(|s| s.as_str());
+            let root = req.query.get("root").map(|s| s.as_str());
             let orphans = req
                 .query
                 .get("orphans")
@@ -1150,7 +1177,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 .get("limit")
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(150);
-            let res = search_object_memory_entries(&omem, q, cls, orphans, offset, limit);
+            let res = search_object_memory_entries_scoped(&omem, q, cls, root, orphans, offset, limit);
             json_ok(&res)
         }
 
@@ -1467,7 +1494,10 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
 
         // ---------------- Asset Lifetime Tracker (`.alt`) Endpoints ----------------
         ("GET", "/api/lifetime/sessions") => {
-            let store = state.lifetime_store.lock().unwrap();
+            let mut store = state.lifetime_store.lock().unwrap();
+            if let Some(ref sd) = state.auto_scan_dir {
+                let _ = store.auto_import_loose_archives(sd);
+            }
             let sessions = store.list_sessions()?;
             let mut agents: Vec<_> = store.agents.values().cloned().collect();
             agents.sort_by(|a, b| b.last_heartbeat_utc.cmp(&a.last_heartbeat_utc));

@@ -148,6 +148,44 @@ impl LifetimeTraceStore {
         Ok(out)
     }
 
+    /// Auto-imports loose `*.alt.json` portable archives from `scan_dir` if their `session_id` isn't already stored.
+    pub fn auto_import_loose_archives<P: AsRef<Path>>(&mut self, scan_dir: P) -> usize {
+        let dir = scan_dir.as_ref();
+        if !dir.is_dir() {
+            return 0;
+        }
+        let existing: rustc_hash::FxHashSet<String> = self
+            .list_sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.session_id)
+            .collect();
+        let mut imported = 0usize;
+        if let Ok(entries) = fs::read_dir(dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                let fname = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if !p.is_file() || (!fname.ends_with(".alt.json") && !fname.ends_with(".alt")) {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&p) {
+                    if let Ok(arch) = serde_json::from_slice::<PortableLifetimeArchive>(&bytes) {
+                        if !existing.contains(&arch.manifest.session_id) {
+                            if self.import_portable_archive_bytes(&bytes).is_ok() {
+                                imported += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        imported
+    }
+
     pub fn register_or_heartbeat(
         &mut self,
         mut info: ConnectedLifetimeAgent,

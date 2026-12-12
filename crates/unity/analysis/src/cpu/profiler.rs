@@ -1563,13 +1563,22 @@ fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
 }
 
 pub fn analyze_cpu_profile(session: &CpuProfileSession, top_n: usize) -> CpuProfileReport {
-    let fcnt = session.frames.len().max(1);
-    let mut frame_ms_list: Vec<f64> = session.frames.iter().map(|f| f.frame_ms()).collect();
+    let refs: Vec<&ProfilerFrame> = session.frames.iter().collect();
+    analyze_cpu_profile_frames(session, &refs, top_n)
+}
+
+pub fn analyze_cpu_profile_frames(
+    session: &CpuProfileSession,
+    frames: &[&ProfilerFrame],
+    top_n: usize,
+) -> CpuProfileReport {
+    let fcnt = frames.len().max(1);
+    let mut frame_ms_list: Vec<f64> = frames.iter().map(|f| f.frame_ms()).collect();
     let total_duration_ms: f64 = frame_ms_list.iter().sum();
-    let avg_frame_ms = if session.frames.is_empty() {
+    let avg_frame_ms = if frames.is_empty() {
         0.0
     } else {
-        total_duration_ms / session.frames.len() as f64
+        total_duration_ms / frames.len() as f64
     };
     let avg_fps = if avg_frame_ms > 0.001 {
         1000.0 / avg_frame_ms
@@ -1582,33 +1591,29 @@ pub fn analyze_cpu_profile(session: &CpuProfileSession, top_n: usize) -> CpuProf
     let p90_frame_ms = percentile_sorted(&frame_ms_list, 0.90);
     let p95_frame_ms = percentile_sorted(&frame_ms_list, 0.95);
     let p99_frame_ms = percentile_sorted(&frame_ms_list, 0.99);
-    let (max_frame_index, max_frame_ms) = session
-        .frames
+    let (max_frame_index, max_frame_ms) = frames
         .iter()
         .max_by_key(|f| f.duration_ns)
         .map(|f| (f.frame_index, f.frame_ms()))
         .unwrap_or((0, 0.0));
 
-    let avg_main_thread_busy_ms = session
-        .frames
+    let avg_main_thread_busy_ms = frames
         .iter()
         .map(|f| f.main_thread_busy_ns as f64 / 1_000_000.0)
         .sum::<f64>()
         / fcnt as f64;
-    let avg_main_thread_wait_ms = session
-        .frames
+    let avg_main_thread_wait_ms = frames
         .iter()
         .map(|f| f.main_thread_wait_ns as f64 / 1_000_000.0)
         .sum::<f64>()
         / fcnt as f64;
-    let avg_render_thread_busy_ms = session
-        .frames
+    let avg_render_thread_busy_ms = frames
         .iter()
         .map(|f| f.render_thread_busy_ns as f64 / 1_000_000.0)
         .sum::<f64>()
         / fcnt as f64;
 
-    let total_gc_alloc_bytes: u64 = session.frames.iter().map(|f| f.gc_alloc_bytes).sum();
+    let total_gc_alloc_bytes: u64 = frames.iter().map(|f| f.gc_alloc_bytes).sum();
     let avg_gc_alloc_bytes_per_frame = total_gc_alloc_bytes / fcnt as u64;
 
     // Per-thread utilization
@@ -1618,7 +1623,7 @@ pub fn analyze_cpu_profile(session: &CpuProfileSession, top_n: usize) -> CpuProf
     // GC alloc attribution by responsible marker name: (count, total_bytes, max_bytes)
     let mut gc_by_marker: HashMap<String, (usize, u64, u64)> = HashMap::new();
 
-    for f in &session.frames {
+    for f in frames {
         for (&tid, ts) in &f.threads {
             let t_entry = thread_acc.entry(tid).or_insert((0, 0, 0, 0, 0));
             t_entry.0 += ts.active_root_ns;
@@ -1754,7 +1759,7 @@ pub fn analyze_cpu_profile(session: &CpuProfileSession, top_n: usize) -> CpuProf
     // so iterating `samples.iter().rev()` visits every parent right before its children in exact pre-order!
     let mut tree_acc: HashMap<String, (usize, usize, u64, u64, u64)> = HashMap::new();
     let main_tid = session.header.main_thread_id;
-    for f in &session.frames {
+    for f in frames {
         if let Some(mt) = f.threads.get(&main_tid) {
             let mut path_stack: Vec<&str> = Vec::with_capacity(16);
             for s in mt.samples.iter().rev() {
@@ -1814,7 +1819,7 @@ pub fn analyze_cpu_profile(session: &CpuProfileSession, top_n: usize) -> CpuProf
     gc_alloc_hotspots.truncate(top_n.max(10));
 
     // Worst spike frames
-    let mut frames_sorted_desc: Vec<&ProfilerFrame> = session.frames.iter().collect();
+    let mut frames_sorted_desc: Vec<&ProfilerFrame> = frames.to_vec();
     frames_sorted_desc.sort_by(|a, b| b.duration_ns.cmp(&a.duration_ns));
     let worst_frames: Vec<FrameSpikeEntry> = frames_sorted_desc
         .into_iter()
@@ -1851,8 +1856,7 @@ pub fn analyze_cpu_profile(session: &CpuProfileSession, top_n: usize) -> CpuProf
         })
         .collect();
 
-    let frame_series_ms: Vec<(u32, f64)> = session
-        .frames
+    let frame_series_ms: Vec<(u32, f64)> = frames
         .iter()
         .map(|f| (f.frame_index, f.frame_ms()))
         .collect();
@@ -2109,7 +2113,7 @@ pub fn analyze_cpu_profile(session: &CpuProfileSession, top_n: usize) -> CpuProf
         source_name: session.source_name.clone(),
         unity_version: session.header.unity_version.clone(),
         platform: session.header.platform_name.clone(),
-        frame_count: session.frames.len(),
+        frame_count: frames.len(),
         total_duration_ms,
         avg_fps,
         avg_frame_ms,

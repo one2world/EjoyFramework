@@ -218,7 +218,7 @@ pub fn query_overview(
         peak_unique_alloc_seq: peak_seq,
         peak_unique_alloc_bytes: peak_bytes,
         timeline_buckets: buckets,
-        markers: st.markers.clone(),
+        markers: session.state_at(None).markers,
     }
 }
 
@@ -365,6 +365,7 @@ pub struct WhyNotUnloadedVerdict {
     pub summary_en: String,
     pub blocking_evidences: Vec<String>,
     pub next_investigation_zh: String,
+    pub next_investigation_en: String,
 }
 
 pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> WhyNotUnloadedVerdict {
@@ -402,6 +403,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
                     .map(|a| format!("Alloc#{} {:?} ({} B)", a.allocation_id, a.domain, a.bytes))
                     .collect(),
                 next_investigation_zh: "排查 GPU Fence 延迟回收、共享纹理解包缓存或自定义原生内存池复用。".to_string(),
+                next_investigation_en: "Inspect GPU fence deferred release, shared texture upload cache, or custom native pool reuse.".to_string(),
             };
         }
         return WhyNotUnloadedVerdict {
@@ -410,6 +412,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
             summary_en: "Object and bound allocations unloaded cleanly.".to_string(),
             blocking_evidences: Vec::new(),
             next_investigation_zh: "无需操作。".to_string(),
+            next_investigation_en: "No action required.".to_string(),
         };
     }
 
@@ -439,6 +442,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
             summary_en: format!("Held by {} active business Lease(s)", direct_leases.len()),
             blocking_evidences: paths.into_iter().map(|p| p.join(" ")).collect(),
             next_investigation_zh: "核查上述根 Owner 是否已退出业务阶段但漏调 Release（尤其是已 Closed 的 Owner）。".to_string(),
+            next_investigation_en: "Verify whether any root Owner above already exited its lifecycle without calling Release (especially Closed Owners).".to_string(),
         };
     }
 
@@ -452,6 +456,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
             summary_en: "No direct business lease, but retained via pool, dependency chain, or bundle".to_string(),
             blocking_evidences: paths.into_iter().map(|p| p.join(" ")).collect(),
             next_investigation_zh: "检查对象池清理时机、共享贴图/材质跨系统共持或 AssetBundle 容器释放策略。".to_string(),
+            next_investigation_en: "Check object-pool purge timing, cross-system shared material/texture holds, or AssetBundle unload policy.".to_string(),
         };
     }
 
@@ -473,6 +478,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
                         b.closed_seq.unwrap_or(0)
                     )],
                     next_investigation_zh: "触发 Resources.UnloadUnusedAssets() 或改为引用清零后使用 Unload(true)。".to_string(),
+                    next_investigation_en: "Call Resources.UnloadUnusedAssets() or switch to Unload(true) once active references drop to zero.".to_string(),
                 };
             }
         }
@@ -489,6 +495,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
                 obj.destroy_requested_seq.unwrap_or(0)
             )],
             next_investigation_zh: "跟进后续帧引擎原生 ObjectDestroyed 事件及异步上传管线状态。".to_string(),
+            next_investigation_en: "Follow subsequent frame ObjectDestroyed events and async GPU upload pipeline state.".to_string(),
         };
     }
 
@@ -507,6 +514,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
                 obj.unload_policy
             )],
             next_investigation_zh: "属于延迟卸载缓存窗口或尚未到达切场景 UnloadUnusedAssets 触发点。".to_string(),
+            next_investigation_en: "Within deferred-unload cache window or awaiting scene-transition UnloadUnusedAssets.".to_string(),
         };
     }
 
@@ -519,6 +527,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
             .map(|r| format!("{} ({})", r.name, r.owner_type))
             .collect(),
         next_investigation_zh: "结合 Memory Snapshot (.snap) 抓取此刻托管/原生根引用链做交叉取证。".to_string(),
+        next_investigation_en: "Capture a Memory Snapshot (.snap) at this point to cross-verify Managed/Native GC root chains.".to_string(),
     }
 }
 
@@ -562,6 +571,7 @@ pub struct AssetDetailReport {
     pub memory_bindings: Vec<(EdgeIntervalRecord, Option<AllocationRecord>)>,
     pub related_operations: Vec<OperationRecord>,
     pub coverage_notes: Vec<String>,
+    pub entity_names: FxHashMap<String, String>,
 }
 
 pub fn query_assets(
@@ -706,7 +716,11 @@ pub fn query_asset_detail(
             && e.target_id == runtime_id
             && e.semantic.is_holding_edge()
         {
-            if e.is_active_at(st.as_of_seq) {
+            let src_alive = match e.source_kind {
+                GraphNodeKind::Asset => st.objects.get(&e.source_id).map_or(false, |a| a.is_alive()),
+                _ => true,
+            };
+            if obj.is_alive() && src_alive && e.state == HoldState::Active && e.is_active_at(st.as_of_seq) {
                 current_incoming_holds.push(e.clone());
             }
             historical_holds.push(e.clone());
@@ -748,6 +762,18 @@ pub fn query_asset_detail(
 
     let why_not_unloaded = explain_why_not_unloaded(&st, &obj);
 
+    let mut entity_names: FxHashMap<String, String> = FxHashMap::default();
+    for o in st.owners.values() {
+        entity_names.insert(format!("Owner:{}", o.owner_id), o.name.clone());
+    }
+    for a in st.objects.values() {
+        entity_names.insert(format!("Asset:{}", a.runtime_id), a.name.clone());
+        entity_names.insert(format!("RuntimeAsset:{}", a.runtime_id), a.name.clone());
+    }
+    for b in st.bundles.values() {
+        entity_names.insert(format!("Bundle:{}", b.bundle_id), b.bundle_name.clone());
+    }
+
     Some(AssetDetailReport {
         as_of_seq: st.as_of_seq,
         as_of_time_ms: st.as_of_time_ms,
@@ -764,6 +790,7 @@ pub fn query_asset_detail(
         memory_bindings,
         related_operations,
         coverage_notes,
+        entity_names,
     })
 }
 
@@ -1123,6 +1150,7 @@ pub struct PreloadAssetRow {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreloadAuditReport {
     pub experimental_sync_mode_warning_zh: String,
+    pub experimental_sync_mode_warning_en: String,
     pub total_preloaded_assets: usize,
     pub claimed_count: usize,
     pub unclaimed_count: usize,
@@ -1273,6 +1301,9 @@ pub fn analyze_preloads(
         experimental_sync_mode_warning_zh:
             "口径说明：同步加载前提下的追踪会话仅用于定位首次加载因果、持有阻塞路径与独占预加载驻留成本 (MiB·s)，不可用于评价正常异步模式下的帧卡顿或自动推荐预加载 Deadline。"
                 .to_string(),
+        experimental_sync_mode_warning_en:
+            "Scope Note: Sessions recorded under forced synchronous loading are strictly for first-load causality, retention blockers, and exclusive preload residency cost (MiB·s) — do not use them to judge async frame hitches or auto-tune preload deadlines."
+                .to_string(),
         total_preloaded_assets: rows.len(),
         claimed_count,
         unclaimed_count,
@@ -1293,9 +1324,11 @@ pub struct LifetimeDiagnosticItem {
     pub target_runtime_id: Option<Id64>,
     pub target_owner_id: Option<Id64>,
     pub title_zh: String,
+    pub title_en: String,
     pub evidence: String,
     pub estimated_impact_bytes: u64,
     pub recommendation_zh: String,
+    pub recommendation_en: String,
 }
 
 pub fn run_diagnostics(
@@ -1334,6 +1367,11 @@ pub fn run_diagnostics(
                     owner.name,
                     leaked_edges.len()
                 ),
+                title_en: format!(
+                    "Ended owner '{}' still holds {} unreleased Lease(s)",
+                    owner.name,
+                    leaked_edges.len()
+                ),
                 evidence: format!(
                     "OwnerClosed at seq={}, active edgeIds=[{}]",
                     owner.closed_seq.unwrap_or(0),
@@ -1346,6 +1384,7 @@ pub fn run_diagnostics(
                 ),
                 estimated_impact_bytes: sim.estimated_reclaimable_bytes,
                 recommendation_zh: "在业务作用域销毁生命周期（OnClose / OnDestroy）核对句柄并补齐 ReleaseHold。".to_string(),
+                recommendation_en: "Audit handles during Owner teardown (OnClose / OnDestroy) and ensure ReleaseHold is called.".to_string(),
             });
         }
     }
@@ -1373,6 +1412,12 @@ pub fn run_diagnostics(
                     cid,
                     group.len()
                 ),
+                title_en: format!(
+                    "Asset '{}' (ContentId={}) has {} concurrent live runtime copies",
+                    group[0].name,
+                    cid,
+                    group.len()
+                ),
                 evidence: format!(
                     "runtimeIds=[{}]",
                     group
@@ -1383,6 +1428,7 @@ pub fn run_diagnostics(
                 ),
                 estimated_impact_bytes: dup_bytes,
                 recommendation_zh: "排查 Bundle.Unload(false) 后重载或绕过统一缓存的直接 Instantiate/Load。".to_string(),
+                recommendation_en: "Check for Bundle.Unload(false) followed by reload, or direct Load/Instantiate bypassing the asset cache.".to_string(),
             });
         }
     }
@@ -1405,6 +1451,11 @@ pub fn run_diagnostics(
                     b.bundle_name,
                     stranded.len()
                 ),
+                title_en: format!(
+                    "Bundle '{}' closed via Unload(false), stranding {} live member asset(s)",
+                    b.bundle_name,
+                    stranded.len()
+                ),
                 evidence: format!(
                     "BundleClosed(false) at seq={}, sample runtimeId={}",
                     b.closed_seq.unwrap_or(0),
@@ -1412,6 +1463,7 @@ pub fn run_diagnostics(
                 ),
                 estimated_impact_bytes: stranded.iter().map(|o| o.total_estimated_bytes()).sum(),
                 recommendation_zh: "若后续再次加载同名 Bundle 将造成双份纹理/网格驻留；建议统一由引用计数归零后执行 Unload(true)。".to_string(),
+                recommendation_en: "Reloading this bundle later will duplicate textures/meshes; prefer ref-counted Unload(true) once holds reach zero.".to_string(),
             });
         }
     }
@@ -1433,6 +1485,10 @@ pub fn run_diagnostics(
                     "预加载资源 '{}' 状态={}，独占提前驻留成本 {:.1} MiB·s",
                     pr.name, pr.claim_status, pr.exclusive_preload_mib_seconds
                 ),
+                title_en: format!(
+                    "Preloaded asset '{}' status={}, exclusive residency cost {:.1} MiB·s",
+                    pr.name, pr.claim_status, pr.exclusive_preload_mib_seconds
+                ),
                 evidence: format!(
                     "PreloadOwner={}, Ready={:.0}ms, FirstDemand={}",
                     pr.preload_owner,
@@ -1443,6 +1499,7 @@ pub fn run_diagnostics(
                 ),
                 estimated_impact_bytes: pr.attributed_bytes,
                 recommendation_zh: "评估推迟预加载时机或改为进入前置阶段按需加载，并在正常异步构建中复验帧耗时。".to_string(),
+                recommendation_en: "Consider deferring preload timing or switching to on-demand loading, then verify frame times in an async build.".to_string(),
             });
         }
     }
@@ -1455,9 +1512,11 @@ pub fn run_diagnostics(
             target_runtime_id: None,
             target_owner_id: None,
             title_zh: format!("检测到同步加载前提违例 ({:?}): {}", v.status, v.asset_key),
+            title_en: format!("Sync-loading prerequisite violation ({:?}): {}", v.status, v.asset_key),
             evidence: format!("seq={}, detail={}", v.seq, v.detail),
             estimated_impact_bytes: 0,
             recommendation_zh: "接入方需将该冷加载路径收口至同步模式，或显式登记为异步边界例外。".to_string(),
+            recommendation_en: "Route this cold-load path through synchronous mode during tracing, or register it as an explicit async boundary.".to_string(),
         });
     }
 
