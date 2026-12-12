@@ -34,7 +34,8 @@ namespace EjoyFramework.Core.Timer
         int AddTimer(float delaySeconds, Action onComplete, bool useUnscaledTime = false);
 
         /// <summary>
-        /// 增加一个重复定时器，每隔指定间隔触发一次。
+        /// 增加一个重复定时器，每隔指定间隔触发一次。每次 Update 最多补发 1024 次，剩余次数延后。
+        /// 回调内暂停会结束本轮补发，恢复后从完整间隔开始计时。
         /// </summary>
         /// <param name="intervalSeconds">触发间隔秒数。</param>
         /// <param name="onTick">每次触发回调。</param>

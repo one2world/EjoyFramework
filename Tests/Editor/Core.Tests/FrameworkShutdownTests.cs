@@ -116,6 +116,39 @@ namespace EjoyFramework.Tests
             s_ShutdownLog.Clear();
         }
 
+        private sealed class StopModule : FrameworkModule
+        {
+            public override int Priority => 100;
+            public override void Update(float a, float b) => Framework.Shutdown();
+            public override void LateUpdate(float a, float b) => Framework.Shutdown();
+            public override void FixedUpdate(float a, float b) => Framework.Shutdown();
+            public override void Shutdown() { }
+        }
+
+        [TestCase(nameof(Framework.Update))]
+        [TestCase(nameof(Framework.LateUpdate))]
+        [TestCase(nameof(Framework.FixedUpdate))]
+        public void ShutdownDuringUpdate_DoesNotTickClosedModules(string phase)
+        {
+            int hits = 0;
+            Framework.RegisterModule(new StopModule());
+            Framework.RegisterModule(new UpdateProbe(() => hits++));
+            if (phase == nameof(Framework.LateUpdate)) Framework.LateUpdate(1, 1);
+            else if (phase == nameof(Framework.FixedUpdate)) Framework.FixedUpdate(1, 1);
+            else Framework.Update(1, 1);
+            Assert.AreEqual(0, hits);
+        }
+
+        private sealed class UpdateProbe : FrameworkModule
+        {
+            private readonly System.Action m_Callback;
+            public UpdateProbe(System.Action callback) => m_Callback = callback;
+            public override void Update(float a, float b) => m_Callback();
+            public override void LateUpdate(float a, float b) => m_Callback();
+            public override void FixedUpdate(float a, float b) => m_Callback();
+            public override void Shutdown() { }
+        }
+
         [Test]
         public void Shutdown_LowPriorityFirst_HighPriorityLast()
         {

@@ -29,6 +29,69 @@ namespace EjoyFramework.GamePlay.Tests
             public void ApplyHeal(int amount, IBattleEntity healer) { CurrentHp += amount; }
         }
 
+        [TestCase(3f, 90)]
+        [TestCase(3.5f, 85)]
+        public void LargeFrame_OnlySettlesTicksBeforeExpiry(float duration, int expectedHp)
+        {
+            var bm = new BuffManager();
+            var victim = new CallbackEntity();
+            bm.RegisterBuff(new BuffDef { BuffId = 1, Kind = BuffKind.DOT, DurationSeconds = duration,
+                TickIntervalSeconds = 1, TickAmount = 5 });
+            bm.ApplyBuff(victim, 1, null);
+            bm.Update(5, 5);
+            Assert.AreEqual(expectedHp, victim.CurrentHp);
+            Assert.IsFalse(bm.HasBuff(victim, 1));
+        }
+
+        [Test]
+        public void RefreshDuringDamage_CancelsPendingExpiry()
+        {
+            var bm = new BuffManager();
+            var victim = new CallbackEntity();
+            bm.RegisterBuff(new BuffDef { BuffId = 1, DurationSeconds = 1 });
+            bm.RegisterBuff(new BuffDef { BuffId = 2, Kind = BuffKind.DOT, TickIntervalSeconds = 1 });
+            bm.ApplyBuff(victim, 1, null);
+            bm.ApplyBuff(victim, 2, null);
+            victim.OnDamaged = () => bm.ApplyBuff(victim, 1, null);
+            bm.Update(1, 1);
+            Assert.IsTrue(bm.HasBuff(victim, 1));
+        }
+
+        [Test]
+        public void DispelDuringDamage_StopsCurrentAndPendingTicks()
+        {
+            var bm = new BuffManager();
+            var victim = new CallbackEntity();
+            bm.RegisterBuff(new BuffDef { BuffId = 1, Kind = BuffKind.DOT, Stacking = StackRule.Independent,
+                TickIntervalSeconds = 1, TickAmount = 5 });
+            bm.ApplyBuff(victim, 1, null);
+            bm.ApplyBuff(victim, 1, null);
+            victim.OnDamaged = () => bm.RemoveAllBuffs(victim);
+            bm.Update(3, 3);
+            Assert.AreEqual(95, victim.CurrentHp);
+        }
+
+        [Test]
+        public void RemoveBuff_CallbackCanClearOtherBuffsAndReapply()
+        {
+            var bm = new BuffManager();
+            var victim = new CallbackEntity();
+            bm.RegisterBuff(new BuffDef { BuffId = 1 });
+            bm.RegisterBuff(new BuffDef { BuffId = 2 });
+            bm.ApplyBuff(victim, 1, null);
+            bm.ApplyBuff(victim, 2, null);
+            int removed = 0;
+            bm.BuffRemoved += (_, inst) =>
+            {
+                if (inst.Def.BuffId != 2 || ++removed > 1) return;
+                bm.RemoveAllBuffs(victim);
+                bm.ApplyBuff(victim, 2, null);
+            };
+            bm.RemoveBuff(victim, 2);
+            Assert.AreEqual(1, removed);
+            Assert.IsTrue(bm.HasBuff(victim, 2));
+        }
+
         [Test]
         public void Update_DotCallbackAppliesBuffToNewTarget_DoesNotThrow()
         {

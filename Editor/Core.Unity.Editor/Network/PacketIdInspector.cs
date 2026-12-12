@@ -73,26 +73,21 @@ namespace EjoyFramework.Core.Unity.Editor.Network
             m_Conflicts = new List<string>();
             var byId = new Dictionary<int, List<string>>();
 
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (var t in TypeCache.GetTypesDerivedFrom<Packet>())
             {
-                Type[] types;
-                try { types = asm.GetTypes(); } catch { continue; }
-                foreach (var t in types)
+                if (t.IsAbstract || t.ContainsGenericParameters) continue;
+                if (t.GetConstructor(Type.EmptyTypes) == null) continue;
+                int id;
+                try
                 {
-                    if (!typeof(Packet).IsAssignableFrom(t) || t.IsAbstract) continue;
-                    if (t.GetConstructor(Type.EmptyTypes) == null) continue;
-                    int id;
-                    try
-                    {
-                        var inst = (Packet)Activator.CreateInstance(t);
-                        id = inst.Id;
-                    }
-                    catch { continue; }
-                    var e = new Entry { Id = id, FullName = t.FullName, AssemblyName = asm.GetName().Name };
-                    m_Entries.Add(e);
-                    if (!byId.TryGetValue(id, out var list)) byId[id] = list = new List<string>();
-                    list.Add(t.FullName);
+                    var inst = (Packet)Activator.CreateInstance(t);
+                    id = inst.Id;
                 }
+                catch { continue; }
+                var e = new Entry { Id = id, FullName = t.FullName, AssemblyName = t.Assembly.GetName().Name };
+                m_Entries.Add(e);
+                if (!byId.TryGetValue(id, out var list)) byId[id] = list = new List<string>();
+                list.Add(t.FullName);
             }
 
             foreach (var kv in byId)

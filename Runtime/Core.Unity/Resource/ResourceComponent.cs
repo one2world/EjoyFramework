@@ -6,6 +6,7 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Security.Cryptography;
 using EjoyFramework.Core.Coroutines;
 using EjoyFramework.Core.Resource;
 using EjoyFramework.Core.Unity.Resource;
@@ -424,14 +425,35 @@ namespace EjoyFramework.Core.Unity
             }
         }
 
+        private static string ReadLocalManifest(string path)
+        {
+            try { return File.Exists(path) ? File.ReadAllText(path) : null; }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Log.Warning("Cannot read manifest at " + path + ": " + ex.Message);
+                return null;
+            }
+        }
+
         private IEnumerator PrepareReadWriteBundleCacheRoutine(Action<string> onFailure)
         {
             string sourceJson = null;
             string sourceManifestPath = CombinePathOrUri(m_PackageBundleRoot, "manifest.json");
-            yield return LoadManifestRoutine(sourceManifestPath, json => sourceJson = json);
-            AssetManifest cachedManifest = TryLoadManifestFromFile(Path.Combine(m_ReadWriteBundleRoot, "manifest.json"));
+            if (IsUriLikePath(sourceManifestPath))
+                yield return LoadManifestRoutine(sourceManifestPath, json => sourceJson = json);
+            else
+                sourceJson = ReadLocalManifest(sourceManifestPath);
+
+            string manifestPath = Path.Combine(m_ReadWriteBundleRoot, "manifest.json");
+            string cachedJson = ReadLocalManifest(manifestPath);
             if (string.IsNullOrEmpty(sourceJson))
             {
+                AssetManifest cachedManifest = null;
+                if (!string.IsNullOrEmpty(cachedJson))
+                {
+                    try { cachedManifest = JsonUtility.FromJson<AssetManifest>(cachedJson); }
+                    catch (ArgumentException ex) { Log.Warning("Invalid cached manifest: " + ex.Message); }
+                }
                 if (cachedManifest != null && IsReadWriteCacheComplete(cachedManifest))
                 {
                     Log.Warning("Mobile package manifest missing; using existing persistent AssetBundle cache.");
@@ -456,12 +478,9 @@ namespace EjoyFramework.Core.Unity
                 yield break;
             }
 
-            if (cachedManifest != null &&
-                ManifestContentEquals(cachedManifest, sourceManifest) &&
-                IsReadWriteCacheComplete(cachedManifest))
-            {
-                yield break;
-            }
+            // 清单还包含资源映射、依赖和变体。仅当完整内容一致时才走快速路径。
+            bool unchanged = string.Equals(cachedJson, sourceJson, StringComparison.Ordinal);
+            if (unchanged && IsReadWriteCacheComplete(sourceManifest)) yield break;
 
             for (int i = 0; i < sourceManifest.Bundles.Count; i++)
             {
@@ -489,11 +508,13 @@ namespace EjoyFramework.Core.Unity
                     yield break;
                 }
 
-                if (IsCachedBundleValid(dst, bundle.Size)) continue;
+                // 清单变更后，只有文件内容匹配才复用。旧版清单缺少 MD5 时重新复制。
+                if ((unchanged || !string.IsNullOrEmpty(bundle.Md5)) &&
+                    IsCachedBundleValid(dst, bundle.Size, unchanged ? null : bundle.Md5)) continue;
 
                 string src = CombinePathOrUri(m_PackageBundleRoot, rel);
                 string copyError = null;
-                yield return CopyReadOnlyFileToReadWriteRoutine(src, dst, err => copyError = err);
+                yield return CopyReadOnlyFileToReadWriteRoutine(src, dst, bundle, err => copyError = err);
                 if (copyError != null)
                 {
                     if (onFailure != null) onFailure(copyError);
@@ -503,7 +524,7 @@ namespace EjoyFramework.Core.Unity
 
             try
             {
-                WriteAllTextAtomic(Path.Combine(m_ReadWriteBundleRoot, "manifest.json"), sourceJson);
+                WriteAllTextAtomic(manifestPath, sourceJson);
                 Log.Info("Mobile AssetBundle cache ready: " + m_ReadWriteBundleRoot);
             }
             catch (Exception ex)
@@ -512,7 +533,7 @@ namespace EjoyFramework.Core.Unity
             }
         }
 
-        private IEnumerator CopyReadOnlyFileToReadWriteRoutine(string src, string dst, Action<string> onFailure)
+        private IEnumerator CopyReadOnlyFileToReadWriteRoutine(string src, string dst, BundleInfo bundle, Action<string> onFailure)
         {
             string dir = Path.GetDirectoryName(dst);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -545,7 +566,12 @@ namespace EjoyFramework.Core.Unity
                 }
             }
 
-            try { ReplaceFile(temp, dst); }
+            try
+            {
+                if (!IsCachedBundleValid(temp, bundle.Size, bundle.Md5))
+                    throw new InvalidDataException("Bundle size or MD5 mismatch.");
+                ReplaceFile(temp, dst);
+            }
             catch (Exception ex)
             {
                 TryDeleteFile(temp);
@@ -586,48 +612,21 @@ namespace EjoyFramework.Core.Unity
             return true;
         }
 
-        private static bool ManifestContentEquals(AssetManifest left, AssetManifest right)
+        private static bool IsCachedBundleValid(string path, long expectedSize, string expectedMd5 = null)
         {
-            if (left == null || right == null) return false;
-            if (left.Version != right.Version) return false;
-            if (!string.Equals(left.AppVersion, right.AppVersion, StringComparison.Ordinal)) return false;
-            if (!string.Equals(left.Platform, right.Platform, StringComparison.Ordinal)) return false;
-            if (left.Bundles == null || right.Bundles == null || left.Bundles.Count != right.Bundles.Count) return false;
-
-            for (int i = 0; i < left.Bundles.Count; i++)
-            {
-                BundleInfo a = left.Bundles[i];
-                BundleInfo b = right.Bundles[i];
-                if (a == null || b == null) return false;
-                if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)) return false;
-                if (!string.Equals(a.RelativePath, b.RelativePath, StringComparison.Ordinal)) return false;
-                if (!string.Equals(a.Hash, b.Hash, StringComparison.Ordinal)) return false;
-                if (a.Size != b.Size) return false;
-                if (a.Crc != b.Crc) return false;
-            }
-            return true;
-        }
-
-        private static AssetManifest TryLoadManifestFromFile(string path)
-        {
-            if (!File.Exists(path)) return null;
             try
             {
-                string json = File.ReadAllText(path);
-                if (string.IsNullOrWhiteSpace(json)) return null;
-                AssetManifest manifest = JsonUtility.FromJson<AssetManifest>(json);
-                if (manifest == null || manifest.Bundles == null || manifest.Bundles.Count == 0) return null;
-                return manifest;
-            }
-            catch { return null; }
-        }
+                var file = new FileInfo(path);
+                if (!file.Exists || (expectedSize > 0 && file.Length != expectedSize)) return false;
+                if (string.IsNullOrEmpty(expectedMd5)) return true;
 
-        private static bool IsCachedBundleValid(string path, long expectedSize)
-        {
-            if (!File.Exists(path)) return false;
-            if (expectedSize <= 0) return true;
-            try { return new FileInfo(path).Length == expectedSize; }
-            catch { return false; }
+                using var stream = file.OpenRead();
+                using var md5 = MD5.Create();
+                string actual = BitConverter.ToString(md5.ComputeHash(stream)).Replace("-", "");
+                return string.Equals(actual, expectedMd5, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         private static string CombinePathOrUri(string root, string relativePath)
@@ -650,14 +649,18 @@ namespace EjoyFramework.Core.Unity
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             string temp = path + ".tmp";
-            File.WriteAllText(temp, text);
-            ReplaceFile(temp, path);
+            try
+            {
+                File.WriteAllText(temp, text);
+                ReplaceFile(temp, path);
+            }
+            finally { TryDeleteFile(temp); }
         }
 
         private static void ReplaceFile(string temp, string dst)
         {
-            if (File.Exists(dst)) File.Delete(dst);
-            File.Move(temp, dst);
+            if (File.Exists(dst)) File.Replace(temp, dst, null);
+            else File.Move(temp, dst);
         }
 
         private static void TryDeleteFile(string path)

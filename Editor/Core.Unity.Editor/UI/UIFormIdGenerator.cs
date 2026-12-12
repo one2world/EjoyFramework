@@ -4,7 +4,9 @@
 //------------------------------------------------------------
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using EjoyFramework.Core.Unity.Editor.CodeGen;
 using System.Text;
 using EjoyFramework.Core.Unity;
 using UnityEditor;
@@ -88,6 +90,16 @@ namespace EjoyFramework.Core.Unity.Editor
                 return -1;
             }
 
+            string content = BuildSource(collected, out int formCount);
+            string dir = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            if (!File.Exists(outputPath) || File.ReadAllText(outputPath) != content) File.WriteAllText(outputPath, content);
+            if (showDialogs) AssetDatabase.Refresh();
+            return formCount;
+        }
+
+        internal static string BuildSource(IReadOnlyList<UIComponent.UIFormDefConfig> collected, out int formCount)
+        {
             var sb = new StringBuilder();
             sb.AppendLine("//------------------------------------------------------------");
             sb.AppendLine("// EjoyGame - Auto-generated. Do NOT edit manually.");
@@ -100,9 +112,9 @@ namespace EjoyFramework.Core.Unity.Editor
             sb.AppendLine("    public static class UIFormId");
             sb.AppendLine("    {");
 
-            int formCount = 0;
+            formCount = 0;
             var seenIds = new HashSet<int>();
-            var seenNames = new HashSet<string>(System.StringComparer.Ordinal);
+            var seenNames = new HashSet<string>(System.StringComparer.Ordinal) { "UIFormId" };
 
             for (int i = 0; i < collected.Count; i++)
             {
@@ -113,23 +125,29 @@ namespace EjoyFramework.Core.Unity.Editor
                 string name = DeriveIdentifier(cfg.AssetPath);
                 if (!seenNames.Add(name))
                 {
-                    name = name + "_" + cfg.Id;
-                    seenNames.Add(name);
+                    string suffix = cfg.Id.ToString(CultureInfo.InvariantCulture).Replace("-", "Min");
+                    name += "_" + suffix;
+                    while (!seenNames.Add(name)) name += "_";
                 }
 
-                sb.AppendFormat("        /// <summary>{0} (group: {1})</summary>", cfg.AssetPath, cfg.GroupName).AppendLine();
-                sb.AppendFormat("        public const int {0} = {1};", name, cfg.Id).AppendLine();
+                sb.AppendFormat("        /// <summary>{0} (group: {1})</summary>", EscapeComment(cfg.AssetPath), EscapeComment(cfg.GroupName)).AppendLine();
+                sb.AppendFormat(CultureInfo.InvariantCulture, "        public const int {0} = {1};", name, cfg.Id).AppendLine();
                 formCount++;
             }
 
             sb.AppendLine("    }");
             sb.AppendLine("}");
 
-            string dir = Path.GetDirectoryName(outputPath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(outputPath, sb.ToString());
-            if (showDialogs) AssetDatabase.Refresh();
-            return formCount;
+            return sb.ToString();
+        }
+
+        private static string EscapeComment(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            var text = new StringBuilder(value.Length);
+            foreach (char c in value)
+                text.Append(char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c);
+            return System.Security.SecurityElement.Escape(text.ToString());
         }
 
         private static string DeriveIdentifier(string assetPath)
@@ -144,7 +162,7 @@ namespace EjoyFramework.Core.Unity.Editor
             }
             string id = sb.ToString();
             if (id.Length == 0 || char.IsDigit(id[0])) id = "_" + id;
-            return id;
+            return CodeBuilder.IsCSharpKeyword(id) ? "_" + id : id;
         }
     }
 }

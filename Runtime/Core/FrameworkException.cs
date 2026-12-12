@@ -29,6 +29,9 @@ namespace EjoyFramework.Core
         {
         }
 
+#if NET8_0_OR_GREATER
+        [Obsolete("Formatter-based serialization is obsolete.", DiagnosticId = "SYSLIB0051")]
+#endif
         protected FrameworkException(SerializationInfo info, StreamingContext context)
             : base(info, context)
         {

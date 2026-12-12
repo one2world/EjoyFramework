@@ -23,6 +23,51 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void CatchUp_DefersExcessTicksWithoutLosingFiniteRepeats()
+        {
+            var tm = new TimerManager();
+            int hits = 0;
+            tm.AddRepeatingTimer(1, () => hits++, 1025);
+            tm.Update(1025, 1025);
+            Assert.AreEqual(1024, hits);
+            tm.Update(0, 0);
+            Assert.AreEqual(1025, hits);
+            Assert.AreEqual(0, tm.ActiveTimerCount);
+        }
+
+        [Test]
+        public void PauseInsideCallback_StopsCatchUpUntilResumed()
+        {
+            var tm = new TimerManager();
+            int hits = 0, id = 0;
+            id = tm.AddRepeatingTimer(1f, () => { hits++; tm.PauseTimer(id); });
+            tm.Update(3f, 3f);
+            Assert.AreEqual(1, hits);
+            tm.ResumeTimer(id);
+            tm.Update(0.5f, 0.5f);
+            Assert.AreEqual(1, hits);
+            tm.Update(0.5f, 0.5f);
+            Assert.AreEqual(2, hits);
+        }
+
+        [Test]
+        public void ShutdownInsideCallback_CancelsSnapshotAndPreservesNewTimer()
+        {
+            var tm = new TimerManager();
+            int hits = 0;
+            tm.AddTimer(0, () =>
+            {
+                tm.Shutdown();
+                tm.AddTimer(0, () => hits++);
+            });
+            tm.AddTimer(0, () => hits += 10);
+            tm.Update(1, 1);
+            Assert.AreEqual(0, hits);
+            tm.Update(1, 1);
+            Assert.AreEqual(1, hits);
+        }
+
+        [Test]
         public void OneShot_FiresOnceAfterDelay()
         {
             var tm = new TimerManager();

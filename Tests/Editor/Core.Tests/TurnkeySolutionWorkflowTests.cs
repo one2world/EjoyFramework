@@ -12,6 +12,7 @@ using EjoyFramework.Core.Localization;
 using EjoyFramework.Core.Sound;
 using EjoyFramework.Core.UI.Mvvm;
 using EjoyFramework.Core.Unity;
+using EjoyFramework.Core.Unity.Editor;
 using EjoyFramework.Core.Unity.Editor.UI.Mvvm;
 using EjoyFramework.Tests.TestSupport;
 using NUnit.Framework;
@@ -42,6 +43,26 @@ namespace EjoyFramework.Tests
         {
             if (obj != null) m_CreatedObjects.Add(obj);
             return obj;
+        }
+
+        [Test]
+        public void UIFormIdGenerator_EmitsUniqueValidNamesAndSingleLineComments()
+        {
+            var forms = new[]
+            {
+                new UIComponent.UIFormDefConfig { Id = 1, AssetPath = "class.prefab", GroupName = "A&B\n<C>" },
+                new UIComponent.UIFormDefConfig { Id = 2, AssetPath = "UIFormId.prefab" },
+                new UIComponent.UIFormDefConfig { Id = 3, AssetPath = "Menu_5.prefab" },
+                new UIComponent.UIFormDefConfig { Id = 4, AssetPath = "Menu.prefab" },
+                new UIComponent.UIFormDefConfig { Id = 5, AssetPath = "Other/Menu.prefab" },
+            };
+            string source = UIFormIdGenerator.BuildSource(forms, out int count);
+            Assert.AreEqual(5, count);
+            StringAssert.Contains("A&amp;B &lt;C&gt;", source);
+            StringAssert.Contains("int _class = 1;", source);
+            StringAssert.Contains("int UIFormId_2 = 2;", source);
+            StringAssert.Contains("int Menu_5 = 3;", source);
+            StringAssert.Contains("int Menu_5_ = 5;", source);
         }
 
         [Test]

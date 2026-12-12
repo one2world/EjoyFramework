@@ -27,9 +27,9 @@ namespace EjoyFramework.Core
         private static readonly GameLinkedList<FrameworkModule> s_Modules = new GameLinkedList<FrameworkModule>();
         private static int s_MainThreadId = 0;
 
-        // 模块快照：每帧 Update 时构建，用于安全遍历。
+        // 模块集合变更时才更新快照。关闭会话后，正在执行的轮询也应停止。
         private static FrameworkModule[] s_UpdateSnapshot = Array.Empty<FrameworkModule>();
-        private static int s_UpdateSnapshotCount = 0;
+        private static int s_Session;
         private static int s_ModulesVersion = 0;
         private static int s_SnapshotVersion = -1;
 
@@ -165,13 +165,13 @@ namespace EjoyFramework.Core
         public static void ValidateModuleConfigurations()
         {
             EnsureMainThread("Framework.ValidateModuleConfigurations");
-            EnsureSnapshot();
+            int session = s_Session;
+            var snapshot = GetSnapshot();
 
             List<string> failures = null;
-            int count = s_UpdateSnapshotCount;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < snapshot.Length && session == s_Session; i++)
             {
-                FrameworkModule module = s_UpdateSnapshot[i];
+                FrameworkModule module = snapshot[i];
                 if (module == null)
                 {
                     continue;
@@ -201,18 +201,19 @@ namespace EjoyFramework.Core
         public static void Update(float elapseSeconds, float realElapseSeconds)
         {
             EnsureMainThread("Framework.Update");
-            EnsureSnapshot();
+            int session = s_Session;
+            var snapshot = GetSnapshot();
 
-            int count = s_UpdateSnapshotCount;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < snapshot.Length && session == s_Session; i++)
             {
-                FrameworkModule m = s_UpdateSnapshot[i];
+                FrameworkModule m = snapshot[i];
                 if (m == null) continue;
                 try
                 {
                     // 配置自检放进 try 内：自检会调用模块的虚成员（RequiresConfiguration 等），
                     // 万一被业务重写抛异常，也不能逃逸而中断其余模块的轮询（保持逐模块异常隔离）。
                     ValidateModuleConfiguration(m);
+                    if (session != s_Session) break;
                     m.Update(elapseSeconds, realElapseSeconds);
                 }
                 catch (Exception ex)
@@ -262,12 +263,12 @@ namespace EjoyFramework.Core
         public static void LateUpdate(float elapseSeconds, float realElapseSeconds)
         {
             EnsureMainThread("Framework.LateUpdate");
-            EnsureSnapshot();
+            int session = s_Session;
+            var snapshot = GetSnapshot();
 
-            int count = s_UpdateSnapshotCount;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < snapshot.Length && session == s_Session; i++)
             {
-                FrameworkModule m = s_UpdateSnapshot[i];
+                FrameworkModule m = snapshot[i];
                 if (m == null) continue;
                 try
                 {
@@ -286,12 +287,12 @@ namespace EjoyFramework.Core
         public static void FixedUpdate(float fixedElapseSeconds, float realFixedElapseSeconds)
         {
             EnsureMainThread("Framework.FixedUpdate");
-            EnsureSnapshot();
+            int session = s_Session;
+            var snapshot = GetSnapshot();
 
-            int count = s_UpdateSnapshotCount;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < snapshot.Length && session == s_Session; i++)
             {
-                FrameworkModule m = s_UpdateSnapshot[i];
+                FrameworkModule m = snapshot[i];
                 if (m == null) continue;
                 try
                 {
@@ -305,27 +306,19 @@ namespace EjoyFramework.Core
         }
 
         // 重建模块快照（仅在模块集合变更时），用于安全遍历。允许 Update 内部懒加载新模块。
-        private static void EnsureSnapshot()
+        private static FrameworkModule[] GetSnapshot()
         {
-            if (s_SnapshotVersion == s_ModulesVersion)
-            {
-                return;
-            }
+            if (s_SnapshotVersion == s_ModulesVersion) return s_UpdateSnapshot;
 
             lock (s_Lock)
             {
-                if (s_UpdateSnapshot.Length < s_Modules.Count)
-                {
-                    s_UpdateSnapshot = new FrameworkModule[Math.Max(8, s_Modules.Count * 2)];
-                }
-
-                int idx = 0;
-                foreach (FrameworkModule m in s_Modules)
-                {
-                    s_UpdateSnapshot[idx++] = m;
-                }
-                s_UpdateSnapshotCount = idx;
+                // 版本改变时发布新数组，嵌套的配置检查不会改写外层遍历顺序。
+                var snapshot = new FrameworkModule[s_Modules.Count];
+                int index = 0;
+                foreach (FrameworkModule module in s_Modules) snapshot[index++] = module;
+                s_UpdateSnapshot = snapshot;
                 s_SnapshotVersion = s_ModulesVersion;
+                return snapshot;
             }
         }
 
@@ -347,7 +340,8 @@ namespace EjoyFramework.Core
                 s_Modules.Clear();
                 s_ModulesVersion++;
                 s_SnapshotVersion = -1;
-                s_UpdateSnapshotCount = 0;
+                s_Session++;
+                s_UpdateSnapshot = Array.Empty<FrameworkModule>();
                 // 清空 per-T 静态缓存：Shutdown 后再 GetModule<T> 应惰性重建新实例，而非返回已关闭的旧实例。
                 ClearModuleCachesLocked();
             }
@@ -579,7 +573,8 @@ namespace EjoyFramework.Core
                 s_Modules.Clear();
                 s_ModulesVersion++;
                 s_SnapshotVersion = -1;
-                s_UpdateSnapshotCount = 0;
+                s_Session++;
+                s_UpdateSnapshot = Array.Empty<FrameworkModule>();
                 s_MainThreadId = 0;
                 s_CreatingModules.Clear();
                 s_ModuleCreationStack.Clear();

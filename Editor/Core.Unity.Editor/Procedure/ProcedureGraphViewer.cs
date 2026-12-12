@@ -5,7 +5,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using EjoyFramework.Core.Procedure;
 using UnityEditor;
 using UnityEngine;
@@ -13,12 +12,11 @@ using UnityEngine;
 namespace EjoyFramework.Core.Unity.Editor.Tools
 {
     /// <summary>
-    /// Procedure 流程图查看器：列出工程内所有 ProcedureBase 子类 + 标识 ChangeState&lt;T&gt; 调用关系。
-    /// 不做可视化图（轻量起步），而是 List + 跳转源码 — 已够大部分排查需要。
+    /// 列出工程内的具体 Procedure 类型，支持跳转到对应脚本。
     /// </summary>
     public sealed class ProcedureGraphViewer : EditorWindow
     {
-        private List<ProcedureInfo> m_Procedures;
+        private List<Type> m_Procedures;
         private Vector2 m_Scroll;
 
         [MenuItem("EjoyFramework/Core/Procedure/Graph Viewer")]
@@ -36,21 +34,14 @@ namespace EjoyFramework.Core.Unity.Editor.Tools
             }
 
             EditorGUILayout.LabelField("Found " + m_Procedures.Count + " procedure(s):", EditorStyles.boldLabel);
+            EditorGUILayout.HelpBox("This list shows procedure types. State transitions are not analyzed.", MessageType.Info);
             m_Scroll = EditorGUILayout.BeginScrollView(m_Scroll);
             foreach (var p in m_Procedures)
             {
                 EditorGUILayout.BeginVertical("box");
-                EditorGUILayout.LabelField(p.Type.FullName, EditorStyles.boldLabel);
-                EditorGUILayout.LabelField("Assembly: " + p.Type.Assembly.GetName().Name);
-                if (p.Transitions.Count > 0)
-                {
-                    EditorGUILayout.LabelField("Transitions to:");
-                    foreach (var t in p.Transitions) EditorGUILayout.LabelField("  → " + t);
-                }
-                else
-                {
-                    EditorGUILayout.LabelField("(no ChangeState detected in source)", EditorStyles.miniLabel);
-                }
+                EditorGUILayout.LabelField(p.FullName, EditorStyles.boldLabel);
+                EditorGUILayout.LabelField("Assembly: " + p.Assembly.GetName().Name);
+                if (GUILayout.Button("Open Script")) OpenScript(p);
                 EditorGUILayout.EndVertical();
             }
             EditorGUILayout.EndScrollView();
@@ -58,38 +49,22 @@ namespace EjoyFramework.Core.Unity.Editor.Tools
 
         private void Scan()
         {
-            m_Procedures = new List<ProcedureInfo>();
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            m_Procedures = new List<Type>();
+            foreach (var type in TypeCache.GetTypesDerivedFrom<ProcedureBase>())
             {
-                Type[] types;
-                try { types = asm.GetTypes(); } catch { continue; }
-                foreach (var t in types)
-                {
-                    if (!typeof(ProcedureBase).IsAssignableFrom(t) || t.IsAbstract) continue;
-                    m_Procedures.Add(new ProcedureInfo
-                    {
-                        Type = t,
-                        Transitions = ScanTransitions(t),
-                    });
-                }
+                if (!type.IsAbstract && !type.ContainsGenericParameters) m_Procedures.Add(type);
             }
-            m_Procedures.Sort((a, b) => string.CompareOrdinal(a.Type.FullName, b.Type.FullName));
+            m_Procedures.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName));
         }
 
-        private static List<string> ScanTransitions(Type t)
+        private void OpenScript(Type type)
         {
-            // 启发式：找类型 metadata 中明确的 ProcedureBase 子类，作为可能的目标。
-            // 真正的源码层 ChangeState<T> 调用扫描需要 Roslyn，这里给出 type-scan baseline。
-            var transitions = new List<string>();
-            // 不做实际源码 grep；业务可后续接 Roslyn 分析。
-            // 这里仅占位列出 procedure 名，作为后续 Roslyn 接入的 hook 点。
-            return transitions;
-        }
-
-        private sealed class ProcedureInfo
-        {
-            public Type Type;
-            public List<string> Transitions;
+            foreach (string guid in AssetDatabase.FindAssets(type.Name + " t:MonoScript"))
+            {
+                var script = AssetDatabase.LoadAssetAtPath<MonoScript>(AssetDatabase.GUIDToAssetPath(guid));
+                if (script != null && script.GetClass() == type && AssetDatabase.OpenAsset(script)) return;
+            }
+            ShowNotification(new GUIContent("No matching script found for " + type.FullName));
         }
     }
 }

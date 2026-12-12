@@ -3,6 +3,8 @@
 // Copyright (c) 2024-2026 EjoyGame. All rights reserved.
 //------------------------------------------------------------
 
+using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -14,6 +16,22 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
     /// </summary>
     public sealed class CodeBuilder
     {
+        /// <summary>C# 关键字，不能直接用作标识符。</summary>
+        private static readonly HashSet<string> s_CSharpKeywords = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked",
+            "class", "const", "continue", "decimal", "default", "delegate", "do", "double", "else",
+            "enum", "event", "explicit", "extern", "false", "finally", "fixed", "float", "for",
+            "foreach", "goto", "if", "implicit", "in", "int", "interface", "internal", "is", "lock",
+            "long", "namespace", "new", "null", "object", "operator", "out", "override", "params",
+            "private", "protected", "public", "readonly", "ref", "return", "sbyte", "sealed", "short",
+            "sizeof", "stackalloc", "static", "string", "struct", "switch", "this", "throw", "true",
+            "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual",
+            "void", "volatile", "while", "__arglist", "__makeref", "__reftype", "__refvalue",
+        };
+
+        internal static bool IsCSharpKeyword(string name) => s_CSharpKeywords.Contains(name);
+
         private readonly StringBuilder m_Sb = new StringBuilder();
         private int m_Indent;
         private const string IndentUnit = "    ";

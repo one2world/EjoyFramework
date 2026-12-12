@@ -47,6 +47,8 @@ namespace EjoyFramework.GamePlay.Battle
         public float RemainingSeconds;
         public float SinceLastTick;
         public int Stacks;
+        internal int TargetId;
+        internal bool Removed;
     }
 
     public interface IBuffManager
@@ -69,7 +71,7 @@ namespace EjoyFramework.GamePlay.Battle
 
         // Update 期间复用的快照缓冲：DOT/HOT 回调可能重入 ApplyBuff/RemoveBuff（详见 Update 注释），
         // 故先快照、后结算。复用字段避免每帧分配；Update 由框架单线程驱动，不会自身重入。
-        private readonly List<KeyValuePair<int, List<BuffInstance>>> m_UpdateTargets = new List<KeyValuePair<int, List<BuffInstance>>>();
+        private readonly List<BuffInstance> m_Expired = new List<BuffInstance>();
         private readonly List<BuffInstance> m_UpdateInstances = new List<BuffInstance>();
 
         public event Action<IBattleEntity, BuffInstance> BuffApplied;
@@ -84,72 +86,65 @@ namespace EjoyFramework.GamePlay.Battle
         /// </summary>
         public override void Update(float elapseSeconds, float realElapseSeconds)
         {
-            if (m_ByTarget.Count == 0) return;
-            List<(int, BuffInstance)> expired = null;
-
-            // 快照「目标 -> buff 列表」再结算：DOT/HOT 会回调用户的 ApplyDamage/ApplyHeal，业务方可能在其中
-            // 重入 ApplyBuff（向 m_ByTarget 增删键，如「受击触发 debuff」）或 RemoveBuff。直接遍历活动集合会抛
-            // InvalidOperationException 或错位。BuffInstance 为引用类型，快照内对其字段的累减仍写回真实实例。
-            m_UpdateTargets.Clear();
-            foreach (var kv in m_ByTarget) m_UpdateTargets.Add(kv);
-
-            for (int t = 0; t < m_UpdateTargets.Count; t++)
+            if (m_ByTarget.Count == 0 || m_UpdateInstances.Count != 0) return;
+            try
             {
-                int targetId = m_UpdateTargets[t].Key;
-                var list = m_UpdateTargets[t].Value;
-
-                // 同一 target 的 buff 也快照，避免重入 RemoveBuff 改动正在迭代的 list。
-                m_UpdateInstances.Clear();
-                for (int i = 0; i < list.Count; i++) m_UpdateInstances.Add(list[i]);
-
-                for (int i = 0; i < m_UpdateInstances.Count; i++)
+                // 一次性固定本帧的实例集合，回调新增的实例统一从下一帧开始。
+                foreach (var list in m_ByTarget.Values) m_UpdateInstances.AddRange(list);
+                foreach (var inst in m_UpdateInstances)
                 {
-                    var inst = m_UpdateInstances[i];
+                    if (inst.Removed) continue;
+                    float activeSeconds = elapseSeconds;
+                    bool expires = false;
                     if (inst.Def.DurationSeconds > 0)
                     {
-                        inst.RemainingSeconds -= elapseSeconds;
-                        if (inst.RemainingSeconds <= 0f)
-                        {
-                            (expired ??= new List<(int, BuffInstance)>()).Add((targetId, inst));
-                            continue;
-                        }
+                        activeSeconds = Math.Min(elapseSeconds, inst.RemainingSeconds);
+                        inst.RemainingSeconds -= activeSeconds;
+                        expires = inst.RemainingSeconds <= 0;
+                        if (expires) m_Expired.Add(inst);
                     }
-                    if (inst.Def.TickIntervalSeconds > 0)
+
+                    float interval = inst.Def.TickIntervalSeconds;
+                    if (interval <= 0 || float.IsNaN(interval)) continue;
+                    inst.SinceLastTick += activeSeconds;
+                    // 与逐帧推进保持一致：结算到期前的 tick，到期时刻本身不再触发。
+                    while (!inst.Removed && (expires ? inst.SinceLastTick > interval : inst.SinceLastTick >= interval))
                     {
-                        inst.SinceLastTick += elapseSeconds;
-                        while (inst.SinceLastTick >= inst.Def.TickIntervalSeconds)
-                        {
-                            inst.SinceLastTick -= inst.Def.TickIntervalSeconds;
-                            var target = inst.Target;
-                            if (target == null || !target.IsAlive) continue;
-                            int amount = inst.Def.TickAmount * inst.Stacks;
-                            if (inst.Def.Kind == BuffKind.DOT) target.ApplyDamage(amount, inst.Source);
-                            else if (inst.Def.Kind == BuffKind.HOT) target.ApplyHeal(amount, inst.Source);
-                        }
+                        float previous = inst.SinceLastTick;
+                        inst.SinceLastTick -= interval;
+                        if (inst.SinceLastTick == previous) break;
+                        var target = inst.Target;
+                        if (!target.IsAlive) continue;
+                        int amount = inst.Def.TickAmount * inst.Stacks;
+                        if (inst.Def.Kind == BuffKind.DOT) target.ApplyDamage(amount, inst.Source);
+                        else if (inst.Def.Kind == BuffKind.HOT) target.ApplyHeal(amount, inst.Source);
                     }
+                }
+
+                foreach (var inst in m_Expired)
+                {
+                    // 结算期间可能已经被驱散或刷新。
+                    if (inst.Removed || inst.RemainingSeconds > 0) continue;
+                    int id = inst.TargetId;
+                    var list = m_ByTarget[id];
+                    list.Remove(inst);
+                    RemoveTargetIfEmpty(id, list);
+                    NotifyRemoved(inst);
                 }
             }
-            m_UpdateInstances.Clear();
-            m_UpdateTargets.Clear();
-
-            if (expired != null)
+            finally
             {
-                foreach (var (targetId, inst) in expired)
-                {
-                    if (m_ByTarget.TryGetValue(targetId, out var list))
-                    {
-                        if (list.Remove(inst))
-                        {
-                            RemoveTargetIfEmpty(targetId, list);
-                            try { BuffRemoved?.Invoke(inst.Target, inst); }
-                            catch (Exception ex) { FrameworkLog.Error("BuffRemoved threw: {0}", ex); }
-                        }
-                    }
-                }
+                m_UpdateInstances.Clear();
+                m_Expired.Clear();
             }
         }
 
-        public override void Shutdown() { m_Defs.Clear(); m_ByTarget.Clear(); }
+        public override void Shutdown()
+        {
+            foreach (var inst in m_UpdateInstances) inst.Removed = true;
+            m_Defs.Clear();
+            m_ByTarget.Clear();
+        }
 
         public void RegisterBuff(BuffDef def)
         {
@@ -194,6 +189,7 @@ namespace EjoyFramework.GamePlay.Battle
                     Def = def,
                     Source = source,
                     Target = target,
+                    TargetId = target.EntityId,
                     RemainingSeconds = def.DurationSeconds,
                     Stacks = 1,
                 };
@@ -207,33 +203,33 @@ namespace EjoyFramework.GamePlay.Battle
         {
             if (target == null) return;
             if (!m_ByTarget.TryGetValue(target.EntityId, out var list)) return;
+            // 先完成移除，再按原有逆序通知，避免回调改变正在遍历的列表。
+            List<BuffInstance> removed = null;
             for (int i = list.Count - 1; i >= 0; i--)
             {
-                if (list[i].Def.BuffId == buffId)
-                {
-                    var inst = list[i];
-                    list.RemoveAt(i);
-                    try { BuffRemoved?.Invoke(target, inst); }
-                    catch (Exception ex) { FrameworkLog.Error("BuffRemoved threw: {0}", ex); }
-                }
+                if (list[i].Def.BuffId != buffId) continue;
+                (removed ??= new List<BuffInstance>()).Add(list[i]);
+                list.RemoveAt(i);
             }
+            if (removed == null) return;
             RemoveTargetIfEmpty(target.EntityId, list);
+            foreach (var inst in removed) NotifyRemoved(inst);
         }
 
         public void RemoveAllBuffs(IBattleEntity target)
         {
-            if (target == null) return;
-            if (!m_ByTarget.TryGetValue(target.EntityId, out var list)) return;
-            // 先快照再清空，最后回调：handler 若重入 ApplyBuff/RemoveBuff 同一 target，
-            // 不会在遍历中修改正在迭代的集合（否则抛 InvalidOperationException）。
+            if (target == null || !m_ByTarget.TryGetValue(target.EntityId, out var list)) return;
             var snapshot = list.ToArray();
             list.Clear();
-            RemoveTargetIfEmpty(target.EntityId, list);
-            for (int i = 0; i < snapshot.Length; i++)
-            {
-                try { BuffRemoved?.Invoke(target, snapshot[i]); }
-                catch (Exception ex) { FrameworkLog.Error("BuffRemoved threw: {0}", ex); }
-            }
+            m_ByTarget.Remove(target.EntityId);
+            foreach (var inst in snapshot) NotifyRemoved(inst);
+        }
+
+        private void NotifyRemoved(BuffInstance inst)
+        {
+            inst.Removed = true;
+            try { BuffRemoved?.Invoke(inst.Target, inst); }
+            catch (Exception ex) { FrameworkLog.Error("BuffRemoved threw: {0}", ex); }
         }
 
         public IReadOnlyList<BuffInstance> GetBuffs(IBattleEntity target)

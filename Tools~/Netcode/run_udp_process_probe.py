@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Three real child processes and real UDP, with deterministic loopback-only impairment relays."""
+import sys
 import argparse,heapq,ipaddress,json,os,selectors,socket,subprocess,time
 from pathlib import Path
 parser=argparse.ArgumentParser();parser.add_argument('--dotnet');parser.add_argument('--dll');parser.add_argument('--player');parser.add_argument('--output',required=True,type=Path);parser.add_argument('--impaired',action='store_true');parser.add_argument('--authority',action='store_true');parser.add_argument('--tick-rate',type=int,default=60);parser.add_argument('--rounds',type=int,default=1,choices=[1,2]);parser.add_argument('--prediction-faults',action='store_true');parser.add_argument('--drop-disconnects',action='store_true');parser.add_argument('--authority-blackout',action='store_true');parser.add_argument('--timeout',type=float);parser.add_argument('--first-client-role',type=int,choices=[1,2]);parser.add_argument('--player-extra-args',nargs=argparse.REMAINDER,default=[]);a=parser.parse_args();a.output.mkdir(parents=True,exist_ok=True)
@@ -13,7 +14,35 @@ def launch(name,*args):
  p=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT);children.append(p);return p
 def udp():
  s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind(('127.0.0.1',0));s.setblocking(False);stats['bindings'].append(s.getsockname());return s
+def mac_socket_rows():
+    # Limit inspection to this probe and its live children. lsof returns 1 for no matches.
+    pids = [os.getpid()] + [p.pid for p in children if p.poll() is None]
+    result = subprocess.run(
+        ['/usr/sbin/lsof', '-nP', '-a', '-p', ','.join(map(str, pids)), '-i4', '-FpfPnT'],
+        capture_output=True, text=True)
+    if result.returncode not in (0, 1) or result.stderr:
+        raise RuntimeError('Socket audit failed: ' + result.stderr)
+    rows = {}
+    pid = fd = protocol = endpoint = None
+    for line in result.stdout.splitlines():
+        field, value = line[:1], line[1:]
+        if field == 'p':
+            pid = value
+        elif field == 'f':
+            fd, protocol, endpoint = value, None, None
+        elif field == 'P':
+            protocol = value.lower()
+        elif field == 'n':
+            endpoint = value.split('->')[0]
+        if endpoint and ((protocol == 'udp' and field == 'n') or
+                         (protocol == 'tcp' and line == 'TST=LISTEN')):
+            address, port = endpoint.rsplit(':', 1)
+            if port not in ('*', '0'):
+                rows[(pid, fd)] = dict(protocol=protocol, address='0.0.0.0' if address == '*' else address, port=int(port))
+    return rows
+
 def socket_rows():
+ if sys.platform == 'darwin':return mac_socket_rows()
  rows={}
  for protocol in ['udp','tcp']:
   for line in Path('/proc/net/'+protocol).read_text().splitlines()[1:]:
@@ -24,8 +53,10 @@ def socket_rows():
    address=socket.inet_ntop(socket.AF_INET,int(iphex,16).to_bytes(4,'little'))
    rows[(protocol,fields[9])]={'protocol':protocol,'address':address,'port':port}
  return rows
-baseline=set(socket_rows());last_audit=0
+baseline=set() if sys.platform == 'darwin' else set(socket_rows());last_audit=0
 stats['socketAuditScope']='New namespace IPv4 UDP bindings/TCP listeners relative to pre-launch baseline; per-PID fd inspection is not permitted.'
+if sys.platform == 'darwin':
+ stats['socketAuditScope']='IPv4 UDP bindings/TCP listeners for the probe and its child processes via lsof.'
 def audit_sockets():
  global last_audit
  if time.monotonic()-last_audit<.1:return

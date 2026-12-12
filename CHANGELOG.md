@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Framework shutdown stops the current update phase. Closing a timer manager from a callback also cancels pending callbacks.
+- Pausing a repeating timer inside its callback stops catch-up. Resuming waits one full interval.
+- Dispelled buffs stop dealing damage immediately. Large frames settle periodic effects due before expiry.
+- Mobile bundle cache refresh handles same-size replacements and changes to asset mappings. Failed file replacement preserves the previous file.
+- UI form ID generation handles C# keywords, name collisions and multiline group names.
+
+### Changed
+
+- A repeating timer dispatches up to 1,024 callbacks per update and carries outstanding time forward.
+- The procedure viewer lists concrete types and opens matching scripts. It no longer reports transition results without analyzing source.
+- The three-process UDP probe supports macOS via a process-scoped socket audit.
+
 ## [3.0.0] - 2026-12-10
 
 This is a **major** release: public interfaces gained members and the legacy DataTable stack was removed.

@@ -108,7 +108,7 @@ namespace EjoyFramework.Core.Unity
         /// 获取或设置 Framework GameObject 在场景切换时是否不销毁。
         /// 仅在 Awake 阶段生效；运行时切换需要业务自管。
         /// </summary>
-        public bool DontDestroyOnLoad
+        public new bool DontDestroyOnLoad
         {
             get { return m_DontDestroyOnLoad; }
             set { m_DontDestroyOnLoad = value; }
