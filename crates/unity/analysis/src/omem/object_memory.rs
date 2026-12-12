@@ -730,6 +730,7 @@ pub fn analyze_object_memory(snap: &ObjectMemorySnapshot) -> ObjectMemoryReport 
     let mut by_reason: BTreeMap<LoadedObjectReason, (usize, u64)> = BTreeMap::new();
     let mut by_area: HashMap<String, Vec<(&str, u64)>> = HashMap::new();
     let mut dup_map: HashMap<(String, String, u64), Vec<i64>> = HashMap::new();
+    let mut font_dup_map: HashMap<String, Vec<(i64, u64)>> = HashMap::new();
     let mut all_unity_objs: Vec<&ObjectMemoryEntry> = Vec::new();
 
     for e in &snap.entries {
@@ -747,7 +748,12 @@ pub fn analyze_object_memory(snap: &ObjectMemorySnapshot) -> ObjectMemoryReport 
                 let r_stat = by_reason.entry(e.reason).or_insert((0, 0));
                 r_stat.0 += 1;
                 r_stat.1 += sz;
-                if !e.name.is_empty() && sz >= 4096 {
+                if cname == "Font" && !e.name.is_empty() && sz >= 64 * 1024 {
+                    font_dup_map
+                        .entry(e.name.clone())
+                        .or_default()
+                        .push((e.instance_id, sz));
+                } else if !e.name.is_empty() && sz >= 4096 {
                     dup_map
                         .entry((cname, e.name.clone(), sz))
                         .or_default()
@@ -886,6 +892,27 @@ pub fn analyze_object_memory(snap: &ObjectMemorySnapshot) -> ObjectMemoryReport 
             }
         })
         .collect();
+    for (fname, mut items) in font_dup_map {
+        if items.len() >= 2 {
+            // Sort largest first (`#4251 SimHei 9.50 MiB`, `#273 SimHei 9.29 MiB`)
+            items.sort_by(|a, b| b.1.cmp(&a.1));
+            let max_sz = items[0].1;
+            let min_sz = items.last().unwrap().1;
+            // Same font loaded twice (e.g. Builtin/Resources + AssetBundle) differs slightly by dynamic glyph table size
+            if min_sz * 10 >= max_sz * 8 {
+                let wasted_bytes: u64 = items.iter().skip(1).map(|x| x.1).sum();
+                let instance_ids: Vec<i64> = items.iter().map(|x| x.0).collect();
+                duplicate_clusters.push(ObjectDuplicateCluster {
+                    class_name: "Font".to_string(),
+                    name: fname,
+                    each_bytes: min_sz,
+                    copies: instance_ids.len(),
+                    wasted_bytes,
+                    instance_ids,
+                });
+            }
+        }
+    }
     duplicate_clusters.sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
 
     // Build optimization advisor recommendations

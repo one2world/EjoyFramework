@@ -1521,12 +1521,17 @@ pub fn build_object_memory_deep_report(
             orphan_indices.push(e.index);
         }
 
-        // SerializedFile / AssetBundle CAB-* header check
-        if e.class_name == "SerializedFile" || e.name.starts_with("archive:/") {
+        // AssetBundle UnityEngine.Object wrapper OR SerializedFile / archive:/ CAB-* container check
+        if e.class_name == "AssetBundle" || e.class_name == "SerializedFile" || e.name.starts_with("archive:/") {
             serialized_files_bytes = serialized_files_bytes.saturating_add(sz);
+            let label = if e.class_name == "AssetBundle" {
+                format!("[AssetBundle] {}", if e.name.is_empty() { "<unnamed>" } else { &e.name })
+            } else {
+                e.name.clone()
+            };
             serialized_files.push(SerializedFileBundleRow {
                 entry_index: e.index,
-                bundle_name: e.name.clone(),
+                bundle_name: label,
                 header_bytes: sz,
                 outgoing_refs_count: snap.outgoing_refs[e.index].len(),
                 incoming_refs_count: snap.incoming_refs[e.index].len(),
@@ -1592,7 +1597,12 @@ pub fn build_object_memory_deep_report(
         .map(to_summary_item)
         .collect();
 
-    serialized_files.sort_by(|a, b| b.header_bytes.cmp(&a.header_bytes));
+    serialized_files.sort_by(|a, b| {
+        (b.incoming_refs_count > 0)
+            .cmp(&(a.incoming_refs_count > 0))
+            .then_with(|| b.bundle_name.starts_with("[AssetBundle]").cmp(&a.bundle_name.starts_with("[AssetBundle]")))
+            .then_with(|| b.header_bytes.cmp(&a.header_bytes))
+    });
     let serialized_files_count = serialized_files.len();
 
     ObjectMemoryDeepReport {

@@ -387,6 +387,7 @@ pub fn is_idle_or_wait_marker(name: &str) -> bool {
             | "Gfx.WaitForPresentOnGfxThread"
             | "Gfx.WaitForPresent"
             | "Gfx.WaitForCommands"
+            | "Gfx.WaitForGfxCommandsFromMainThread"
             | "Gfx.WaitForRenderThread"
             | "Semaphore.WaitForSignal"
             | "Idle"
@@ -394,6 +395,10 @@ pub fn is_idle_or_wait_marker(name: &str) -> bool {
             | "WaitForJobGroupID"
             | "Job.WaitForJobs"
     )
+}
+
+pub fn is_profiler_overhead_name(name: &str) -> bool {
+    name.starts_with("Profiler.") || name == "EditorOverhead"
 }
 
 pub fn is_marker_wait(
@@ -1232,11 +1237,14 @@ fn pop_one_open_sample<F>(
         || markers
             .get(&popped.marker_id)
             .is_some_and(|m| m.category_id == 24);
+    let is_overhead = markers
+        .get(&popped.marker_id)
+        .is_some_and(|m| is_profiler_overhead_name(&m.name));
 
     if is_wait {
         ts_slice.wait_ns = ts_slice.wait_ns.saturating_add(popped.duration_or_self(dur_ns));
     }
-    if depth == 0 {
+    if depth == 0 && !is_overhead {
         ts_slice.active_root_ns = ts_slice.active_root_ns.saturating_add(dur_ns);
     }
 
@@ -1732,7 +1740,7 @@ pub fn analyze_cpu_profile_frames(
 
     let mut hot_markers_by_self: Vec<MarkerHotspot> = all_hotspots
         .iter()
-        .filter(|m| !m.is_wait_marker)
+        .filter(|m| !m.is_wait_marker && !is_profiler_overhead_name(&m.marker_name))
         .cloned()
         .collect();
     hot_markers_by_self.sort_by(|a, b| {
@@ -1744,7 +1752,7 @@ pub fn analyze_cpu_profile_frames(
 
     let mut hot_markers_by_total: Vec<MarkerHotspot> = all_hotspots
         .iter()
-        .filter(|m| !m.is_wait_marker)
+        .filter(|m| !m.is_wait_marker && !is_profiler_overhead_name(&m.marker_name))
         .cloned()
         .collect();
     hot_markers_by_total.sort_by(|a, b| {
@@ -1818,31 +1826,60 @@ pub fn analyze_cpu_profile_frames(
     gc_alloc_hotspots.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
     gc_alloc_hotspots.truncate(top_n.max(10));
 
-    // Worst spike frames
+    // Worst spike frames:
+    // 1) Frames breaching the 60 FPS VSync budget (>= 18.0 ms) rank FIRST by wall-clock duration.
+    // 2) Among VSync-locked frames (< 18.0 ms), rank by effective CPU workload (`max(main_busy, render_busy)`)
+    //    so heavy UI/Render frames surface instead of 1.1 ms idle frames with slight VSync phase jitter!
     let mut frames_sorted_desc: Vec<&ProfilerFrame> = frames.to_vec();
-    frames_sorted_desc.sort_by(|a, b| b.duration_ns.cmp(&a.duration_ns));
+    let vsync_breach_ns = 18_000_000u64;
+    frames_sorted_desc.sort_by(|a, b| {
+        let a_breach = a.duration_ns >= vsync_breach_ns;
+        let b_breach = b.duration_ns >= vsync_breach_ns;
+        match (b_breach, a_breach) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (true, true) => b.duration_ns.cmp(&a.duration_ns),
+            (false, false) => {
+                let wb = b.main_thread_busy_ns.max(b.render_thread_busy_ns);
+                let wa = a.main_thread_busy_ns.max(a.render_thread_busy_ns);
+                wb.cmp(&wa).then_with(|| b.duration_ns.cmp(&a.duration_ns))
+            }
+        }
+    });
     let worst_frames: Vec<FrameSpikeEntry> = frames_sorted_desc
         .into_iter()
         .take(10)
         .map(|f| {
-            let dominant_marker = f
-                .threads
-                .get(&main_tid)
-                .and_then(|mt| {
-                    mt.samples
-                        .iter()
-                        .filter(|s| {
-                            let n = session
-                                .markers
-                                .get(&s.marker_id)
-                                .map(|m| m.name.as_str())
-                                .unwrap_or("");
-                            !is_idle_or_wait_marker(n) && s.depth >= 1
-                        })
-                        .max_by_key(|s| s.self_ns())
+            // Aggregate per-marker self_ns across Main + Render threads for this frame,
+            // excluding VSync/Wait markers, Profiler.* instrumentation overhead, and outer PlayerLoop wrappers.
+            let mut per_marker_self: HashMap<u32, u64> = HashMap::new();
+            for (&tid, ts) in &f.threads {
+                let tinfo = session.threads.get(&tid);
+                if tid != main_tid && !is_render_thread_info(tinfo) {
+                    continue;
+                }
+                for s in &ts.samples {
+                    let Some(m) = session.markers.get(&s.marker_id) else {
+                        continue;
+                    };
+                    if is_marker_wait(Some(m), &session.categories)
+                        || is_profiler_overhead_name(&m.name)
+                        || matches!(m.name.as_str(), "PlayerLoop" | "Initialization" | "EarlyUpdate")
+                    {
+                        continue;
+                    }
+                    *per_marker_self.entry(s.marker_id).or_insert(0) += s.self_ns();
+                }
+            }
+            let dominant_marker = per_marker_self
+                .into_iter()
+                .max_by_key(|&(_, sns)| sns)
+                .and_then(|(mid, sns)| {
+                    session
+                        .markers
+                        .get(&mid)
+                        .map(|m| format!("{} ({:.2} ms self)", m.name, sns as f64 / 1_000_000.0))
                 })
-                .and_then(|s| session.markers.get(&s.marker_id))
-                .map(|m| format!("{} ({:.2} ms self)", m.name, m_self_ms(f, main_tid, m.id)))
                 .unwrap_or_else(|| "PlayerLoop".to_string());
 
             FrameSpikeEntry {
@@ -2140,21 +2177,6 @@ pub fn analyze_cpu_profile_frames(
         frame_series_ms,
         recommendations,
     }
-}
-
-fn m_self_ms(frame: &ProfilerFrame, tid: u64, marker_id: u32) -> f64 {
-    frame
-        .threads
-        .get(&tid)
-        .map(|ts| {
-            ts.samples
-                .iter()
-                .filter(|s| s.marker_id == marker_id)
-                .map(|s| s.self_ns())
-                .sum::<u64>() as f64
-                / 1_000_000.0
-        })
-        .unwrap_or(0.0)
 }
 
 fn html_esc(s: &str) -> String {

@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 
 #[derive(Serialize)]
 pub struct TreemapNode {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<usize>,
     pub name: String,
     pub type_name: String,
     pub shallow_bytes: u64,
@@ -132,14 +134,84 @@ pub fn build_treemap_data(
         max_children: usize,
     ) -> TreemapNode {
         let mut children = Vec::new();
-        if depth < max_depth {
-            for &ch in snap.dominator.children[nid].iter().take(max_children) {
-                if snap.dominator.retained_sizes[ch] > 0 {
+        let dom_kids: Vec<usize> = snap.dominator.children[nid]
+            .iter()
+            .copied()
+            .filter(|&ch| snap.dominator.retained_sizes[ch] > 0)
+            .collect();
+
+        if depth < max_depth && !dom_kids.is_empty() {
+            // When a top-level root/container (such as `<RootSet>` or `NativeRoot(Objects)`) dominates
+            // many flat siblings (> 16), group same-type siblings (>= 2 instances) into a drillable
+            // Type bucket so 100% of retained memory is visible at a glance without 50 tiny 2MiB boxes!
+            if depth <= 2 && dom_kids.len() > 16 {
+                let mut by_type: rustc_hash::FxHashMap<String, Vec<usize>> =
+                    rustc_hash::FxHashMap::default();
+                for ch in dom_kids {
+                    let tlabel = snap
+                        .graph
+                        .unity_object_class_label(ch, &snap.raw)
+                        .map(|u| format!("Native::{u}"))
+                        .unwrap_or_else(|| snap.graph.node_type_label(ch, &snap.raw));
+                    by_type.entry(tlabel).or_default().push(ch);
+                }
+                let mut grouped: Vec<TreemapNode> = Vec::with_capacity(by_type.len());
+                for (tlabel, mut members) in by_type {
+                    if members.len() == 1 {
+                        grouped.push(build_node(
+                            snap,
+                            members[0],
+                            depth + 1,
+                            max_depth,
+                            max_children,
+                        ));
+                    } else {
+                        members.sort_by(|&a, &b| {
+                            snap.dominator.retained_sizes[b].cmp(&snap.dominator.retained_sizes[a])
+                        });
+                        let tot_ret: u64 = members
+                            .iter()
+                            .map(|&m| snap.dominator.retained_sizes[m])
+                            .sum();
+                        let tot_shallow: u64 = members
+                            .iter()
+                            .map(|&m| snap.graph.nodes[m].shallow_size)
+                            .sum();
+                        let total_cnt = members.len();
+                        let sub_children: Vec<TreemapNode> = members
+                            .into_iter()
+                            .take(max_children.max(60))
+                            .map(|m| {
+                                build_node(
+                                    snap,
+                                    m,
+                                    (depth + 1).min(max_depth),
+                                    max_depth + 1,
+                                    max_children,
+                                )
+                            })
+                            .collect();
+                        grouped.push(TreemapNode {
+                            node_id: None,
+                            name: format!("{tlabel} ({total_cnt} objs)"),
+                            type_name: tlabel,
+                            shallow_bytes: tot_shallow,
+                            retained_bytes: tot_ret,
+                            children: sub_children,
+                        });
+                    }
+                }
+                grouped.sort_by(|a, b| b.retained_bytes.cmp(&a.retained_bytes));
+                grouped.truncate(max_children.max(40));
+                children = grouped;
+            } else {
+                for ch in dom_kids.into_iter().take(max_children) {
                     children.push(build_node(snap, ch, depth + 1, max_depth, max_children));
                 }
             }
         }
         TreemapNode {
+            node_id: (nid != snap.graph.virtual_root_id).then_some(nid),
             name: snap.graph.node_display_name(nid, &snap.raw),
             type_name: snap.graph.node_type_label(nid, &snap.raw),
             shallow_bytes: snap.graph.nodes[nid].shallow_size,

@@ -532,7 +532,7 @@ fn write_http_response(
     };
     let conn_hdr = if keep_alive { "keep-alive" } else { "close" };
     let head = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Profiler-Filename\r\nCache-Control: no-cache\r\nConnection: {conn_hdr}\r\n\r\n",
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Profiler-Filename\r\nCache-Control: no-store, no-cache, must-revalidate, max-age=0\r\nPragma: no-cache\r\nConnection: {conn_hdr}\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -1102,6 +1102,11 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
             } else {
                 analyze_cpu_profile_frames(&sess, &selected_frames, 25)
             };
+            let worst_frames = if !selected_frames.is_empty() && selected_frames.len() <= 2 {
+                sess.analyze(25).worst_frames
+            } else {
+                slice_adv.worst_frames.clone()
+            };
             json_ok(&json!({
                 "deep": deep,
                 "bottleneck_zh": slice_adv.bottleneck_summary_zh,
@@ -1110,7 +1115,8 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 "recommendations": slice_adv.recommendations,
                 "gc_hotspots": slice_adv.gc_alloc_hotspots,
                 "threads": slice_adv.thread_summaries,
-                "worst_frames": slice_adv.worst_frames,
+                "worst_frames": worst_frames,
+                "is_single_frame_focus": selected_frames.len() == 1,
             }))
         }
 

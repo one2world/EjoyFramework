@@ -180,6 +180,18 @@ pub fn compare_snapshots(a: &AnalyzedSnapshot, b: &AnalyzedSnapshot) -> Snapshot
             }
         }
         new_native_objects.sort_by(|x, y| y.3.cmp(&x.3));
+        let screenshot_objs: Vec<&(i64, String, String, u64)> = new_native_objects
+            .iter()
+            .filter(|o| o.2.starts_with("ProfilerScreenshot"))
+            .collect();
+        if !screenshot_objs.is_empty() {
+            let ss_bytes: u64 = screenshot_objs.iter().map(|o| o.3).sum();
+            warnings.push(format!(
+                "Target B includes {} Unity Profiler capture-screenshot RenderTexture(s) ({}) — profiler capture overhead rather than gameplay leak.",
+                screenshot_objs.len(),
+                crate::unity_views::format_bytes(ss_bytes)
+            ));
+        }
     }
 
     SnapshotDiffReport {

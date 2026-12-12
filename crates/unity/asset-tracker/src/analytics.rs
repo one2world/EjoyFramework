@@ -127,6 +127,7 @@ pub fn query_overview(
         let chunk_sz = (total_evs + nb - 1) / nb;
         let mut sim = session.baseline.clone();
         let (mut cur_uniq, _) = compute_unique_live_allocations(&sim);
+        let mut rolling_fp = sim.footprint_samples.last().map(|s| s.process_footprint_bytes);
         peak_bytes = cur_uniq;
         peak_seq = sim.as_of_seq;
 
@@ -140,7 +141,7 @@ pub fn query_overview(
             let mut loads = 0usize;
             let mut rels = 0usize;
             let mut mks = Vec::new();
-            let mut fp_opt = None;
+            let mut fp_opt = rolling_fp;
 
             for ev in chunk {
                 match &ev.payload {
@@ -156,7 +157,12 @@ pub fn query_overview(
                     TraceEventPayload::FootprintSample {
                         process_footprint_bytes,
                         ..
-                    } => fp_opt = Some(*process_footprint_bytes),
+                    } => {
+                        rolling_fp = Some(*process_footprint_bytes);
+                        fp_opt = fp_opt.map_or(Some(*process_footprint_bytes), |prev| {
+                            Some(prev.max(*process_footprint_bytes))
+                        });
+                    }
                     _ => {}
                 }
                 sim.apply_event(ev);
@@ -1122,8 +1128,26 @@ pub fn query_bundles(
             external_blocking_owners,
         });
     }
-    out.sort_by(|a, b| b.live_member_estimated_bytes.cmp(&a.live_member_estimated_bytes));
+    out.sort_by(|a, b| {
+        (b.unloaded_with_false && b.live_member_objects_count > 0)
+            .cmp(&(a.unloaded_with_false && a.live_member_objects_count > 0))
+            .then_with(|| (b.live_member_objects_count > 0).cmp(&(a.live_member_objects_count > 0)))
+            .then_with(|| b.live_member_estimated_bytes.cmp(&a.live_member_estimated_bytes))
+            .then_with(|| b.container_bytes.cmp(&a.container_bytes))
+    });
     out
+}
+
+pub fn fmt_byte_seconds(mib_s: f64) -> String {
+    if mib_s >= 0.1 {
+        format!("{mib_s:.2} MiB·s")
+    } else if mib_s >= 0.0001 {
+        format!("{:.2} KiB·s", mib_s * 1024.0)
+    } else if mib_s > 0.0 {
+        format!("{:.0} B·s", mib_s * 1_048_576.0)
+    } else {
+        "0 B·s".to_string()
+    }
 }
 
 // ============================================================================
@@ -1235,7 +1259,10 @@ pub fn analyze_preloads(
         }
     }
 
-    let session_ended = session.manifest.status == SessionStatus::Complete;
+    // When scrubbing to an earlier `as_of_seq < session.max_seq()`, the future is not yet observed
+    // (`RightTruncated`), so live pending preloads must NOT be prematurely condemned as `"Unclaimed"`!
+    let session_ended =
+        session.manifest.status == SessionStatus::Complete && cap_seq >= session.max_seq();
     let mut rows = Vec::new();
     let mut claimed_count = 0usize;
     let mut unclaimed_count = 0usize;
@@ -1472,6 +1499,7 @@ pub fn run_diagnostics(
     let preload = analyze_preloads(session, Some(st.as_of_seq));
     for pr in &preload.rows {
         if pr.claim_status == "Unclaimed" || pr.exclusive_preload_mib_seconds >= 2000.0 {
+            let cost_str = fmt_byte_seconds(pr.exclusive_preload_mib_seconds);
             items.push(LifetimeDiagnosticItem {
                 rule_id: "ALT-004-PRELOAD-COST".to_string(),
                 severity: if pr.claim_status == "Unclaimed" {
@@ -1482,12 +1510,12 @@ pub fn run_diagnostics(
                 target_runtime_id: Some(pr.runtime_id),
                 target_owner_id: None,
                 title_zh: format!(
-                    "预加载资源 '{}' 状态={}，独占提前驻留成本 {:.1} MiB·s",
-                    pr.name, pr.claim_status, pr.exclusive_preload_mib_seconds
+                    "预加载资源 '{}' 状态={}，独占提前驻留成本 {}",
+                    pr.name, pr.claim_status, cost_str
                 ),
                 title_en: format!(
-                    "Preloaded asset '{}' status={}, exclusive residency cost {:.1} MiB·s",
-                    pr.name, pr.claim_status, pr.exclusive_preload_mib_seconds
+                    "Preloaded asset '{}' status={}, exclusive residency cost {}",
+                    pr.name, pr.claim_status, cost_str
                 ),
                 evidence: format!(
                     "PreloadOwner={}, Ready={:.0}ms, FirstDemand={}",
@@ -1500,6 +1528,83 @@ pub fn run_diagnostics(
                 estimated_impact_bytes: pr.attributed_bytes,
                 recommendation_zh: "评估推迟预加载时机或改为进入前置阶段按需加载，并在正常异步构建中复验帧耗时。".to_string(),
                 recommendation_en: "Consider deferring preload timing or switching to on-demand loading, then verify frame times in an async build.".to_string(),
+            });
+        }
+    }
+
+    // 5. ObjectPool / AssetCache retaining assets originally loaded by already-closed business Owners!
+    let empty_set = FxHashSet::default();
+    let is_pool_or_cache = |o: &OwnerRecord| -> bool {
+        let ot = o.owner_type.to_lowercase();
+        let on = o.name.to_lowercase();
+        ot.contains("pool")
+            || ot.contains("cache")
+            || on.contains("pool")
+            || on.contains("cache")
+    };
+    let mut pool_retained_by_owner: FxHashMap<Id64, Vec<(&AssetObjectRecord, String)>> =
+        FxHashMap::default();
+    for obj in st.objects.values().filter(|o| o.is_alive()) {
+        let Some(fc) = &obj.first_load_cause else {
+            continue;
+        };
+        let orig_closed = st
+            .owners
+            .get(&fc.root_owner_id)
+            .is_some_and(|orig| orig.closed_seq.is_some() && !is_pool_or_cache(orig));
+        if !orig_closed {
+            continue;
+        }
+        let (roots, _) =
+            find_reaching_roots_and_paths(&st, GraphNodeKind::Asset, obj.runtime_id, &empty_set, &empty_set);
+        let non_unk: Vec<&OwnerRecord> = roots.iter().filter(|r| !r.is_unknown_root).collect();
+        if !non_unk.is_empty() && non_unk.iter().all(|r| is_pool_or_cache(r)) {
+            for r in non_unk {
+                pool_retained_by_owner
+                    .entry(r.owner_id)
+                    .or_default()
+                    .push((obj, fc.root_owner_name.clone()));
+            }
+        }
+    }
+    for (pool_oid, mut held_list) in pool_retained_by_owner {
+        if let Some(pool_owner) = st.owners.get(&pool_oid) {
+            held_list.sort_by(|a, b| b.0.total_estimated_bytes().cmp(&a.0.total_estimated_bytes()));
+            let sim = simulate_release(session, Some(st.as_of_seq), &[pool_oid], &[]);
+            let est_bytes: u64 = held_list.iter().map(|(o, _)| o.total_estimated_bytes()).sum();
+            let impact = sim.estimated_reclaimable_bytes.max(est_bytes);
+            let mut closed_origins: Vec<String> = held_list.iter().map(|(_, n)| n.clone()).collect();
+            closed_origins.sort();
+            closed_origins.dedup();
+            items.push(LifetimeDiagnosticItem {
+                rule_id: "ALT-006-POOL-CACHE-RETENTION".to_string(),
+                severity: "Warning".to_string(),
+                target_runtime_id: held_list.first().map(|(o, _)| o.runtime_id),
+                target_owner_id: Some(pool_oid),
+                title_zh: format!(
+                    "对象池/缓存 '{}' 仍在驻留 {} 个已关闭业务域（{}）遗留的资源",
+                    pool_owner.name,
+                    held_list.len(),
+                    closed_origins.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                ),
+                title_en: format!(
+                    "Pool/Cache '{}' still retains {} asset(s) loaded by closed owner(s) ({})",
+                    pool_owner.name,
+                    held_list.len(),
+                    closed_origins.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                ),
+                evidence: format!(
+                    "Sample assets: {}",
+                    held_list
+                        .iter()
+                        .take(4)
+                        .map(|(o, orig)| format!("{}#{} (from {})", o.name, o.runtime_id, orig))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                estimated_impact_bytes: impact,
+                recommendation_zh: "在切出战斗/关闭大型 UI 后按策略收缩或清空对应对象池（如 Purge UIFormInstancePool）并触发 UnloadUnusedAssets。".to_string(),
+                recommendation_en: "Trim or purge this pool/cache upon stage/UI exit and trigger UnloadUnusedAssets to reclaim pooled assets.".to_string(),
             });
         }
     }

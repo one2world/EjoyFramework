@@ -90,6 +90,7 @@ const STATE = {
     simReport: null,
     simOwnerId: null,
     highlightBundleId: null,
+    hideEmptyBundles: true,
     compLeft: "",
     compRight: "",
   },
@@ -103,7 +104,29 @@ function localizeBackendText(s) {
   if (gradeMatch) {
     return STATE.lang === "zh" ? `${gradeMatch[1]} (${gradeMatch[2].trim()})` : `${gradeMatch[1]} (${gradeMatch[3].trim()})`;
   }
-  if (STATE.lang === "zh") return raw;
+  if (STATE.lang === "zh") {
+    return raw
+      .replace(/^Editor capture detected$/, "检测到 Unity Editor 编辑器抓包")
+      .replace(/^Memory usage in the Unity Editor mixes Edit Mode & Play Mode assets\. Profile a Development Player build for accurate target metrics\.$/, "Editor 内存混杂了编辑器资产与运行态资产，建议连接真机 Development Player 采集以获取精准目标指标。")
+      .replace(/^Legacy snapshot format \(< v11\)$/, "旧版快照格式 (< v11)")
+      .replace(/^Snapshot lacks ProfileTargetInfo and MemoryStats chapters\.$/, "该快照缺少 ProfileTargetInfo 与 MemoryStats 元数据章节。")
+      .replace(/^System Allocator is active$/, "当前启用了系统默认分配器 (System Allocator)")
+      .replace(/^Dynamic Heap Allocator is generally more efficient and tracks Native Object regions accurately\.$/, "Dynamic Heap Allocator 通常具备更高分配效率并能精确追踪 Native 内存分区。")
+      .replace(/^Partial CaptureFlags \(missing: (.+)\)$/, "采集标志不完整 (缺少: $1)")
+      .replace(/^Pass CaptureFlags::all\(\) when calling MemoryProfiler\.TakeSnapshot for complete Native \+ Managed cross-referencing\.$/, "调用 MemoryProfiler.TakeSnapshot 时建议传入 CaptureFlags.All 以保留完整 Native + Managed 交叉引用。")
+      .replace(/^(\d+) Leaked Managed Shell\(s\) retaining (.+) bytes$/, "$1 个残留托管空壳 (Leaked Managed Shells) 锁死 $2")
+      .replace(/^Destroyed UnityEngine\.Object C# wrappers \(`m_CachedPtr == 0`\) are still referenced on the managed heap, preventing GC of their managed subgraphs!$/, "已 Destroy 的 UnityEngine.Object C# 包装壳 (`m_CachedPtr == 0`) 仍被托管堆强引用，阻碍其托管子图被 GC 回收！")
+      .replace(/^(\d+) Potential Duplicate Asset Group\(s\) wasting (.+)$/, "$1 组疑似同源重复驻留资产，白白浪费 $2")
+      .replace(/^Multiple NativeObjects share identical type, name, and byte size \(commonly caused by AssetBundle \+ Resources duplication\)\.$/, "多个 NativeObject 具有相同类型、名称与字节大小（常见于 AssetBundle 与 Resources 双重加载或未共享依赖包）。")
+      .replace(/^(\d+) unique Texture\/Mesh asset\(s\) have Read\/Write Enabled \(saves ~(.+) CPU copy; (\d+) total \/ (.+)\)$/, "$1 个非重复 Texture/Mesh 开启了 Read/Write（关闭约省 $2 CPU 副本；含重复共 $3 个 / $4）")
+      .replace(/^CPU-readable textures and meshes keep an extra copy in CPU RAM alongside GPU VRAM \(duplicate copies excluded to avoid double-counting\)\.$/, "开启 Read/Write 会在 GPU 显存外额外保留一份 CPU 内存副本（已自动剔除与重复资产重叠的项，避免双计）。")
+      .replace(/^(\d+) Unity Profiler capture-screenshot RenderTexture\(s\) \((.+)\)$/, "$1 个 Unity Profiler 抓包截图缓存 RenderTexture ($2)")
+      .replace(/^ProfilerScreenshot\* RenderTextures are created by Unity MemoryProfiler during snapshot capture and are not gameplay memory leaks\.$/, "ProfilerScreenshot* 是 Unity MemoryProfiler 抓快照瞬间生成的截屏纹理，属于采集开销而非业务内存泄漏。")
+      .replace(/^Snapshots originate from different \(or unknown\) runtime sessions; InstanceIDs and raw addresses are not 1:1 comparable\.$/, "两份快照来自不同运行进程会话（Session GUID 不同）：将按类型与名称对齐对比，InstanceID 与原始地址不做 1:1 比对。")
+      .replace(/^Unity version changed: '(.+)' vs '(.+)'\.$/, "Unity 引擎版本不同：'$1' vs '$2'。")
+      .replace(/^CaptureFlags differ: (.+) vs (.+)\.$/, "快照采集标志 (CaptureFlags) 不同：$1 vs $2。")
+      .replace(/^Target B includes (\d+) Unity Profiler capture-screenshot RenderTexture\(s\) \((.+)\) — profiler capture overhead rather than gameplay leak\.$/, "注意：Target B 包含 $1 个 Unity Profiler 抓包截屏纹理 ProfilerScreenshot*（共 $2），属于抓包工具瞬时开销而非业务新增泄漏。");
+  }
   return raw
     .replace(/ — 锁死保留内存 \(Retained\): /g, " — Retained: ")
     .replace(/ \| 引用链: /g, " | Path: ")
@@ -136,6 +159,16 @@ function fmtBytes(b) {
 function fmtSignedBytes(b) {
   const n = Number(b || 0);
   return (n > 0 ? "+" : "") + fmtBytes(n);
+}
+function fmtByteSeconds(mibS) {
+  const num = Number(mibS || 0);
+  const neg = num < 0 ? "-" : "";
+  const v = Math.abs(num);
+  if (v === 0) return "0 B·s";
+  if (v >= 0.1) return neg + v.toFixed(2) + " MiB·s";
+  const kibS = v * 1024;
+  if (kibS >= 0.05) return neg + kibS.toFixed(2) + " KiB·s";
+  return neg + Math.max(1, Math.round(v * 1048576)) + " B·s";
 }
 
 async function apiGet(url) {
@@ -188,7 +221,7 @@ function updateHeaderChrome() {
   else if (STATE.module === "snap") capBtn.textContent = t("💾 真机抓包 / 导入 .snap", "💾 Capture / Import .snap");
   else capBtn.textContent = t("🎛 远程控制 / 导入 .alt", "🎛 Control / Import .alt");
 
-  document.getElementById("btnLang").textContent = STATE.lang === "zh" ? "切换英文 / EN" : "切换中文 / ZH";
+  document.getElementById("btnLang").textContent = STATE.lang === "zh" ? "🌐 EN" : "🌐 中文";
 }
 
 function toggleLang() {
@@ -542,7 +575,10 @@ async function renderRawAnalyzeView(container, artId) {
 
     <div class="grid-equal">
       <div class="panel">
-        <h3 class="panel-title" style="margin-bottom:10px">💡 ${t("CPU 瓶颈行动建议 & 最慢尖峰帧 (点击帧号跳转纳秒泳道)", "CPU Recommendations & Worst Spike Frames")}</h3>
+        <div class="panel-hdr" style="margin-bottom:10px">
+          <h3 class="panel-title">💡 ${t("CPU 瓶颈行动建议 & 最慢尖峰帧 (点击帧号全局聚焦该帧)", "CPU Recommendations & Worst Spike Frames")}</h3>
+          ${rs.frameRange ? `<button class="chip active" onclick="setRawFrameRange('')">↺ ${t("恢复全部帧", "All Frames")} (${esc(rs.frameRange)})</button>` : ""}
+        </div>
         ${(res.recommendations || []).map((r, rIdx) => `<div style="margin-bottom:10px;padding:8px 10px;background:#090e1a;border-radius:6px;border-left:3px solid #f59e0b">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <div><span class="badge b-warn">${esc(r.severity)}</span> <strong>${esc(t(r.title_zh, r.title_en))}</strong></div>
@@ -551,13 +587,16 @@ async function renderRawAnalyzeView(container, artId) {
           <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(t(r.recommendation_zh, r.recommendation_en))}</div>
         </div>`).join("") || `<div style="color:#22c55e;margin-bottom:10px">${t("当前帧区间无显著 CPU 退化告警。", "No critical CPU bottlenecks flagged.")}</div>`}
         <div class="scroll-box" style="max-height:215px"><table class="data"><thead><tr><th>Frame</th><th>Total</th><th>Main / Render</th><th>GC.Alloc</th><th>Dominant Self</th></tr></thead><tbody>
-          ${(res.worst_frames || []).map(wf => `<tr class="clickable" onclick="jumpRawToSpikeFrame('${esc(artId)}',${wf.frame_index})">
-            <td style="white-space:nowrap"><code>#${wf.frame_index}</code></td>
-            <td style="white-space:nowrap"><strong style="color:${wf.frame_ms > 20 ? '#f59e0b' : '#e2e8f0'}">${wf.frame_ms.toFixed(2)} ms</strong></td>
-            <td style="white-space:nowrap">${wf.main_busy_ms.toFixed(2)} / ${wf.render_busy_ms.toFixed(2)} ms</td>
-            <td style="white-space:nowrap">${wf.gc_alloc_bytes > 0 ? fmtBytes(wf.gc_alloc_bytes) : "-"}</td>
-            <td><code class="cell-trunc" style="max-width:190px" title="${esc(wf.dominant_marker)}">${esc(wf.dominant_marker)}</code></td>
-          </tr>`).join("")}
+          ${(res.worst_frames || []).map(wf => {
+            const isActiveSpike = rs.frameRange === `${wf.frame_index}..${wf.frame_index}` || rs.frameRange === String(wf.frame_index);
+            return `<tr class="clickable ${isActiveSpike ? 'selected-row' : ''}" onclick="jumpRawToSpikeFrame('${esc(artId)}',${wf.frame_index})">
+              <td style="white-space:nowrap"><code>#${wf.frame_index}</code></td>
+              <td style="white-space:nowrap"><strong style="color:${wf.frame_ms > 20 ? '#f59e0b' : '#e2e8f0'}">${wf.frame_ms.toFixed(2)} ms</strong></td>
+              <td style="white-space:nowrap">${wf.main_busy_ms.toFixed(2)} / ${wf.render_busy_ms.toFixed(2)} ms</td>
+              <td style="white-space:nowrap">${wf.gc_alloc_bytes > 0 ? fmtBytes(wf.gc_alloc_bytes) : "-"}</td>
+              <td><code class="cell-trunc" style="max-width:190px" title="${esc(wf.dominant_marker)}">${esc(wf.dominant_marker)}</code></td>
+            </tr>`;
+          }).join("")}
         </tbody></table></div>
       </div>
 
@@ -592,12 +631,15 @@ function jumpRawToSandwich(markerName) {
 }
 
 function jumpRawToSpikeFrame(artId, frameIndex) {
+  STATE.raw.frameRange = `${frameIndex}..${frameIndex}`;
   STATE.raw.swimStart = frameIndex;
   STATE.raw.swimEnd = frameIndex;
   STATE.raw.flameMode = "swimlanes";
-  renderCpuFlameSubView(artId);
-  const p = document.getElementById("cpuFlamePanel");
-  if (p) p.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  syncHash();
+  renderApp().then(() => {
+    const p = document.getElementById("cpuFlamePanel");
+    if (p) p.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
 }
 
 function jumpRawToJankOrSpike(artId) {
@@ -668,7 +710,12 @@ async function renderCpuFlameSubView(artId) {
       false,
       document.getElementById("flameCrumbs"),
       document.getElementById("flameResetBtn"),
-      document.getElementById("flameSearchInp")
+      document.getElementById("flameSearchInp"),
+      node => {
+        if (node && node.name && !/^\[.*\]$/.test(node.name) && !node.name.startsWith("All ")) {
+          jumpRawToSandwich(node.name);
+        }
+      }
     );
   } else if (rs.flameMode === "swimlanes") {
     const sq = new URLSearchParams({ id: artId, max_frames: "12" });
@@ -685,8 +732,8 @@ async function renderCpuFlameSubView(artId) {
       <div class="crumb-bar">
         <div><strong>${t("帧窗口", "Frame Window")}: #${lanesData.frame_start}..#${lanesData.frame_end}</strong> (${lanesData.total_duration_ms.toFixed(2)} ms · ${lanesData.lanes.length} ${t("活跃线程", "active threads")})</div>
         <div class="chip-row">
-          <button class="chip" onclick="STATE.raw.swimStart=${d.max_frame_index};STATE.raw.swimEnd=${d.max_frame_index};renderCpuFlameSubView('${esc(artId)}')">⚡ ${t("定位最慢尖峰帧", "Focus Worst Spike")} #${d.max_frame_index}</button>
-          ${rs.swimStart != null ? `<button class="chip" onclick="STATE.raw.swimStart=null;STATE.raw.swimEnd=null;renderCpuFlameSubView('${esc(artId)}')">↺ ${t("恢复多帧窗口", "Multi-Frame Window")}</button>` : ""}
+          <button class="chip" onclick="jumpRawToSpikeFrame('${esc(artId)}',${d.max_frame_index})">⚡ ${t("定位最慢尖峰帧", "Focus Worst Spike")} #${d.max_frame_index}</button>
+          ${(rs.swimStart != null || rs.frameRange) ? `<button class="chip" onclick="setRawFrameRange('')">↺ ${t("恢复多帧窗口", "Multi-Frame Window")}</button>` : ""}
           <button class="btn" id="swimZoomIn">＋</button>
           <button class="btn" id="swimZoomOut">－</button>
           <button class="btn" id="swimReset">↺</button>
@@ -839,9 +886,9 @@ async function renderRawCompareView(container) {
     <div class="grid-2">
       <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("双分布重叠直方图 (蓝=基准A, 橙=目标B)", "Dual Overlaid Frame Histogram (Blue=A, Orange=B)")}</h3><canvas id="cvDualHist" class="viz" height="240"></canvas></div>
       <div class="panel">
-        <h3 class="panel-title" style="margin-bottom:8px">${t("红蓝差分火焰图 (红=变慢退化, 蓝=加速优化, 点击下钻)", "Differential Flamegraph (Red=Slower, Blue=Faster)")}</h3>
-        <div class="crumb-bar"><div id="diffFlameCrumbs"></div><button class="btn" id="diffFlameReset">↺ Reset</button></div>
-        <canvas id="cvDiffFlame" class="viz" height="210"></canvas>
+        <h3 class="panel-title" style="margin-bottom:8px">${t("红蓝差分火焰图 (红=变慢退化, 蓝=加速优化, 点击分支下钻, 点击叶子/双击溯源)", "Differential Flamegraph (Red=Slower, Blue=Faster, Click to zoom / Sandwich)")}</h3>
+        <div class="crumb-bar"><div id="diffFlameCrumbs"></div><div class="chip-row"><button class="chip" id="diffFlameSandwichBtn" style="display:none">🥪 ${t("溯源当前焦点", "Sandwich Focus")}</button><button class="btn" id="diffFlameReset">↺ Reset</button></div></div>
+        <div class="scroll-box" style="max-height:250px"><canvas id="cvDiffFlame" class="viz" height="210"></canvas></div>
       </div>
     </div>
     <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">Marker Comparison Table (${cmp.marker_diffs.length})</h3>
@@ -853,7 +900,22 @@ async function renderRawCompareView(container) {
       </tbody></table></div>
     </div>`;
   drawDualHistogram(document.getElementById("cvDualHist"), cmp.overlaid_histogram);
-  mountInteractiveFlameCanvas(document.getElementById("cvDiffFlame"), cmp.diff_flamegraph, true, document.getElementById("diffFlameCrumbs"), document.getElementById("diffFlameReset"), null);
+  mountInteractiveFlameCanvas(
+    document.getElementById("cvDiffFlame"),
+    cmp.diff_flamegraph,
+    true,
+    document.getElementById("diffFlameCrumbs"),
+    document.getElementById("diffFlameReset"),
+    null,
+    node => {
+      if (!node || !node.name || /^\[.*\]$/.test(node.name) || node.name.startsWith("Diff") || node.name.startsWith("All ")) return;
+      STATE.raw.activeId = rs.compRight || rs.compLeft;
+      STATE.raw.frameRange = rs.compFramesB || "";
+      STATE.raw.sandwichFocus = node.name;
+      STATE.raw.flameMode = "sandwich";
+      switchModuleView("analyze");
+    }
+  );
 }
 
 async function renderRawArchiveAndGateView(container) {
@@ -1008,10 +1070,25 @@ async function renderOmemAnalyzeView(container, artId) {
     <div class="kpis">
       <div class="kpi kpi-link" onclick="switchOmemLens('search')" title="${t("点击查看全量追踪对象", "Click to browse all tracked objects")}"><div class="lbl">Total Tracked ↗</div><div class="val" style="color:#34d399">${fmtBytes(rep.total_tracked_bytes)}</div><div class="sub">Health ${rep.health_score}/100 · ${data.total_entries.toLocaleString()} entries</div></div>
       <div class="kpi kpi-link" onclick="switchOmemLens('roots')" title="${t("点击查看五大官方分类树", "Click to view 5 Canonical Roots")}"><div class="lbl">Unity Objects ↗</div><div class="val">${fmtBytes(rep.unity_objects_bytes)}</div><div class="sub">${rep.unity_objects_count.toLocaleString()} objects · ${data.total_references.toLocaleString()} edges</div></div>
-      <div class="kpi kpi-link" onclick="switchOmemLens('orphans')" title="${t("点击直接排查孤儿资产", "Click to inspect Orphan Native Assets")}"><div class="lbl">${t("无父引用孤儿资产 (Orphans) ↗", "Orphan Native Assets ↗")}</div><div class="val" style="color:#f59e0b">${fmtBytes(deep.orphan_native_assets_bytes)}</div><div class="sub">${deep.orphan_native_assets_count.toLocaleString()} objs (UnloadUnusedAssets)</div></div>
+      <div class="kpi kpi-link" onclick="switchOmemLens('orphans')" title="${t("点击直接排查孤儿资产", "Click to inspect Orphan Native Assets")}"><div class="lbl">${t("孤儿未引用资产 ↗", "Orphan Native Assets ↗")}</div><div class="val" style="color:#f59e0b">${fmtBytes(deep.orphan_native_assets_bytes)}</div><div class="sub">${deep.orphan_native_assets_count.toLocaleString()} objs (UnloadUnusedAssets)</div></div>
       <div class="kpi kpi-link" onclick="switchOmemLens('duplicates')" title="${t("点击直接排查重复驻留资产", "Click to inspect Duplicate Assets")}"><div class="lbl">${t("同名重复驻留浪费 ↗", "Duplicate Asset Waste ↗")}</div><div class="val" style="color:${rep.duplicate_clusters.length ? '#ef4444' : '#e2e8f0'}">${fmtBytes(rep.duplicate_clusters.reduce((a, c) => a + c.wasted_bytes, 0))}</div><div class="sub">${rep.duplicate_clusters.length} duplicate clusters</div></div>
-      <div class="kpi kpi-link" onclick="switchOmemLens('bundles')" title="${t("点击查看 AssetBundles 列表", "Click to inspect AssetBundles")}"><div class="lbl">AssetBundles / Native ↗</div><div class="val">${fmtBytes(deep.serialized_files_bytes)}</div><div class="sub">${deep.serialized_files_count} CABs · Subsys ${fmtBytes(rep.native_subsystem_bytes)}</div></div>
+      <div class="kpi kpi-link" onclick="switchOmemLens('bundles')" title="${t("点击查看 AssetBundles 列表", "Click to inspect AssetBundles")}"><div class="lbl">AssetBundles / Native ↗</div><div class="val">${fmtBytes(deep.serialized_files_bytes)}</div><div class="sub">${deep.serialized_files_count} Bundles/CABs · Subsys ${fmtBytes(rep.native_subsystem_bytes)}</div></div>
     </div>
+
+    ${(rep.recommendations || []).length ? `<div class="panel" style="padding:10px 14px">
+      <div class="grid-equal">
+        ${rep.recommendations.map((rc, rIdx) => `<div style="padding:8px 10px;background:#090e1a;border:1px solid var(--border);border-left:3px solid ${rc.severity === 'High' || rc.severity === 'Critical' ? '#ef4444' : '#f59e0b'};border-radius:6px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <div><span class="badge ${rc.severity === 'High' || rc.severity === 'Critical' ? 'b-crit' : 'b-warn'}">${esc(rc.severity)}</span> <strong>${esc(t(rc.title_zh, rc.title_en))}</strong></div>
+            <div class="chip-row">
+              ${rc.estimated_savings_bytes > 0 ? `<span class="badge b-ok">${fmtBytes(rc.estimated_savings_bytes)}</span>` : ""}
+              <button class="chip" onclick="investigateOmemRecommendation(${rIdx})">🔍 ${t("定位排查", "Investigate")}</button>
+            </div>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(t(rc.action_zh, rc.action_en))}</div>
+        </div>`).join("")}
+      </div>
+    </div>` : ""}
 
     <div class="split-omem">
       <div class="panel">
@@ -1045,6 +1122,35 @@ async function renderOmemAnalyzeView(container, artId) {
   if (initialQuery) {
     await inspectOmemEntry(artId, initialQuery);
   }
+}
+
+function investigateOmemRecommendation(idx) {
+  const d = window.__omemData;
+  const rc = d && d.rep && d.rep.recommendations && d.rep.recommendations[idx];
+  if (!rc) return;
+  const text = `${rc.title_en || ""} ${rc.title_zh || ""}`.toLowerCase();
+  if (text.includes("duplicate") || text.includes("重复")) {
+    switchOmemLens("duplicates");
+  } else if (text.includes("dontsave") || text.includes("not saved")) {
+    STATE.omem.expandedRoots["Not Saved"] = true;
+    switchOmemLens("roots");
+  } else if (text.includes("bundle") || text.includes("serializedfile")) {
+    switchOmemLens("bundles");
+  } else {
+    switchOmemLens("orphans");
+  }
+}
+
+function localizeOmemRootDesc(root) {
+  if (STATE.lang === "zh") return root.description_zh || "";
+  const map = {
+    Assets: "Disk/AssetBundle loaded assets (Texture2D, Mesh, AudioClip, AnimationClip, Material, Font...)",
+    "Scene Memory": "Active scene hierarchy objects (GameObject, Transform, MonoBehaviour, Renderer...)",
+    "Not Saved": "Runtime dynamic objects marked HideFlags.DontSave / DontDestroyOnLoad (never auto-unloaded)",
+    "Builtin Resources": "Unity engine built-in default shaders, meshes, fonts, and materials",
+    Other: "Native C++ subsystem allocations, SerializedFile headers, and runtime summaries",
+  };
+  return map[root.root_name] || root.description_zh || "";
 }
 
 function switchOmemLens(mode) {
@@ -1085,7 +1191,7 @@ async function renderOmemLeft(autoInspectFirst) {
     for (const root of deep.canonical_roots) {
       const expanded = !!os.expandedRoots[root.root_name];
       rows += `<tr class="clickable" style="background:#0f172a" onclick="toggleOmemRoot('${esc(root.root_name)}')">
-        <td colspan="4"><strong style="color:#34d399">${expanded ? "▼" : "▶"} ${esc(root.root_name)}</strong> — <strong>${fmtBytes(root.total_bytes)}</strong> (${root.count.toLocaleString()} items) <span style="color:var(--muted);font-size:11px">${esc(root.description_zh)}</span></td>
+        <td colspan="4"><strong style="color:#34d399">${expanded ? "▼" : "▶"} ${esc(root.root_name)}</strong> — <strong>${fmtBytes(root.total_bytes)}</strong> (${root.count.toLocaleString()} items) <span style="color:var(--muted);font-size:11px">${esc(localizeOmemRootDesc(root))}</span></td>
       </tr>`;
       if (!expanded) continue;
       for (const cg of root.classes) {
@@ -1149,15 +1255,17 @@ async function renderOmemLeft(autoInspectFirst) {
       window.__omemFirstQuery = "id:" + dups[0].instance_ids[0];
       if (autoInspectFirst) STATE.omem.activeDupIds = dups[0].instance_ids;
     }
+    const globalSearchHint = os.search ? ` <button class="chip" onclick="STATE.omem.mode='search';STATE.omem.offset=0;renderOmemLeft(true)">🔎 ${t(`在全量对象中搜索 "${os.search}"`, `Search all objects for "${os.search}"`)}</button>` : "";
     wrap.innerHTML = `<div class="scroll-box" style="max-height:560px"><table class="data"><thead><tr><th>Class &amp; Name</th><th>Copies</th><th>Each</th><th>Wasted</th></tr></thead><tbody>
-      ${dups.map((d, di) => `<tr data-dup="${di}" class="clickable" onclick="inspectOmemDuplicateCluster('${esc(artId)}',${JSON.stringify(d.instance_ids).replace(/"/g, '&quot;')},${di})"><td><code>${esc(d.class_name)}</code> "${esc(d.name)}"</td><td style="white-space:nowrap">×${d.copies}</td><td style="white-space:nowrap">${fmtBytes(d.each_bytes)}</td><td style="white-space:nowrap"><strong style="color:#ef4444">${fmtBytes(d.wasted_bytes)}</strong></td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">${t("未检测到同名重复驻留资产", "No duplicate clusters")}</td></tr>`}
+      ${dups.map((d, di) => `<tr data-dup="${di}" class="clickable" onclick="inspectOmemDuplicateCluster('${esc(artId)}',${JSON.stringify(d.instance_ids).replace(/"/g, '&quot;')},${di})"><td><code>${esc(d.class_name)}</code> "${esc(d.name)}"</td><td style="white-space:nowrap">×${d.copies}</td><td style="white-space:nowrap">${fmtBytes(d.each_bytes)}</td><td style="white-space:nowrap"><strong style="color:#ef4444">${fmtBytes(d.wasted_bytes)}</strong></td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">${t("未检测到匹配的重复驻留资产", "No matching duplicate clusters")}${globalSearchHint}</td></tr>`}
     </tbody></table></div>`;
   } else {
     const q = (os.search || "").toLowerCase();
     const sfs = deep.serialized_files.filter(s => !q || s.bundle_name.toLowerCase().includes(q));
     if (sfs.length) window.__omemFirstQuery = "#" + sfs[0].entry_index;
-    wrap.innerHTML = `<div class="scroll-box" style="max-height:560px"><table class="data"><thead><tr><th>AssetBundle / SerializedFile</th><th>Header Size</th><th>Out Refs</th></tr></thead><tbody>
-      ${sfs.map(s => `<tr data-idx="${s.entry_index}" class="clickable ${os.selectedIdx === s.entry_index ? 'selected-row' : ''}" onclick="STATE.omem.activeDupIds=null;inspectOmemEntry('${esc(artId)}','#${s.entry_index}')"><td title="${esc(s.bundle_name)}"><code class="cell-trunc" style="max-width:340px">${esc(s.bundle_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(s.header_bytes)}</strong></td><td style="white-space:nowrap">${s.outgoing_refs_count}</td></tr>`).join("") || `<tr><td colspan="3" style="text-align:center;color:var(--muted);padding:20px">${t("无匹配 AssetBundle 包头", "No matching AssetBundles")}</td></tr>`}
+    const globalSearchHint = os.search ? ` <button class="chip" onclick="STATE.omem.mode='search';STATE.omem.offset=0;renderOmemLeft(true)">🔎 ${t(`在全量对象中搜索 "${os.search}"`, `Search all objects for "${os.search}"`)}</button>` : "";
+    wrap.innerHTML = `<div class="scroll-box" style="max-height:560px"><table class="data"><thead><tr><th>AssetBundle / SerializedFile</th><th>Size</th><th>In Refs (C#)</th><th>Out Refs</th></tr></thead><tbody>
+      ${sfs.map(s => `<tr data-idx="${s.entry_index}" class="clickable ${os.selectedIdx === s.entry_index ? 'selected-row' : ''}" onclick="STATE.omem.activeDupIds=null;inspectOmemEntry('${esc(artId)}','#${s.entry_index}')"><td title="${esc(s.bundle_name)}"><code class="cell-trunc" style="max-width:300px">${esc(s.bundle_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(s.header_bytes)}</strong></td><td style="white-space:nowrap;color:${s.incoming_refs_count > 0 ? '#34d399' : 'var(--muted)'}"><strong>${s.incoming_refs_count}</strong></td><td style="white-space:nowrap">${s.outgoing_refs_count}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">${t("无匹配 AssetBundle 包头", "No matching AssetBundles")}${globalSearchHint}</td></tr>`}
     </tbody></table></div>`;
   }
 
@@ -1209,8 +1317,8 @@ function explainOmemZeroInDegree(n) {
     return t("当前活动场景内对象（随场景卸载或 Object.Destroy 释放）", "Active scene object (freed on scene unload or Object.Destroy)");
   }
   return t(
-    "入度为 0（仅被原生资产表记录，无任何托管脚本或场景对象引用 — 调用 Resources.UnloadUnusedAssets() 或 AssetBundle.Unload(true) 可释放）",
-    "In-degree = 0 (unreferenced native asset — reclaimable via Resources.UnloadUnusedAssets() or AssetBundle.Unload(true))"
+    "入度为 0（无场景或托管对象直接引用：① 若为孤立加载残余，调用 Resources.UnloadUnusedAssets() 可回收；② 若由未卸载 AssetBundle 加载，因轻量 .omem 不记录 C++ 包内子资产边，请结合「📦 Bundles」页签或全量 .snap 快照核查所属 Bundle）",
+    "In-degree = 0 (no scene/managed reference: reclaimable via Resources.UnloadUnusedAssets(), or retained by an open AssetBundle whose C++ container->asset edges are only serialized in full .snap captures — check 📦 Bundles or .snap)"
   );
 }
 
@@ -1650,9 +1758,10 @@ async function renderSnapOqlAndNodeInspector(container, artId) {
       </div>
     </div>`;
 
+  const fallbackNid = qRes.rows.length > 0 ? "#" + qRes.rows[0].node_id : null;
   const targetNid = ss.selectedNode != null ? ss.selectedNode : (qRes.rows.length > 0 ? qRes.rows[0].node_id : null);
   if (targetNid != null) {
-    await inspectSnapNode(artId, "#" + targetNid);
+    await inspectSnapNode(artId, "#" + targetNid, { fallbackTarget: fallbackNid });
   }
 }
 
@@ -1798,6 +1907,21 @@ function renderMergedRootTreeHtml(nodes, depth, artId) {
     </div>`).join("");
 }
 
+function formatSnapFieldValueHtml(artId, val) {
+  const raw = String(val ?? "");
+  const m = raw.match(/^(0x[0-9A-Fa-f]+)\s*->\s*#(\d+)\s*(.*)$/);
+  if (m) {
+    const [, hex, nid, rest] = m;
+    return `<a href="javascript:void(0)" style="color:#a78bfa;text-decoration:underline;font-weight:600" onclick="inspectSnapNode('${esc(artId)}','#${nid}')" title="${esc(raw)}">#${nid} ${esc(rest || "Object")}</a> <code style="color:var(--muted);font-size:10.5px">(${esc(hex)})</code>`;
+  }
+  const hexOnly = raw.match(/^(0x[1-9A-Fa-f][0-9A-Fa-f]{5,})$/);
+  if (hexOnly) {
+    const hex = hexOnly[1];
+    return `<a href="javascript:void(0)" style="color:#38bdf8;text-decoration:underline" onclick="inspectSnapNode('${esc(artId)}','${esc(hex)}')" title="${t("点击按地址尝试定位堆节点", "Click to inspect target address")}"><code>${esc(hex)}</code></a>`;
+  }
+  return `<code style="word-break:break-word">${esc(raw)}</code>`;
+}
+
 function goBackSnapInspector(artId) {
   const hist = STATE.snap.inspectHistory;
   if (!hist || !hist.length) return;
@@ -1815,6 +1939,10 @@ async function inspectSnapNode(artId, target, opts) {
     d = await apiGet(`/api/snap/node?id=${encodeURIComponent(artId)}&target=${encodeURIComponent(target)}`);
   } catch (e) {
     if (epoch !== __inspectSnapEpoch) return;
+    if (opts && opts.fallbackTarget && opts.fallbackTarget !== target) {
+      STATE.snap.selectedNode = null;
+      return inspectSnapNode(artId, opts.fallbackTarget, { skipHistory: true });
+    }
     box.innerHTML = `<h3 class="panel-title">🔍 ${t("节点与托管字段检视器 (dumpobj)", "Node & Managed Fields Inspector")}</h3><p style="color:var(--muted)">${esc(e.message)}</p>`;
     return;
   }
@@ -1851,9 +1979,9 @@ async function inspectSnapNode(artId, target, opts) {
       ${btSteps.map((st, i) => `<div style="padding-left:${i * 13}px;cursor:pointer" onclick="inspectSnapNode('${esc(artId)}','#${st.node_id}')">↳ <code>#${st.node_id}</code> <strong>${esc(st.node_name)}</strong> ${st.edge_to_next ? `<span style="color:#fcd34d">--[${esc(st.edge_to_next)}]--></span>` : ""}</div>`).join("") || "Root node"}
     </div>
 
-    ${fields.length ? `<h4 style="margin:8px 0 6px;color:#6ee7b7">📦 Managed Fields (dumpobj)</h4>
-      <div class="scroll-box" style="max-height:180px;margin-bottom:10px"><table class="data"><thead><tr><th>Off</th><th>Field</th><th>Type</th><th>Value</th></tr></thead><tbody>
-        ${fields.map(f => `<tr><td>+${f.offset}</td><td><code>${esc(f.name)}</code></td><td><span class="cell-trunc" style="max-width:110px" title="${esc(f.type_name)}">${esc(f.type_name)}</span></td><td><code class="cell-trunc" style="max-width:120px" title="${esc(f.value)}">${esc(f.value)}</code></td></tr>`).join("")}
+    ${fields.length ? `<h4 style="margin:8px 0 6px;color:#6ee7b7">📦 Managed Fields (dumpobj — ${t("点击紫色指针链接继续下钻", "Click pointer links to hop")})</h4>
+      <div class="scroll-box" style="max-height:195px;margin-bottom:10px"><table class="data"><thead><tr><th>Off</th><th>Field</th><th>Type</th><th>Value</th></tr></thead><tbody>
+        ${fields.map(f => `<tr><td style="white-space:nowrap">+${f.offset}</td><td><code>${esc(f.name)}</code></td><td><span class="cell-trunc" style="max-width:105px" title="${esc(f.type_name)}">${esc(f.type_name)}</span></td><td style="max-width:230px;word-break:break-word">${formatSnapFieldValueHtml(artId, f.value)}</td></tr>`).join("")}
       </tbody></table></div>` : ""}
 
     <div class="grid-equal">
@@ -2007,24 +2135,25 @@ async function renderMemoryFormatCompareView(container, fmt) {
     const res = await apiGet(`/api/compare/memory?left=${encodeURIComponent(ms.compLeft)}&right=${encodeURIComponent(ms.compRight)}&unchanged=${ms.compShowUnchanged ? '1' : '0'}`);
     const tm = res.diff_treemap, df = res.diff;
     const tmChildren = tm.children || [];
-    const warnings = (df.warnings || []).map(w => `<div class="warn-banner">⚠ ${esc(w)}</div>`).join("");
+    const warnings = (df.warnings || []).map(w => `<div class="warn-banner">⚠ ${esc(localizeBackendText(w))}</div>`).join("");
     const catRows = (df.categories || []).map(c => `<tr><td><strong>${esc(c.category)}</strong></td><td style="white-space:nowrap">${fmtBytes(c.bytes_a)}</td><td style="white-space:nowrap">${fmtBytes(c.bytes_b)}</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("");
     const newObjs = fmt === "snap"
       ? (df.new_native_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.snap.activeId='${esc(ms.compRight)}';STATE.snap.query='id:${o[0]}';STATE.snap.mergeTarget='id:${o[0]}';STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')"><td><code>id:${o[0]}</code></td><td>${esc(o[1])}</td><td>${esc(o[2])}</td><td style="white-space:nowrap"><strong>${fmtBytes(o[3])}</strong></td></tr>`).join("")
       : (df.new_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.omem.activeId='${esc(ms.compRight)}';STATE.omem.mode='search';STATE.omem.classFilter='';STATE.omem.rootFilter='';STATE.omem.search=${JSON.stringify(o.name || o.class_name).replace(/"/g, '&quot;')};STATE.omem.offset=0;STATE.omem.selectedIdx=null;switchModuleView('analyze')"><td><code>id:${o.instance_id}</code></td><td>${esc(o.class_name)}</td><td>${esc(o.name)}</td><td style="white-space:nowrap"><strong>${fmtBytes(o.bytes)}</strong></td></tr>`).join("");
 
-    const jumpDiffTypeToB = (typeName) => {
+    const jumpDiffTypeToB = (typeName, countB) => {
       const rawType = String(typeName || "");
       const cleanType = rawType.replace(/^(Native::|Managed::)/, "");
+      const targetArt = (countB === 0 && ms.compLeft) ? ms.compLeft : ms.compRight;
       if (fmt === "snap") {
-        STATE.snap.activeId = ms.compRight;
+        STATE.snap.activeId = targetArt;
         STATE.snap.query = `type:="${rawType}"`;
         STATE.snap.mergeTarget = STATE.snap.query;
         STATE.snap.offset = 0;
         STATE.snap.selectedNode = null;
         switchModuleView("query");
       } else {
-        STATE.omem.activeId = ms.compRight;
+        STATE.omem.activeId = targetArt;
         STATE.omem.mode = "search";
         STATE.omem.classFilter = cleanType;
         STATE.omem.rootFilter = "";
@@ -2053,14 +2182,14 @@ async function renderMemoryFormatCompareView(container, fmt) {
         </div>
         <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("按类型净变化排行 (点击跳转 Target B 检视)", "Type / Class Deltas (Click to inspect in Target B)")} (${tmChildren.length})</h3>
           <div class="scroll-box" style="max-height:375px"><table class="data"><thead><tr><th>Type / Class</th><th>Status</th><th>Count (A&rarr;B)</th><th>Delta Bytes</th></tr></thead><tbody>
-            ${tmChildren.map(c => `<tr class="clickable" onclick="window.__jumpDiffTypeToB(${JSON.stringify(c.name).replace(/"/g, '&quot;')})"><td><code class="cell-trunc" style="max-width:210px" title="${esc(c.name)}">${esc(c.name)}</code></td><td>${esc(c.status)}</td><td style="white-space:nowrap">${c.count_a}&rarr;${c.count_b} (${c.delta_count >= 0 ? '+' : ''}${c.delta_count})</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:#22c55e;padding:24px">${t("两份快照完全一致（0 差异，可勾选 Show Unchanged 查看全部未变化项）", "Zero differences between A and B (check Show Unchanged to list identical types)")}</td></tr>`}
+            ${tmChildren.map(c => `<tr class="clickable" onclick="window.__jumpDiffTypeToB(${JSON.stringify(c.name).replace(/"/g, '&quot;')},${c.count_b})"><td><code class="cell-trunc" style="max-width:210px" title="${esc(c.name)}">${esc(c.name)}</code></td><td>${esc(c.status)}</td><td style="white-space:nowrap">${c.count_a}&rarr;${c.count_b} (${c.delta_count >= 0 ? '+' : ''}${c.delta_count})</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:#22c55e;padding:24px">${t("两份快照完全一致（0 差异，可勾选 Show Unchanged 查看全部未变化项）", "Zero differences between A and B (check Show Unchanged to list identical types)")}</td></tr>`}
           </tbody></table></div>
         </div>
       </div>
       ${newObjs ? `<div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("Target B 中新分配驻留的最大对象 Top 25", "Top Newly Allocated Objects in Target B")}</h3>
         <div class="scroll-box" style="max-height:240px"><table class="data"><thead><tr><th>InstanceID</th><th>Type</th><th>Name</th><th>Size</th></tr></thead><tbody>${newObjs}</tbody></table></div></div>` : ""}`;
     mountTreemapCanvas(document.getElementById("cvMemDiffTree"), tm, true, document.getElementById("memDiffCrumbs"), document.getElementById("memDiffReset"), node => {
-      if (node && node.name && node.status !== "Root") jumpDiffTypeToB(node.name);
+      if (node && node.name && node.status !== "Root") jumpDiffTypeToB(node.name, node.count_b);
     });
   } else {
     html += `
@@ -2548,7 +2677,7 @@ async function renderAltWorkspace(app) {
   const sessions = as.sessions;
   const activeManifest = sessions.find(s => s.session_id === as.activeId);
 
-  const pickerHtml = sessions.length ? `
+  const pickerHtml = (as.view !== "compare" && sessions.length) ? `
     <div class="chip-row">
       <span style="color:var(--muted);font-size:12px">${t("当前会话:", "Session:")}</span>
       <select onchange="resetArtifactLocalState('alt');STATE.alt.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:240px">
@@ -2599,20 +2728,23 @@ async function renderAltWorkspace(app) {
   const curSeq = ov.as_of_seq;
 
   body.innerHTML = `
-    <div class="panel" style="padding:11px 15px">
-      <div class="panel-hdr" style="margin-bottom:7px">
+    <div class="panel" style="padding:10px 14px">
+      <div class="panel-hdr" style="margin-bottom:6px">
         <div class="chip-row">
           <span class="badge ${ov.sync_prerequisite === 'VerifiedSync' ? 'b-ok' : 'b-warn'}">Sync: ${esc(ov.sync_prerequisite)}</span>
           <span><strong id="altSeqLiveLabel">asOfSeq = ${curSeq} / ${ov.max_seq}</strong> (${(ov.as_of_time_ms / 1000).toFixed(2)}s · rev ${ov.data_revision})</span>
           ${ov.graph_tainted_by_gap ? `<span class="badge b-crit">⚠ Gap (${ov.gap_count})</span>` : `<span class="badge b-ok">0 Gaps</span>`}
-          ${(ov.markers || []).map(mk => `<span class="chip ${curSeq === mk.seq ? 'active' : ''}" style="${mk.seq > curSeq ? 'opacity:0.68' : ''}" onclick="setAltSeq(${mk.seq})" title="seq=${mk.seq}">🚩 ${esc(mk.label)}</span>`).join("")}
         </div>
         <div class="chip-row">
           <button class="chip" onclick="setAltSeq(${ov.peak_unique_alloc_seq})">⚡ ${t("定位内存峰值", "Jump Peak")} (seq ${ov.peak_unique_alloc_seq}: ${fmtBytes(ov.peak_unique_alloc_bytes)})</button>
           ${as.seq != null ? `<button class="chip active" onclick="setAltSeq(null)">↺ ${t("回到末尾最新状态", "Latest End Seq")}</button>` : ""}
         </div>
       </div>
-      <canvas id="cvAltTimeline" class="viz" height="92"></canvas>
+      ${(ov.markers || []).length ? `<div class="chip-row" style="max-height:54px;overflow-y:auto;padding:3px 0 6px;margin-bottom:4px;border-bottom:1px dashed rgba(148,163,184,0.2)">
+        <span style="font-size:11px;color:var(--muted);white-space:nowrap">${t("阶段路标:", "Phases:")}</span>
+        ${(ov.markers || []).map(mk => `<span class="chip ${curSeq === mk.seq ? 'active' : ''}" style="padding:2px 8px;font-size:11px;${mk.seq > curSeq ? 'opacity:0.68' : ''}" onclick="setAltSeq(${mk.seq})" title="seq=${mk.seq}">🚩 ${esc(mk.label)} <span style="opacity:0.65;font-size:10px">@${mk.seq}</span></span>`).join("")}
+      </div>` : ""}
+      <canvas id="cvAltTimeline" class="viz" height="104"></canvas>
       <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
         <span style="font-size:11px;color:var(--muted);white-space:nowrap">${t("时间游标 (Scrub seq):", "Scrub seq:")}</span>
         <input id="altSeqRange" type="range" min="1" max="${Math.max(1, ov.max_seq)}" value="${curSeq}" style="flex:1;padding:0" oninput="const el=document.getElementById('altSeqLiveLabel');if(el)el.textContent='asOfSeq = '+this.value+' / ${ov.max_seq}';" onchange="setAltSeq(Number(this.value))" />
@@ -2647,31 +2779,58 @@ function jumpToAltAsset(runtimeIdStr, includeDestroyed) {
 
 function drawAltTimelineCanvas(cv, ov) {
   if (!cv || !ov.timeline_buckets || !ov.timeline_buckets.length) return;
-  const { ctx, w, h } = setupHiDpiCanvas(cv, 92);
+  const { ctx, w, h } = setupHiDpiCanvas(cv, 104);
   const bks = ov.timeline_buckets;
-  const padL = 44, padR = 12, padT = 10, padB = 18;
+  const fpVals = bks.map(b => b.process_footprint_bytes).filter(v => v != null && v > 0);
+  const hasFp = fpVals.length > 0;
+  const padL = 54, padR = hasFp ? 58 : 14, padT = 18, padB = 16;
   const pw = w - padL - padR, ph = h - padT - padB;
-  const maxBytes = Math.max(1024 * 1024, ...bks.map(b => b.max_unique_alloc_bytes));
+  const maxBytes = Math.max(64 * 1024, ...bks.map(b => b.max_unique_alloc_bytes));
   const bw = pw / bks.length;
 
-  ctx.fillStyle = "#94a3b8"; ctx.font = "10px sans-serif";
-  ctx.fillText(fmtBytes(maxBytes), 2, padT + 8);
-  ctx.fillText("0 B", 2, padT + ph);
+  ctx.fillStyle = "#fbbf24"; ctx.font = "10px sans-serif";
+  ctx.fillText(fmtBytes(maxBytes), 3, padT + 7);
+  ctx.fillStyle = "#94a3b8";
+  ctx.fillText("0 B", 3, padT + ph);
+  ctx.fillStyle = "#fbbf24"; ctx.fillRect(padL, 4, 8, 8);
+  ctx.fillStyle = "#cbd5e1"; ctx.fillText("Unique Alloc", padL + 11, 11);
 
   bks.forEach((b, i) => {
     const x = padL + i * bw;
     const hMax = (b.max_unique_alloc_bytes / maxBytes) * ph;
     const hMin = (b.min_unique_alloc_bytes / maxBytes) * ph;
-    // Min..Max spike band
     ctx.fillStyle = "rgba(251, 191, 36, 0.28)";
     ctx.fillRect(x + 1, padT + ph - hMax, Math.max(2, bw - 2), Math.max(2, hMax));
     ctx.fillStyle = "#fbbf24";
     ctx.fillRect(x + 1, padT + ph - hMax, Math.max(2, bw - 2), Math.max(2, hMax - hMin + 2));
     if (b.markers && b.markers.length) {
-      ctx.fillStyle = "#38bdf8";
-      ctx.beginPath(); ctx.arc(x + bw / 2, padT + 4, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#f472b6";
+      ctx.beginPath(); ctx.arc(x + bw / 2, padT + ph + 6, 2.8, 0, Math.PI * 2); ctx.fill();
     }
   });
+
+  if (hasFp) {
+    const minFp = Math.min(...fpVals) * 0.94;
+    const maxFp = Math.max(minFp + 1024 * 1024, Math.max(...fpVals) * 1.02);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText(fmtBytes(maxFp), w - padR + 4, padT + 7);
+    ctx.fillText(fmtBytes(minFp), w - padR + 4, padT + ph);
+    ctx.fillRect(padL + 88, 7, 12, 2.5);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText("Process Footprint", padL + 104, 11);
+
+    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    let started = false;
+    bks.forEach((b, i) => {
+      if (b.process_footprint_bytes == null) return;
+      const x = padL + i * bw + bw / 2;
+      const ratio = Math.max(0, Math.min(1, (b.process_footprint_bytes - minFp) / (maxFp - minFp)));
+      const y = padT + ph * (1 - ratio);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
 
   // Draw active `as_of_seq` red vertical cursor
   const curRatio = Math.max(0, Math.min(1, ov.as_of_seq / Math.max(1, ov.max_seq)));
@@ -2687,7 +2846,8 @@ function drawAltTimelineCanvas(cv, ov) {
   cv.onmousemove = ev => {
     const b = bucketFromEv(ev);
     if (!b) return hideTip();
-    showTip(ev, `Seq ${b.start_seq}..${b.end_seq} (${(b.start_ms / 1000).toFixed(1)}s ~ ${(b.end_ms / 1000).toFixed(1)}s)\nUnique Alloc Min~Max: ${fmtBytes(b.min_unique_alloc_bytes)} ~ ${fmtBytes(b.max_unique_alloc_bytes)}\nLoads: ${b.load_events} · Releases: ${b.release_events}${b.markers.length ? "\n🚩 " + b.markers.join(", ") : ""}\n(Click to jump asOfSeq here)`);
+    const fpLine = b.process_footprint_bytes != null ? `\nProcess Footprint: ${fmtBytes(b.process_footprint_bytes)}` : "";
+    showTip(ev, `Seq ${b.start_seq}..${b.end_seq} (${(b.start_ms / 1000).toFixed(1)}s ~ ${(b.end_ms / 1000).toFixed(1)}s)\nUnique Alloc Min~Max: ${fmtBytes(b.min_unique_alloc_bytes)} ~ ${fmtBytes(b.max_unique_alloc_bytes)}${fpLine}\nLoads: ${b.load_events} · Releases: ${b.release_events}${b.markers.length ? "\n🚩 " + b.markers.join(", ") : ""}\n(Click to jump asOfSeq here)`);
   };
   cv.onmouseleave = hideTip;
   cv.onclick = ev => {
@@ -2724,9 +2884,9 @@ async function renderAltOverviewSub(container, ov) {
   const topAssets = await apiGet(`/api/lifetime/assets?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${ov.as_of_seq}`);
   container.innerHTML = `
     <div class="kpis">
-      <div class="kpi kpi-link" onclick="switchModuleView('assets')" title="${t("点击查看全部存活资源", "Click to inspect all live assets")}"><div class="lbl">1. Object Estimate (${t("对象估算口径", "Object Est.")}) ↗</div><div class="val">${fmtBytes(ov.object_estimate_total_bytes)}</div><div class="sub">CPU ${fmtBytes(ov.object_estimate_cpu_bytes)} · GPU ${fmtBytes(ov.object_estimate_gpu_bytes)}</div></div>
-      <div class="kpi kpi-link" onclick="setAltSeq(${ov.peak_unique_alloc_seq})" title="${t("点击定位唯一分配内存峰值时点", "Click to jump asOfSeq to Unique Allocation Peak")}"><div class="lbl">2. Unique Allocation (${t("唯一分配去重", "Deduplicated")}) ↗</div><div class="val" style="color:#fbbf24">${fmtBytes(ov.unique_allocation_total_bytes)}</div><div class="sub">Peak: ${fmtBytes(ov.peak_unique_alloc_bytes)} @ seq ${ov.peak_unique_alloc_seq}</div></div>
-      <div class="kpi"><div class="lbl">3. Process Footprint (${t("进程总账", "OS Footprint")})</div><div class="val">${ov.process_footprint_bytes != null ? fmtBytes(ov.process_footprint_bytes) : "N/A"}</div><div class="sub">Unattributed: ${ov.unattributed_footprint_bytes != null ? fmtBytes(ov.unattributed_footprint_bytes) : "N/A"}</div></div>
+      <div class="kpi kpi-link" onclick="switchModuleView('assets')" title="${t("点击查看全部存活资源", "Click to inspect all live assets")}"><div class="lbl">${t("1. 对象估算口径 ↗", "1. Object Estimate ↗")}</div><div class="val">${fmtBytes(ov.object_estimate_total_bytes)}</div><div class="sub">CPU ${fmtBytes(ov.object_estimate_cpu_bytes)} · GPU ${fmtBytes(ov.object_estimate_gpu_bytes)}</div></div>
+      <div class="kpi kpi-link" onclick="setAltSeq(${ov.peak_unique_alloc_seq})" title="${t("点击定位唯一分配内存峰值时点", "Click to jump asOfSeq to Unique Allocation Peak")}"><div class="lbl">${t("2. 唯一分配去重 ↗", "2. Unique Alloc ↗")}</div><div class="val" style="color:#fbbf24">${fmtBytes(ov.unique_allocation_total_bytes)}</div><div class="sub">Peak: ${fmtBytes(ov.peak_unique_alloc_bytes)} @ seq ${ov.peak_unique_alloc_seq}</div></div>
+      <div class="kpi"><div class="lbl">${t("3. 进程总账 (Footprint)", "3. Process Footprint")}</div><div class="val">${ov.process_footprint_bytes != null ? fmtBytes(ov.process_footprint_bytes) : "N/A"}</div><div class="sub">Unattributed: ${ov.unattributed_footprint_bytes != null ? fmtBytes(ov.unattributed_footprint_bytes) : "N/A"}</div></div>
       <div class="kpi kpi-link" onclick="switchModuleView('assets')" title="${t("点击进入资源因果检视", "Click to open Assets & Detail")}"><div class="lbl">${t("存活资源 / 活跃持有边 ↗", "Live Assets / Holds ↗")}</div><div class="val">${ov.live_assets_count} / ${ov.active_holding_edges_count}</div><div class="sub">Destroyed: ${ov.destroyed_assets_count} · Bundles: ${ov.open_bundles_count}</div></div>
       <div class="kpi kpi-link" onclick="switchModuleView('owners')" title="${t("点击进入业务域与释放模拟", "Click to open Owners & Release Simulation")}"><div class="lbl">${t("活跃 Owner / 已关闭遗留 ↗", "Owners / Ended Leak ↗")}</div><div class="val" style="color:${ov.ended_owners_with_active_leases_count > 0 ? '#ef4444' : '#22c55e'}">${ov.active_owners_count} / ${ov.ended_owners_with_active_leases_count}</div><div class="sub">AsyncBypass: ${ov.async_bypass_count}</div></div>
     </div>
@@ -2942,14 +3102,14 @@ async function renderAltOwnersSub(container, curSeq) {
           </div>
           <h4 style="margin:8px 0 5px;font-size:12px;color:#22c55e">✅ ${t("可彻底释放的独占资源 (点击查看因果详情)", "Unheld Assets (Click to inspect)")} (${sim.logically_unheld_assets.length})</h4>
           <div class="scroll-box" style="max-height:150px;margin-bottom:10px"><table class="data"><tbody>
-            ${sim.logically_unheld_assets.map(a => `<tr class="clickable" onclick="jumpToAltAsset('${esc(a.runtime_id)}',false)"><td><code>rt:${esc(a.runtime_id)}</code> <strong>${esc(a.name)}</strong> [${esc(a.asset_type)}]</td><td style="white-space:nowrap">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">0 assets become completely unheld</td></tr>`}
+            ${sim.logically_unheld_assets.map(a => `<tr class="clickable" onclick="jumpToAltAsset('${esc(a.runtime_id)}',false)"><td><code>rt:${esc(a.runtime_id)}</code> <strong>${esc(a.name)}</strong> [${esc(a.asset_type)}]</td><td style="white-space:nowrap">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">${t("0 个资源完全失去持有", "0 assets become completely unheld")}</td></tr>`}
           </tbody></table></div>
           <h4 style="margin:8px 0 5px;font-size:12px;color:#f59e0b">🔒 ${t("仍被其他共持根阻塞而无法回收的共享资源 (点击查看共持边)", "Still Blocked by Co-Owners (Click to inspect)")} (${sim.still_blocked_assets.length})</h4>
           <div class="scroll-box" style="max-height:150px"><table class="data"><tbody>
             ${sim.still_blocked_assets.map(([name, blockers]) => {
               const cleanName = String(name || "").replace(/\s*\[[^\]]+\]\s*$/, "");
-              return `<tr class="clickable" onclick="STATE.alt.assetSearch=${JSON.stringify(cleanName).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><strong>${esc(name)}</strong></td><td>Held by: <span style="color:#fcd34d">${esc(blockers.join(", "))}</span></td></tr>`;
-            }).join("") || `<tr><td style="color:var(--muted)">No shared blockers</td></tr>`}
+              return `<tr class="clickable" onclick="STATE.alt.assetSearch=${JSON.stringify(cleanName).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><strong>${esc(name)}</strong></td><td>${t("共持阻塞:", "Held by:")} <span style="color:#fcd34d">${esc(blockers.join(", "))}</span></td></tr>`;
+            }).join("") || `<tr><td style="color:var(--muted)">${t("无其他共持根阻塞", "No shared blockers")}</td></tr>`}
           </tbody></table></div>
         ` : `<p style="color:var(--muted)">${t("← 点击左侧任意业务域的「🧪 模拟释放」，自动计算移除该业务域全部持有边后逻辑失持的资源与去重后的可释放唯一内存分配，并列出被其他模块共持阻塞的资源。", "← Click 'Simulate' on any Owner on the left.")}</p>`}
       </div>
@@ -2977,14 +3137,20 @@ async function runAltOwnerSim(ownerIdStr, curSeq, switchToOwners) {
 
 async function renderAltBundlesSub(container, curSeq) {
   const bundles = await apiGet(`/api/lifetime/bundles?id=${encodeURIComponent(STATE.alt.activeId)}&seq=${curSeq}`);
+  const nonEmpty = bundles.filter(b => b.live_member_objects_count > 0 || b.unloaded_with_false || String(STATE.alt.highlightBundleId) === String(b.bundle_id));
+  const canFilter = nonEmpty.length > 0 && nonEmpty.length < bundles.length;
+  const shown = (canFilter && STATE.alt.hideEmptyBundles) ? nonEmpty : bundles;
   container.innerHTML = `
     <div class="panel">
-      <div class="panel-hdr"><h3 class="panel-title">📦 AssetBundle ${t("容器状态、内部存活对象与跨模块卸载阻碍", "Containers, Live Members & Unload Blockers")} (${bundles.length})</h3></div>
+      <div class="panel-hdr">
+        <h3 class="panel-title">📦 AssetBundle ${t("容器状态、内部存活对象与跨模块卸载阻碍", "Containers, Live Members & Unload Blockers")} (${shown.length}/${bundles.length})</h3>
+        ${canFilter ? `<button class="chip ${STATE.alt.hideEmptyBundles ? 'active' : ''}" onclick="STATE.alt.hideEmptyBundles=!STATE.alt.hideEmptyBundles;renderAltBundlesSub(document.getElementById('altSubView'),${curSeq})">${STATE.alt.hideEmptyBundles ? t(`显示全部 ${bundles.length} 个 Bundle (含 0 驻留依赖包)`, `Show All ${bundles.length} Bundles`) : t(`仅看有驻留子对象 / 异常卸载 (${nonEmpty.length})`, `Active Members / Unload(false) Only (${nonEmpty.length})`)}</button>` : ""}
+      </div>
       <div class="scroll-box" style="max-height:450px">
         <table class="data">
           <thead><tr><th>Bundle</th><th>Container Status</th><th>Container Size</th><th>Live Member Objects</th><th>External Blocking Owners</th></tr></thead>
           <tbody>
-            ${bundles.map(b => `<tr class="clickable ${String(STATE.alt.highlightBundleId) === String(b.bundle_id) ? 'selected-row' : ''}" onclick="STATE.alt.assetSearch=${JSON.stringify(b.bundle_name).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')" title="${t("点击按 Bundle 名检索内部存活成员", "Click to filter live member assets")}">
+            ${shown.map(b => `<tr class="clickable ${String(STATE.alt.highlightBundleId) === String(b.bundle_id) ? 'selected-row' : ''}" onclick="STATE.alt.assetSearch=${JSON.stringify(b.bundle_name).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')" title="${t("点击按 Bundle 名检索内部存活成员", "Click to filter live member assets")}">
               <td><code>#${esc(b.bundle_id)}</code> <strong>${esc(b.bundle_name)}</strong></td>
               <td><span class="badge ${b.is_open ? 'b-ok' : (b.unloaded_with_false ? 'b-warn' : 'b-snap')}">${b.is_open ? "Open" : (b.unloaded_with_false ? "Closed via Unload(false)!" : "Unloaded(true)")}</span></td>
               <td style="white-space:nowrap">${fmtBytes(b.container_bytes)}</td>
@@ -3006,20 +3172,20 @@ async function renderAltPreloadSub(container, curSeq) {
       <div class="kpi"><div class="lbl">${t("预加载总资产数", "Preloaded Assets")}</div><div class="val">${pr.total_preloaded_assets}</div></div>
       <div class="kpi"><div class="lbl">${t("已被后续业务申领 (Claimed)", "Claimed")}</div><div class="val" style="color:#22c55e">${pr.claimed_count}</div></div>
       <div class="kpi"><div class="lbl">${t("全程未申领浪费 (Unclaimed)", "Unclaimed")}</div><div class="val" style="color:${pr.unclaimed_count > 0 ? '#ef4444' : '#22c55e'}">${pr.unclaimed_count}</div><div class="sub">${t("未结束截断", "RightTruncated")}: ${pr.right_truncated_count}</div></div>
-      <div class="kpi"><div class="lbl">${t("纯预加载独占驻留积分成本", "Exclusive Preload Cost")}</div><div class="val" style="color:#fbbf24">${pr.total_exclusive_preload_mib_seconds.toFixed(1)} MiB·s</div><div class="sub">${t("仅统计无其他业务根共持的时间片积分", "Piecewise exclusive integral")}</div></div>
+      <div class="kpi"><div class="lbl">${t("纯预加载独占驻留积分成本", "Exclusive Preload Cost")}</div><div class="val" style="color:#fbbf24">${fmtByteSeconds(pr.total_exclusive_preload_mib_seconds)}</div><div class="sub">${t("仅统计无其他业务根共持的时间片积分", "Piecewise exclusive integral")}</div></div>
     </div>
     <div class="panel">
       <div class="scroll-box" style="max-height:420px">
         <table class="data">
-          <thead><tr><th>Asset</th><th>Preload Owner</th><th>Status</th><th>Size</th><th>Ready &rarr; First Demand (Lead)</th><th>Exclusive Cost (MiB·s)</th></tr></thead>
+          <thead><tr><th>Asset</th><th>Preload Owner</th><th>Status</th><th>Size</th><th>Ready &rarr; First Demand (Lead)</th><th>Exclusive Cost</th></tr></thead>
           <tbody>
             ${pr.rows.map(r => `<tr class="clickable" onclick="jumpToAltAsset('${esc(r.runtime_id)}',true)">
               <td><code>rt:${esc(r.runtime_id)}</code> <strong>${esc(r.name)}</strong> [${esc(r.asset_type)}]</td>
               <td>${esc(r.preload_owner)}</td>
               <td><span class="badge ${r.claim_status === 'Claimed' ? 'b-ok' : (r.claim_status === 'RightTruncated' ? 'b-warn' : 'b-crit')}">${esc(fmtClaimStatus(r.claim_status))}</span></td>
               <td style="white-space:nowrap">${fmtBytes(r.attributed_bytes)}</td>
-              <td style="white-space:nowrap">${(r.ready_time_ms / 1000).toFixed(2)}s &rarr; ${r.first_demand_time_ms != null ? `${(r.first_demand_time_ms / 1000).toFixed(2)}s (+${(r.lead_time_ms / 1000).toFixed(1)}s)` : t("从未申领 (Never)", "Never")}</td>
-              <td style="white-space:nowrap"><strong style="color:#fbbf24">${r.exclusive_preload_mib_seconds.toFixed(1)} MiB·s</strong></td>
+              <td style="white-space:nowrap">${(r.ready_time_ms / 1000).toFixed(2)}s &rarr; ${r.first_demand_time_ms != null ? `${(r.first_demand_time_ms / 1000).toFixed(2)}s (+${(r.lead_time_ms / 1000).toFixed(1)}s)` : t("待申领 / 未申领", "Pending / Unclaimed")}</td>
+              <td style="white-space:nowrap"><strong style="color:#fbbf24">${fmtByteSeconds(r.exclusive_preload_mib_seconds)}</strong></td>
             </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px">${t("当前会话暂无预加载记录", "No preload records in this session")}</td></tr>`}
           </tbody>
         </table>
@@ -3082,12 +3248,15 @@ async function renderAltCompareView(container) {
     ${cmp.policy_warning ? `<div class="warn-banner">⚠ ${esc(cmp.policy_warning)}</div>` : ""}
     <div class="kpis">
       <div class="kpi"><div class="lbl">Peak Unique Alloc A &rarr; B</div><div class="val">${fmtBytes(cmp.peak_unique_bytes_a)} &rarr; ${fmtBytes(cmp.peak_unique_bytes_b)}</div><div class="sub">Delta: ${fmtSignedBytes(cmp.delta_peak_bytes)}</div></div>
-      <div class="kpi"><div class="lbl">Exclusive Preload Cost A &rarr; B</div><div class="val">${cmp.preload_mib_s_a.toFixed(1)} &rarr; ${cmp.preload_mib_s_b.toFixed(1)} MiB·s</div></div>
+      <div class="kpi"><div class="lbl">Exclusive Preload Cost A &rarr; B</div><div class="val">${fmtByteSeconds(cmp.preload_mib_s_a)} &rarr; ${fmtByteSeconds(cmp.preload_mib_s_b)}</div></div>
     </div>
     <div class="panel">
       <h3 class="panel-title" style="margin-bottom:8px">ContentId Alignment Deltas (${cmp.content_diffs.length})</h3>
       <div class="scroll-box" style="max-height:380px"><table class="data"><thead><tr><th>ContentId</th><th>Asset</th><th>Live Copies (A&rarr;B)</th><th>Delta Bytes</th><th>First Trigger in B</th></tr></thead><tbody>
-        ${cmp.content_diffs.map(c => `<tr class="clickable" onclick="STATE.alt.activeId='${esc(as.compRight)}';STATE.alt.seq=null;STATE.alt.includeDestroyed=true;STATE.alt.assetSearch=${JSON.stringify(c.name).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><code>cid:${esc(c.content_id)}</code></td><td><strong>${esc(c.name)}</strong> [${esc(c.asset_type)}]</td><td style="white-space:nowrap">${c.live_count_a} &rarr; ${c.live_count_b}</td><td style="white-space:nowrap;font-weight:700;color:${c.delta_bytes > 0 ? '#ef4444' : '#22c55e'}">${fmtSignedBytes(c.delta_bytes)}</td><td>${esc(c.first_owner_b)}</td></tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:#22c55e;padding:24px">${t("两份会话存活 ContentId 集合一致（0 差异）", "Zero ContentId residency differences")}</td></tr>`}
+        ${cmp.content_diffs.map(c => {
+          const targetSid = c.live_count_b > 0 ? as.compRight : as.compLeft;
+          return `<tr class="clickable" onclick="STATE.alt.activeId='${esc(targetSid)}';STATE.alt.seq=null;STATE.alt.includeDestroyed=true;STATE.alt.assetSearch=${JSON.stringify(c.name).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><code>cid:${esc(c.content_id)}</code></td><td><strong>${esc(c.name)}</strong> [${esc(c.asset_type)}]</td><td style="white-space:nowrap">${c.live_count_a} &rarr; ${c.live_count_b}</td><td style="white-space:nowrap;font-weight:700;color:${c.delta_bytes > 0 ? '#ef4444' : '#22c55e'}">${fmtSignedBytes(c.delta_bytes)}</td><td>${esc(c.first_owner_b)}</td></tr>`;
+        }).join("") || `<tr><td colspan="5" style="text-align:center;color:#22c55e;padding:24px">${t("两份会话存活 ContentId 集合一致（0 差异）", "Zero ContentId residency differences")}</td></tr>`}
       </tbody></table></div>
     </div>`;
 }
@@ -3292,10 +3461,11 @@ function treeMaxDepth(node) {
   return 1 + m;
 }
 
-function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, searchInp) {
+function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, searchInp, onLeafOrDblClick) {
   if (!cv || !rootNode) return;
   let stack = [rootNode];
   let boxes = [];
+  let lastClickedNode = null;
   const rowH = 22;
 
   const updateCrumbs = () => {
@@ -3304,12 +3474,16 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     crumbsEl.querySelectorAll(".crumb-item").forEach(el => {
       el.onclick = () => { hideTip(); stack = stack.slice(0, Number(el.dataset.idx) + 1); render(); };
     });
-    const swBtn = document.getElementById("flameFocusSandwichBtn");
-    if (swBtn && !isDiff) {
+    const swBtn = document.getElementById(isDiff ? "diffFlameSandwichBtn" : "flameFocusSandwichBtn");
+    if (swBtn) {
       const cur = stack[stack.length - 1];
-      if (stack.length > 1 && cur && cur.name) {
+      const actionable = stack.length > 1 && cur && cur.name && !/^\[.*\]$/.test(cur.name) && !cur.name.startsWith("All ") && !cur.name.startsWith("Diff");
+      if (actionable) {
         swBtn.style.display = "inline-flex";
-        swBtn.onclick = () => jumpRawToSandwich(cur.name);
+        swBtn.onclick = () => {
+          if (onLeafOrDblClick) onLeafOrDblClick(cur);
+          else jumpRawToSandwich(cur.name);
+        };
       } else {
         swBtn.style.display = "none";
       }
@@ -3373,14 +3547,25 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     }
   };
   cv.onmouseleave = hideTip;
-  cv.onclick = ev => { hideTip(); const b = hit(ev); if (b && b.node.children && b.node.children.length) { stack.push(b.node); render(); } };
-  cv.ondblclick = ev => {
-    if (isDiff) return;
+  cv.onclick = ev => {
     hideTip();
     const b = hit(ev);
-    if (b && b.node && b.node.name && b.node.name !== "All Selected Frames") {
-      jumpRawToSandwich(b.node.name);
+    if (!b) return;
+    if (b.node !== rootNode) lastClickedNode = b.node;
+    if (b.node !== stack[stack.length - 1] && b.node.children && b.node.children.length) {
+      stack.push(b.node);
+      render();
+    } else if (b.node !== rootNode && onLeafOrDblClick) {
+      onLeafOrDblClick(b.node);
     }
+  };
+  cv.ondblclick = ev => {
+    hideTip();
+    const b = hit(ev);
+    const target = (b && b.node && b.node !== rootNode) ? b.node : lastClickedNode;
+    if (!target || !target.name || target === rootNode) return;
+    if (onLeafOrDblClick) onLeafOrDblClick(target);
+    else if (!isDiff) jumpRawToSandwich(target.name);
   };
   cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); render(); } };
 }

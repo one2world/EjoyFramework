@@ -396,7 +396,12 @@ pub fn build_snap_diff_treemap(
     for row in diff
         .managed_types
         .iter()
-        .filter(|r| !r.type_name.starts_with("Native::") && !r.type_name.starts_with("NativeRoot::"))
+        .filter(|r| {
+            !r.type_name.starts_with("Native::")
+                && !r.type_name.starts_with("NativeRoot::")
+                && !r.type_name.starts_with("Static<")
+                && r.type_name != "<RootSet>"
+        })
         .take(45)
     {
         if !show_unchanged && row.delta_size == 0 && row.delta_count == 0 {

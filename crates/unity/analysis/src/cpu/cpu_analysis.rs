@@ -818,24 +818,29 @@ fn trie_to_flame(
     node: RawTrieNode,
     n_frames: usize,
     max_children: usize,
+    recompute_from_kept_work: bool,
 ) -> FlameTreeNode {
     let (mname, cname, _, _) = marker_meta(session, node.marker_id);
     let mut children: Vec<FlameTreeNode> = node
         .children
         .into_values()
-        .map(|ch| trie_to_flame(session, ch, n_frames, max_children))
+        .map(|ch| trie_to_flame(session, ch, n_frames, max_children, recompute_from_kept_work))
         .collect();
     children.sort_by(|a, b| {
         b.total_ms
             .partial_cmp(&a.total_ms)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    let full_children_sum_ms: f64 = children.iter().map(|c| c.total_ms).sum();
     if children.len() > max_children {
         children.truncate(max_children);
     }
-    let children_sum_ms: f64 = children.iter().map(|c| c.total_ms).sum();
-    let total_ms = (node.total_ns as f64 / 1_000_000.0).max(children_sum_ms);
     let self_ms = node.self_ns as f64 / 1_000_000.0;
+    let total_ms = if recompute_from_kept_work {
+        self_ms + full_children_sum_ms
+    } else {
+        (node.total_ns as f64 / 1_000_000.0).max(full_children_sum_ms)
+    };
     let nf = n_frames.max(1) as f64;
     FlameTreeNode {
         name: mname.to_string(),
@@ -857,9 +862,14 @@ pub fn build_left_heavy_flamegraph(
     filter: &CpuQueryFilter,
     max_depth: usize,
 ) -> FlameTreeNode {
-    let mut roots: FxHashMap<u32, RawTrieNode> = FxHashMap::default();
-    let mut root_total_ns = 0u64;
+    let mut roots_by_thread: FxHashMap<u64, FxHashMap<u32, RawTrieNode>> = FxHashMap::default();
     let mut root_gc = 0u64;
+    let recompute_from_kept_work = filter.exclude_wait_and_overhead
+        || filter
+            .category_filter
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
 
     // For Left-Heavy flamegraph, respect thread/frame/parent filters and optionally strip wait/overhead leaves
     for f in frames {
@@ -867,6 +877,7 @@ pub fn build_left_heavy_flamegraph(
             if !thread_matches(session, tid, filter.thread_filter.as_deref()) {
                 continue;
             }
+            let thread_roots = roots_by_thread.entry(tid).or_default();
             let mut stack_ids: Vec<u32> = Vec::with_capacity(24);
             for s in ts.samples.iter().rev() {
                 let d = s.depth as usize;
@@ -900,8 +911,8 @@ pub fn build_left_heavy_flamegraph(
                     }
                 }
 
-                // Walk `stack_ids` down into `roots` (creating intermediate ancestors if needed so path stays connected)
-                let mut cur_map = &mut roots;
+                // Walk `stack_ids` down into `thread_roots` (creating intermediate ancestors if needed so path stays connected)
+                let mut cur_map = &mut *thread_roots;
                 let last_idx = stack_ids.len() - 1;
                 for (lvl, &mid) in stack_ids.iter().enumerate() {
                     let node = cur_map.entry(mid).or_insert_with(|| RawTrieNode {
@@ -913,9 +924,6 @@ pub fn build_left_heavy_flamegraph(
                         node.self_ns = node.self_ns.saturating_add(s.self_ns());
                         node.calls += 1;
                         node.gc_bytes = node.gc_bytes.saturating_add(s.gc_alloc_bytes);
-                        if lvl == 0 {
-                            root_total_ns = root_total_ns.saturating_add(s.duration_ns);
-                        }
                         root_gc = root_gc.saturating_add(s.gc_alloc_bytes);
                     }
                     cur_map = &mut node.children;
@@ -925,32 +933,78 @@ pub fn build_left_heavy_flamegraph(
     }
 
     let n_frames = frames.len().max(1);
-    let mut children: Vec<FlameTreeNode> = roots
-        .into_values()
-        .map(|r| trie_to_flame(session, r, n_frames, 32))
+    let nf = n_frames as f64;
+    let non_empty_threads: Vec<(u64, FxHashMap<u32, RawTrieNode>)> = roots_by_thread
+        .into_iter()
+        .filter(|(_, m)| !m.is_empty())
         .collect();
-    // Ensure parent total_ms >= sum of kept children when top roots were skipped
-    for ch in &mut children {
-        let sum_ch: f64 = ch.children.iter().map(|c| c.total_ms).sum();
-        if ch.total_ms < sum_ch {
-            ch.total_ms = sum_ch;
-            ch.avg_frame_ms = ch.total_ms / n_frames as f64;
-        }
-    }
+
+    let mut children: Vec<FlameTreeNode> = if non_empty_threads.len() <= 1 {
+        non_empty_threads
+            .into_iter()
+            .flat_map(|(_, m)| m.into_values())
+            .map(|r| trie_to_flame(session, r, n_frames, 32, recompute_from_kept_work))
+            .collect()
+    } else {
+        // Multiple active threads: group Level-1 bars by `[Thread Name]` so parallel thread CPU work
+        // is clearly separated instead of masquerading as a 2x single-thread wall-clock frame bar!
+        non_empty_threads
+            .into_iter()
+            .filter_map(|(tid, m)| {
+                let mut t_kids: Vec<FlameTreeNode> = m
+                    .into_values()
+                    .map(|r| trie_to_flame(session, r, n_frames, 32, recompute_from_kept_work))
+                    .filter(|c| c.total_ms > 0.0)
+                    .collect();
+                if t_kids.is_empty() {
+                    return None;
+                }
+                t_kids.sort_by(|a, b| {
+                    b.total_ms
+                        .partial_cmp(&a.total_ms)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let t_tot: f64 = t_kids.iter().map(|c| c.total_ms).sum();
+                let t_gc: u64 = t_kids.iter().map(|c| c.gc_alloc_bytes).sum();
+                let t_name = session
+                    .threads
+                    .get(&tid)
+                    .map(|t| format!("[{}]", t.name))
+                    .unwrap_or_else(|| {
+                        if tid == session.header.main_thread_id {
+                            "[Main Thread]".to_string()
+                        } else {
+                            format!("[Thread 0x{tid:X}]")
+                        }
+                    });
+                Some(FlameTreeNode {
+                    name: t_name,
+                    category: "PlayerLoop".to_string(),
+                    total_ms: t_tot,
+                    self_ms: 0.0,
+                    avg_frame_ms: t_tot / nf,
+                    self_avg_frame_ms: 0.0,
+                    calls: frames.len(),
+                    gc_alloc_bytes: t_gc,
+                    children: t_kids,
+                })
+            })
+            .collect()
+    };
+
     children.sort_by(|a, b| {
         b.total_ms
             .partial_cmp(&a.total_ms)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let sum_roots: f64 = children.iter().map(|c| c.total_ms).sum();
-    let total_ms = (root_total_ns as f64 / 1_000_000.0).max(sum_roots);
+    let total_ms: f64 = children.iter().map(|c| c.total_ms).sum();
 
     FlameTreeNode {
-        name: "All Selected Frames".to_string(),
+        name: "All Active Threads (CPU Work)".to_string(),
         category: "Root".to_string(),
         total_ms,
         self_ms: 0.0,
-        avg_frame_ms: total_ms / n_frames as f64,
+        avg_frame_ms: total_ms / nf,
         self_avg_frame_ms: 0.0,
         calls: frames.len(),
         gc_alloc_bytes: root_gc,
@@ -993,7 +1047,7 @@ pub fn build_inverted_hierarchy(
     let n_frames = frames.len().max(1);
     let mut out: Vec<FlameTreeNode> = roots
         .into_values()
-        .map(|r| trie_to_flame(session, r, n_frames, 16))
+        .map(|r| trie_to_flame(session, r, n_frames, 16, false))
         .collect();
     out.sort_by(|a, b| {
         b.total_ms

@@ -386,21 +386,32 @@ impl ObjectGraph {
         let mut nodes: Vec<GraphNode> = Vec::new();
         let virtual_root_id = push_node(&mut nodes, NodeKind::VirtualRoot, 0);
 
-        // Native Root Nodes (by root id -> node id)
-        let mut root_id_to_node: FxHashMap<i64, usize> = FxHashMap::default();
+        // Index `raw.native_roots` by `root.id`, and lazily create deduplicated `NativeRoot` graph nodes
+        // keyed by `(area_name, object_name)` so unnamed per-object `("Objects", "")` allocator tags
+        // never spawn thousands of redundant 1-object root wrappers or short-circuit real retention chains!
+        let mut raw_root_by_id: FxHashMap<i64, usize> = FxHashMap::default();
         for nroot in &raw.native_roots {
             if nroot.id != 0 {
-                let nid = push_node(
-                    &mut nodes,
-                    NodeKind::NativeRoot {
-                        root_index: nroot.index,
-                    },
-                    0,
-                );
-                root_id_to_node.insert(nroot.id, nid);
-                add_edge(&mut nodes, virtual_root_id, nid, EdgeKind::Root);
+                raw_root_by_id.insert(nroot.id, nroot.index);
             }
         }
+        let mut grouped_native_root_nodes: FxHashMap<(String, String), usize> = FxHashMap::default();
+        let mut ensure_native_root_node =
+            |root_idx: usize, nodes: &mut Vec<GraphNode>| -> usize {
+                let nr = &raw.native_roots[root_idx];
+                let key = (nr.area_name.clone(), nr.object_name.clone());
+                *grouped_native_root_nodes.entry(key).or_insert_with(|| {
+                    let nid = push_node(
+                        nodes,
+                        NodeKind::NativeRoot {
+                            root_index: root_idx,
+                        },
+                        0,
+                    );
+                    add_edge(nodes, virtual_root_id, nid, EdgeKind::Root);
+                    nid
+                })
+            };
 
         // Managed & Native Object Nodes
         let mut managed_to_node = Vec::with_capacity(managed_objects.len());
@@ -470,16 +481,18 @@ impl ObjectGraph {
             }
         }
 
-        // Native Root -> NativeObject & Native Connections
+        // Phase 1: Connect C++ Engine Singleton Managers (`IS_MANAGER`) + all Managed <-> NativeShell edges.
+        // (`IS_ROOT`, `IS_DONT_DESTROY_ON_LOAD`, and named `NativeRoot` containers are deferred to Phase 2 so
+        // they never short-circuit active C# Static / GCHandle -> ResourceManager -> AssetBundle -> Asset chains!)
         for nobj in &raw.native_objects {
             let n_nid = native_to_node[nobj.index];
-            if let Some(&r_nid) = root_id_to_node.get(&nobj.root_reference_id) {
-                add_edge(&mut nodes, r_nid, n_nid, EdgeKind::Root);
-            } else if nobj
-                .flags
-                .intersects(ObjectFlags::IS_ROOT | ObjectFlags::IS_MANAGER | ObjectFlags::IS_DONT_DESTROY_ON_LOAD)
-            {
-                add_edge(&mut nodes, virtual_root_id, n_nid, EdgeKind::Root);
+            if nobj.flags.intersects(ObjectFlags::IS_MANAGER) {
+                if let Some(&ri) = raw_root_by_id.get(&nobj.root_reference_id) {
+                    let r_nid = ensure_native_root_node(ri, &mut nodes);
+                    add_edge(&mut nodes, r_nid, n_nid, EdgeKind::Root);
+                } else {
+                    add_edge(&mut nodes, virtual_root_id, n_nid, EdgeKind::Root);
+                }
             }
             if let Some(m_idx) = nobj.managed_object_index {
                 add_edge(
@@ -544,6 +557,92 @@ impl ObjectGraph {
             );
         }
 
+        // Phase 2: Mark everything already reachable from C# Statics, GCHandles, Managers, DontDestroyOnLoad,
+        // and Named Roots; then attach fallback `NativeRoot` edges ONLY to remaining unreached subgraphs
+        // (containers/scene roots first so they dominate their child components/assets!).
+        let mut reached = vec![false; nodes.len()];
+        let mut bfs_q = std::collections::VecDeque::new();
+        let mark_reachable =
+            |start: usize, nodes: &[GraphNode], reached: &mut Vec<bool>, q: &mut std::collections::VecDeque<usize>| {
+                if start >= reached.len() || reached[start] {
+                    return;
+                }
+                reached[start] = true;
+                q.push_back(start);
+                while let Some(u) = q.pop_front() {
+                    for e in &nodes[u].outgoing {
+                        if e.target < reached.len() && !reached[e.target] {
+                            reached[e.target] = true;
+                            q.push_back(e.target);
+                        }
+                    }
+                }
+            };
+        mark_reachable(virtual_root_id, &nodes, &mut reached, &mut bfs_q);
+
+        let mut unreached_natives: Vec<usize> = raw
+            .native_objects
+            .iter()
+            .filter(|n| !reached[native_to_node[n.index]])
+            .map(|n| n.index)
+            .collect();
+        unreached_natives.sort_by(|&a, &b| {
+            let na = &raw.native_objects[a];
+            let nb = &raw.native_objects[b];
+            let nid_a = native_to_node[a];
+            let nid_b = native_to_node[b];
+            let ta = raw.native_types.get(na.native_type_index).map(|t| t.name.as_str()).unwrap_or("");
+            let tb = raw.native_types.get(nb.native_type_index).map(|t| t.name.as_str()).unwrap_or("");
+            let prio = |t: &str| -> u8 {
+                match t {
+                    "AssetBundle" => 4,
+                    "GameObject" | "Transform" | "RectTransform" | "Canvas" => 3,
+                    "MonoBehaviour" | "ScriptableObject" => 2,
+                    "Material" | "Sprite" => 1,
+                    _ => 0,
+                }
+            };
+            // Prefer true zero-non-shell-incoming heads and DontDestroyOnLoad/Root heads first, then container types
+            let non_shell_in = |nid: usize| -> usize {
+                nodes[nid]
+                    .incoming
+                    .iter()
+                    .filter(|re| !matches!(re.kind, EdgeKind::ManagedToNativeShell))
+                    .count()
+            };
+            let head_a = na
+                .flags
+                .intersects(ObjectFlags::IS_DONT_DESTROY_ON_LOAD | ObjectFlags::IS_ROOT);
+            let head_b = nb
+                .flags
+                .intersects(ObjectFlags::IS_DONT_DESTROY_ON_LOAD | ObjectFlags::IS_ROOT);
+            (non_shell_in(nid_a) == 0)
+                .cmp(&(non_shell_in(nid_b) == 0))
+                .then_with(|| head_a.cmp(&head_b))
+                .then_with(|| prio(ta).cmp(&prio(tb)))
+                .then_with(|| nodes[nid_a].outgoing.len().cmp(&nodes[nid_b].outgoing.len()))
+                .then_with(|| na.size.cmp(&nb.size))
+                .reverse()
+        });
+
+        for n_idx in unreached_natives {
+            let n_nid = native_to_node[n_idx];
+            if reached[n_nid] {
+                continue;
+            }
+            let nobj = &raw.native_objects[n_idx];
+            if let Some(&ri) = raw_root_by_id.get(&nobj.root_reference_id) {
+                let r_nid = ensure_native_root_node(ri, &mut nodes);
+                if reached.len() < nodes.len() {
+                    reached.resize(nodes.len(), true);
+                }
+                add_edge(&mut nodes, r_nid, n_nid, EdgeKind::Root);
+            } else {
+                add_edge(&mut nodes, virtual_root_id, n_nid, EdgeKind::Root);
+            }
+            mark_reachable(n_nid, &nodes, &mut reached, &mut bfs_q);
+        }
+
         // Assign DFS Postorder Indices (matching MemorySnapshotAnalyzer postorder numbering)
         let mut visited = vec![false; nodes.len()];
         let mut postorder_to_node = Vec::with_capacity(nodes.len());
@@ -577,7 +676,11 @@ impl ObjectGraph {
             }
             NodeKind::NativeRoot { root_index } => {
                 let r = &raw.native_roots[root_index];
-                format!("NativeRoot({}: {})", r.area_name, r.object_name)
+                if r.object_name.trim().is_empty() {
+                    format!("NativeRoot({})", r.area_name)
+                } else {
+                    format!("NativeRoot({}: {})", r.area_name, r.object_name)
+                }
             }
             NodeKind::ManagedObject { managed_index } => {
                 let m = &self.managed_objects[managed_index];

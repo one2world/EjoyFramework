@@ -459,7 +459,7 @@ pub fn build_summary_report(
         raw,
         leaked_shells.len(),
         leaked_shells_retained_bytes,
-        duplicates.len(),
+        &duplicates,
         duplicate_wasted_bytes,
     );
 
@@ -726,9 +726,16 @@ fn collect_snapshot_issues(
     raw: &RawSnapshotData,
     leaked_count: usize,
     leaked_retained: u64,
-    dup_count: usize,
+    duplicates: &[PotentialDuplicateGroup],
     dup_wasted: u64,
 ) -> Vec<SnapshotIssue> {
+    let dup_count = duplicates.len();
+    let mut redundant_dup_ids: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
+    for d in duplicates {
+        for &iid in d.instance_ids.iter().skip(1) {
+            redundant_dup_ids.insert(iid);
+        }
+    }
     let mut issues = Vec::new();
 
     if let Some(info) = &raw.target_info {
@@ -795,10 +802,18 @@ fn collect_snapshot_issues(
         });
     }
 
-    // Check Read/Write enabled textures/meshes
+    // Check Read/Write enabled textures/meshes (separating non-duplicate CPU copy savings from already-counted duplicates!)
     let mut rw_bytes = 0u64;
     let mut rw_count = 0usize;
+    let mut nondup_rw_count = 0usize;
+    let mut nondup_rw_cpu_waste = 0u64;
+    let mut profiler_screenshot_count = 0usize;
+    let mut profiler_screenshot_bytes = 0u64;
     for nobj in &raw.native_objects {
+        if nobj.name.starts_with("ProfilerScreenshot") {
+            profiler_screenshot_count += 1;
+            profiler_screenshot_bytes = profiler_screenshot_bytes.saturating_add(nobj.size);
+        }
         let readable = match &nobj.metadata {
             Some(unity_snap_format::NativeObjectMeta::Texture2D { is_readable, .. }) => *is_readable,
             Some(unity_snap_format::NativeObjectMeta::Texture { is_readable, .. }) => *is_readable,
@@ -808,16 +823,31 @@ fn collect_snapshot_issues(
         if readable {
             rw_count += 1;
             rw_bytes += nobj.size;
+            if !redundant_dup_ids.contains(&nobj.instance_id) {
+                nondup_rw_count += 1;
+                nondup_rw_cpu_waste += nobj.size / 2;
+            }
         }
     }
     if rw_count > 0 {
         issues.push(SnapshotIssue {
             severity: IssueSeverity::Info,
             title: format!(
-                "{rw_count} Texture/Mesh asset(s) have Read/Write Enabled ({})",
+                "{nondup_rw_count} unique Texture/Mesh asset(s) have Read/Write Enabled (saves ~{} CPU copy; {rw_count} total / {})",
+                format_bytes(nondup_rw_cpu_waste),
                 format_bytes(rw_bytes)
             ),
-            details: "CPU-readable textures and meshes keep an extra copy in CPU RAM alongside GPU VRAM.".to_string(),
+            details: "CPU-readable textures and meshes keep an extra copy in CPU RAM alongside GPU VRAM (duplicate copies excluded to avoid double-counting).".to_string(),
+        });
+    }
+    if profiler_screenshot_count > 0 {
+        issues.push(SnapshotIssue {
+            severity: IssueSeverity::Info,
+            title: format!(
+                "{profiler_screenshot_count} Unity Profiler capture-screenshot RenderTexture(s) ({})",
+                format_bytes(profiler_screenshot_bytes)
+            ),
+            details: "ProfilerScreenshot* RenderTextures are created by Unity MemoryProfiler during snapshot capture and are not gameplay memory leaks.".to_string(),
         });
     }
 
