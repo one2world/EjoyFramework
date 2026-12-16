@@ -18,6 +18,9 @@ namespace EjoyFramework.Core.Patch
     /// </summary>
     public static class ManifestComparer
     {
+        private static string BundlePath(BundleInfo bundle) =>
+            string.IsNullOrEmpty(bundle.RelativePath) ? bundle.Name : bundle.RelativePath;
+
         public static PatchCheckResult Compare(AssetManifest local, AssetManifest remote)
         {
             var result = new PatchCheckResult
@@ -54,14 +57,15 @@ namespace EjoyFramework.Core.Patch
                     bool md5Changed = (!string.IsNullOrEmpty(rb.Md5) || !string.IsNullOrEmpty(lb.Md5))
                         && !string.Equals(lb.Md5 ?? string.Empty, rb.Md5 ?? string.Empty, System.StringComparison.OrdinalIgnoreCase);
                     bool sizeChanged = rb.Size > 0 && lb.Size > 0 && lb.Size != rb.Size;
-                    needDownload = hashChanged || md5Changed || sizeChanged;
+                    bool pathChanged = !string.Equals(BundlePath(lb), BundlePath(rb), System.StringComparison.Ordinal);
+                    needDownload = hashChanged || md5Changed || sizeChanged || pathChanged;
                 }
                 if (needDownload)
                 {
                     pending.Add(new PatchBundleInfo
                     {
                         BundleName = rb.Name,
-                        RelativePath = rb.RelativePath,
+                        RelativePath = BundlePath(rb),
                         Md5 = rb.Md5,   // 真实文件 MD5（旧 manifest 为空时 PatchManager 跳过校验）；此前误用 rb.Hash(Unity AB hash) 导致校验恒失败
                         SizeBytes = rb.Size,
                     });

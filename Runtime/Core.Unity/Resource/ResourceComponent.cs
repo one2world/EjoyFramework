@@ -446,14 +446,15 @@ namespace EjoyFramework.Core.Unity
 
             string manifestPath = Path.Combine(m_ReadWriteBundleRoot, "manifest.json");
             string cachedJson = ReadLocalManifest(manifestPath);
+            bool unchanged = string.Equals(cachedJson, sourceJson, StringComparison.Ordinal);
+            AssetManifest cachedManifest = null;
+            if (!unchanged && !string.IsNullOrEmpty(cachedJson))
+            {
+                try { cachedManifest = JsonUtility.FromJson<AssetManifest>(cachedJson); }
+                catch (ArgumentException ex) { Log.Warning("Invalid cached manifest: " + ex.Message); }
+            }
             if (string.IsNullOrEmpty(sourceJson))
             {
-                AssetManifest cachedManifest = null;
-                if (!string.IsNullOrEmpty(cachedJson))
-                {
-                    try { cachedManifest = JsonUtility.FromJson<AssetManifest>(cachedJson); }
-                    catch (ArgumentException ex) { Log.Warning("Invalid cached manifest: " + ex.Message); }
-                }
                 if (cachedManifest != null && IsReadWriteCacheComplete(cachedManifest))
                 {
                     Log.Warning("Mobile package manifest missing; using existing persistent AssetBundle cache.");
@@ -478,10 +479,16 @@ namespace EjoyFramework.Core.Unity
                 yield break;
             }
 
-            // 清单还包含资源映射、依赖和变体。仅当完整内容一致时才走快速路径。
-            bool unchanged = string.Equals(cachedJson, sourceJson, StringComparison.Ordinal);
-            if (unchanged && IsReadWriteCacheComplete(sourceManifest)) yield break;
+            // A patch supersedes the package only within the same build target and app version.
+            // Equal versions still refresh mappings and dependencies from the package.
+            if (cachedManifest != null && cachedManifest.Version > sourceManifest.Version &&
+                !string.IsNullOrWhiteSpace(sourceManifest.AppVersion) &&
+                string.Equals(cachedManifest.AppVersion, sourceManifest.AppVersion, StringComparison.Ordinal) &&
+                string.Equals(cachedManifest.Platform, sourceManifest.Platform, StringComparison.Ordinal) &&
+                IsReadWriteCacheComplete(cachedManifest, requireIntegrity: true))
+                yield break;
 
+            bool cacheChanged = !unchanged;
             for (int i = 0; i < sourceManifest.Bundles.Count; i++)
             {
                 BundleInfo bundle = sourceManifest.Bundles[i];
@@ -510,8 +517,9 @@ namespace EjoyFramework.Core.Unity
 
                 // 清单变更后，只有文件内容匹配才复用。旧版清单缺少 MD5 时重新复制。
                 if ((unchanged || !string.IsNullOrEmpty(bundle.Md5)) &&
-                    IsCachedBundleValid(dst, bundle.Size, unchanged ? null : bundle.Md5)) continue;
+                    IsCachedBundleValid(dst, bundle.Size, bundle.Md5)) continue;
 
+                cacheChanged = true;
                 string src = CombinePathOrUri(m_PackageBundleRoot, rel);
                 string copyError = null;
                 yield return CopyReadOnlyFileToReadWriteRoutine(src, dst, bundle, err => copyError = err);
@@ -522,6 +530,7 @@ namespace EjoyFramework.Core.Unity
                 }
             }
 
+            if (!cacheChanged) yield break;
             try
             {
                 WriteAllTextAtomic(manifestPath, sourceJson);
@@ -585,13 +594,14 @@ namespace EjoyFramework.Core.Unity
                    Application.platform == RuntimePlatform.IPhonePlayer;
         }
 
-        private bool IsReadWriteCacheComplete(AssetManifest manifest)
+        private bool IsReadWriteCacheComplete(AssetManifest manifest, bool requireIntegrity = false)
         {
             if (manifest == null || manifest.Bundles == null || manifest.Bundles.Count == 0) return false;
             for (int i = 0; i < manifest.Bundles.Count; i++)
             {
                 BundleInfo bundle = manifest.Bundles[i];
-                if (bundle == null || string.IsNullOrEmpty(bundle.Name)) continue;
+                if (bundle == null || string.IsNullOrWhiteSpace(bundle.Name)) return false;
+                if (requireIntegrity && (bundle.Size <= 0 || string.IsNullOrEmpty(bundle.Md5))) return false;
                 string rel = string.IsNullOrEmpty(bundle.RelativePath) ? bundle.Name : bundle.RelativePath;
 
                 // C1 路径遍历防护：相对路径不可信。命中可疑路径 / 越界时，无法把该条目当作“已缓存的有效 bundle”，
@@ -607,7 +617,7 @@ namespace EjoyFramework.Core.Unity
                     Log.Error("ReadWrite cache check: path '" + cachedPath + "' escapes ReadWrite root for bundle '" + bundle.Name + "'; treating cache as incomplete.");
                     return false;
                 }
-                if (!IsCachedBundleValid(cachedPath, bundle.Size)) return false;
+                if (!IsCachedBundleValid(cachedPath, bundle.Size, bundle.Md5)) return false;
             }
             return true;
         }

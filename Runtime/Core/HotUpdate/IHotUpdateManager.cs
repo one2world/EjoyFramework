@@ -16,7 +16,7 @@ namespace EjoyFramework.Core.HotUpdate
     /// 设计要点：
     ///   - <b>与下发解耦</b>：本模块不下载。调用方（通常是启动 Procedure）用 Patch/Download 模块把补丁拉到本地，
     ///     再把<b>字节/流</b>交给本模块应用。
-    ///   - <b>引擎无关</b>：真正应用补丁委托给注入的 <see cref="IPatchLoader"/>（Unity 层封装 <c>IFix.PatchManager.Load</c>）；
+    ///   - <b>引擎无关</b>：真正应用补丁委托给注入的 <see cref="IPatchLoader"/>（Unity 层封装 <c>IFix.Core.PatchManager.Load</c>）；
     ///     Core 层只做编排、去重、事件，可独立单测。
     ///   - <b>幂等</b>：同一 <c>patchId</c> 重复应用直接返回 true，不重复加载。
     ///   - <b>不抛异常</b>：无 loader / 应用失败 一律走 <see cref="OnError"/> 并返回安全值，避免崩在启动链上。

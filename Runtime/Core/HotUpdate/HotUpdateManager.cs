@@ -13,7 +13,7 @@ namespace EjoyFramework.Core.HotUpdate
     /// 热更（方法级补丁）管理器（FrameworkModule 实现，后端 InjectFix/iFix）。
     ///
     /// 职责：
-    ///   1) 持有注入的 <see cref="IPatchLoader"/>，把"应用补丁"委托给它（Unity 层封装 <c>IFix.PatchManager.Load</c>）；
+    ///   1) 持有注入的 <see cref="IPatchLoader"/>，把"应用补丁"委托给它（Unity 层封装 <c>IFix.Core.PatchManager.Load</c>）；
     ///   2) 按 <c>patchId</c> 去重，保证<b>幂等</b>（同 id 重复应用直接成功返回）；
     ///   3) 把成功/失败包装为事件，<b>从不抛异常</b>（启动链友好）。
     ///

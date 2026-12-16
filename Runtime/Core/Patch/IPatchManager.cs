@@ -14,11 +14,10 @@ namespace EjoyFramework.Core.Patch
     /// 流程：
     /// <code>
     /// patch.SetDownloadHelper(unityDownloadHelper);
-    /// patch.SetReadWritePath(Application.persistentDataPath + "/patches");
-    /// patch.CheckUpdateAsync(localManifest, remoteManifestUrl,
-    ///     onResult: result => {
-    ///       if (result.HasUpdate) patch.DownloadAsync(result.PendingBundles, onProgress, onComplete, onError);
-    ///     });
+    /// patch.SetReadWritePath(resourceManager.ReadWritePath);
+    /// var result = patch.CheckUpdate(localManifest, remoteManifest);
+    /// if (result.HasUpdate)
+    ///     patch.DownloadAsync(baseUrl, result.PendingBundles, onProgress, onComplete, onError);
     /// </code>
     /// </summary>
     public interface IPatchManager
@@ -26,7 +25,7 @@ namespace EjoyFramework.Core.Patch
         /// <summary>注入下载 helper（Unity 层 UnityWebRequest 实现）。</summary>
         void SetDownloadHelper(IDownloadHelper helper);
 
-        /// <summary>写入路径（patch 落地位置）。通常 Application.persistentDataPath。</summary>
+        /// <summary>写入路径（patch 落地位置）。与资源系统共用 IResourceManager.ReadWritePath。</summary>
         void SetReadWritePath(string path);
 
         /// <summary>
@@ -36,7 +35,8 @@ namespace EjoyFramework.Core.Patch
         PatchCheckResult CheckUpdate(AssetManifest local, AssetManifest remote);
 
         /// <summary>
-        /// 下载差量 bundles。
+        /// 传入最近一次 CheckUpdate 返回的原始 PendingBundles 数组（包括仅更新清单时的空数组）。
+        /// 最后一个文件及清单均写入成功后才调用 onComplete。独立下载的数组不提交清单。
         /// </summary>
         void DownloadAsync(string baseUrl, PatchBundleInfo[] bundles,
             Action<PatchProgress> onProgress,

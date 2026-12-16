@@ -104,13 +104,16 @@ namespace EjoyFramework.Core.Patch
 
         // 缓存最近一次 CheckUpdate 的远程 manifest：DownloadAsync 全部成功后据此提交本地 manifest。
         private AssetManifest m_PendingRemoteManifest;
+        private PatchBundleInfo[] m_PendingBundles;
 
         public PatchCheckResult CheckUpdate(AssetManifest local, AssetManifest remote)
         {
             Framework.EnsureMainThread(nameof(CheckUpdate));
             // 记住远程 manifest，下载完成后提交为本地 committed manifest。
-            m_PendingRemoteManifest = remote;
-            return ManifestComparer.Compare(local, remote);
+            var result = ManifestComparer.Compare(local, remote);
+            m_PendingRemoteManifest = result.HasUpdate ? remote : null;
+            m_PendingBundles = result.HasUpdate ? result.PendingBundles : null;
+            return result;
         }
 
         public void DownloadAsync(string baseUrl, PatchBundleInfo[] bundles,
@@ -126,7 +129,9 @@ namespace EjoyFramework.Core.Patch
             string baseUrlError = ValidateBaseUrl(baseUrl);
             if (baseUrlError != null) { onError?.Invoke(baseUrlError); return; }
 
-            if (bundles == null || bundles.Length == 0) { onComplete?.Invoke(); return; }
+            // Only the complete plan returned by CheckUpdate may publish its manifest.
+            bool publishManifest = m_PendingRemoteManifest != null && ReferenceEquals(bundles, m_PendingBundles);
+            if (!publishManifest && (bundles == null || bundles.Length == 0)) { onComplete?.Invoke(); return; }
             if (string.IsNullOrEmpty(m_ReadWritePath)) { onError?.Invoke("PatchManager: ReadWritePath is not set."); return; }
 
             m_Progress = new PatchProgress
@@ -142,6 +147,11 @@ namespace EjoyFramework.Core.Patch
             foreach (var b in bundles) totalBytes += b.SizeBytes;
             m_Progress.TotalBytes = totalBytes;
 
+            if (publishManifest)
+            {
+                Action completed = onComplete;
+                onComplete = () => CommitLocalManifest(bundles, completed, onError);
+            }
             DownloadNext(baseUrl, bundles, 0, onProgress, onComplete, onError);
         }
 
@@ -152,8 +162,6 @@ namespace EjoyFramework.Core.Patch
         {
             if (index >= bundles.Length)
             {
-                // 全部 bundle 落地成功后提交本地 manifest，使下次启动看到 committed state。
-                CommitLocalManifest(onError);
                 onComplete?.Invoke();
                 return;
             }
@@ -294,21 +302,27 @@ namespace EjoyFramework.Core.Patch
         /// 全部 bundle 成功后写入本地 manifest（committed state）。best-effort：
         /// 提交失败不回滚已落地的 bundle，仅记录日志，避免重复下载的同时不丢失已下载数据。
         /// </summary>
-        private void CommitLocalManifest(Action<string> onError)
+        private void CommitLocalManifest(PatchBundleInfo[] bundles, Action onComplete, Action<string> onError)
         {
-            if (m_PendingRemoteManifest == null) return;
+            if (!ReferenceEquals(bundles, m_PendingBundles))
+            {
+                onError?.Invoke("PatchManager: update superseded by another check.");
+                return;
+            }
             try
             {
                 string json = Utility.Json.ToJson(m_PendingRemoteManifest);
-                if (string.IsNullOrEmpty(json)) return;
+                if (string.IsNullOrWhiteSpace(json)) throw new InvalidDataException("Empty manifest JSON.");
                 WriteAllTextAtomic(Path.Combine(m_ReadWritePath, ManifestFileName), json);
-                FrameworkLog.Info("PatchManager committed local manifest: {0}", m_ReadWritePath);
             }
             catch (Exception ex)
             {
-                // manifest 提交是“避免重复下载”的优化，不应让整次热更判失败。
-                FrameworkLog.Warning("PatchManager commit manifest failed (bundles are already on disk): {0}", ex.Message);
+                onError?.Invoke("PatchManager: manifest commit failed: " + ex.Message);
+                return;
             }
+            m_PendingBundles = null;
+            m_PendingRemoteManifest = null;
+            onComplete?.Invoke();
         }
 
         /// <summary>

@@ -14,14 +14,15 @@ namespace EjoyFramework.Core.Unity
     ///
     /// 编译开关 <c>EJOY_IFIX</c>：
     ///   - <b>已定义</b>（按 <c>docs/iFix-Integration.md</c> 装好 InjectFix 后手动加上 Scripting Define）：
-    ///     走 <c>IFix.PatchManager.Load(Stream)</c> 真正应用补丁。
+    ///     走 <c>IFix.Core.PatchManager.Load(Stream)</c> 真正应用补丁。
     ///   - <b>未定义</b>（默认；iFix 未安装）：本文件仍能编译——iFix 类型引用都在 <c>#if</c> 内；
     ///     应用补丁降级为安全失败（首次告警一次），返回 false（编辑器/无补丁开发期的预期行为）。
     /// </summary>
     public sealed class IFixPatchLoader : IPatchLoader
     {
-        // #else 路径下只在首次告警一次，避免每次应用补丁刷屏。
+#if !EJOY_IFIX
         private static bool s_NotInstalledWarned;
+#endif
 
         /// <inheritdoc />
         public bool ApplyPatch(Stream patchStream, out string error)
@@ -36,13 +37,13 @@ namespace EjoyFramework.Core.Unity
             try
             {
                 // iFix 运行时入口：加载补丁流即把其中方法替换为可解释执行的修复版。
-                IFix.PatchManager.Load(patchStream);
+                global::IFix.Core.PatchManager.Load(patchStream);
                 error = string.Empty;
                 return true;
             }
             catch (Exception ex)
             {
-                error = "IFix.PatchManager.Load threw: " + ex.Message;
+                error = "IFix.Core.PatchManager.Load threw: " + ex.Message;
                 return false;
             }
 #else
