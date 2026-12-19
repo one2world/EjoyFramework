@@ -39,10 +39,12 @@ const click=s=>evalJs("document.querySelector("+q(s)+").click()");
 const jump=hash=>send("Page.navigate",{url:web+hash});
 const capture=async(name,sel=null)=>{
   if(!screenshots)return;
-  if(sel)await evalJs(`document.querySelector(${q(sel)}).scrollIntoView({block:"center"})`);
-  else await evalJs("window.scrollTo(0,0)");
-  await new Promise(r=>setTimeout(r,140));
-  const {data}=await send("Page.captureScreenshot",{format:"png",fromSurface:true});
+  await send("Page.bringToFront");
+  let clip;
+  if(sel) {
+    clip=await evalJs(`(()=>{const el=document.querySelector(${q(sel)});const r=el.getBoundingClientRect();return {x:r.left+window.scrollX,y:r.top+window.scrollY,width:r.width,height:r.height,scale:1};})()`);
+  }
+  const {data}=await send("Page.captureScreenshot",{format:"png",fromSurface:true,...(clip?{clip,captureBeyondViewport:true}:{})});
   await fs.mkdir(screenshots,{recursive:true});
   await fs.writeFile(path.join(screenshots,name+".png"),Buffer.from(data,"base64"));
 };
@@ -84,7 +86,8 @@ try {
   assert.equal(await evalJs("document.querySelector('[data-frame-field=count]').value"),"118");
   await evalJs(`(()=>{const e=document.querySelector('#cpuFlameDirection');e.value='inverted';e.dispatchEvent(new Event('change'));})()`);
   await wait("!!document.querySelector('#cvFlame') && STATE.raw.invertedFlame===true");
-  await capture("03-CPU-Marker逐帧与倒置");
+  await capture("03-CPU-Marker逐帧","#cpuMarkerTimelinePanel");
+  await capture("04-CPU-倒置火焰图","#cpuFlamePanel");
   await click('#cpuFlameSubtabs [data-fm="swimlanes"]');
   await wait(has("#cvSwim"),"real Focus frame swimlanes");
   const focus=await evalJs("STATE.raw.focusFrame");

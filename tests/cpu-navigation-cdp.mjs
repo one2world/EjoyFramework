@@ -131,7 +131,13 @@ try {
   await evalJs('returnCpu()');
   await check('candidate detail returns to swapped comparison',`STATE.raw.view==="compare" && STATE.raw.compRight===${js(a.artifact_id)} && document.querySelector("#rawCompBox .kpi")`);
   await evalJs('returnCpu()');
-  await check('comparison returns to original list',`STATE.raw.view==="archive" && cpuNavigation.excluded.includes(${js(a.artifact_id)})`);
+  await check('comparison returns to original list',`STATE.raw.view==="archive" && !!document.querySelector("#cpuViewTrend") && cpuNavigation.excluded.includes(${js(a.artifact_id)})`);
+  if(shots) {
+    await click(`[data-cpu-include=${js(a.artifact_id)}]`);
+    await click("#cpuViewTrend");
+    await check("both real captures appear after re-inclusion",`STATE.raw.view==="trend" && !!document.querySelector(${js(`[data-artifact=${js(a.artifact_id)}]`)}) && !!document.querySelector(${js(`[data-artifact=${js(b.artifact_id)}]`)})`);
+    await shot("cpu-trend-full.png");
+  }
   assert.deepEqual(errors,[]);
   console.log('PASS no browser exceptions');
 } finally {

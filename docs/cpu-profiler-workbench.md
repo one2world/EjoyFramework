@@ -37,3 +37,57 @@
 - 原始 iPhone 样本：120 个帧编号中的 118 个有效帧，UI 和分析一致；无需重采。用真实 Marker 检查单线程正向/倒置、泳道、折线来回定位无循环、metadata 与实际数据一致。
 - 浏览器：列表多选联动、排除项、三个入口往返恢复、对比交换方向；列表/趋势不拉原始文件；1000 ms 尖峰不压扁 33 ms 柱，悬停仍读 1000 ms，无目标不盖章。其他三个模块回归。
 - 测试通过只对应已运行项目。未验证或实现的条目明确列出，不能用合成数据冒充真机；记录提交、测试命令和关键截图。
+
+## 配置示例
+
+将下例保存成服务器 `--data-dir` 下的 `cpu-budget.json`。项目名必须与采集入库时的 `project` 一致；数值仅用于示范，不是推荐的产品预算：
+
+```json
+{
+  "projects": {
+    "ExampleGame": {
+      "models": [{"platform":"iOS","model":"iPhone10,3","tier":"low"}],
+      "tiers": {
+        "low": {
+          "target_fps":30,
+          "limits":[
+            {"metric":"frame_time","stat":"p95","op":"lte","value":34},
+            {"metric":"ugui","stat":"mean","op":"lte","value":2}
+          ]
+        }
+      },
+      "metrics":[
+        {"id":"ugui","label":"UGUI","markers":[{"name":"UGUI.Rendering.UpdateBatches","thread":"main"}],"stats":["min","mean","max","p95"]}
+      ]
+    }
+  }
+}
+```
+
+- `target_fps` 在单帧图里产生 `1000 / target_fps` 的参考线；`frame_time.p95` 只用于 P95 的判定，不混用。任一相对数值并不是健康总分。
+- `metric` 对应稳定 ID，不随改显示名变化；`stat` 为 min、mean、max 或 p95，`op` 为 lte 或 gte。Marker 按真实名称匹配，并可限定线程或父调用。预算的排他耗时来自 Profiler 样本，不等价于 OS 的线程 CPU running 时间。
+- `record_devices` 可以用采集记录 ID 提供人工档位、SoC、CPU 和采集时间。自动解析只针对已证实的 iOS RAW 结构。Android 和 Windows 可用配置层的已知硬件字段分组，当前没有验证它们各自从 RAW 自动提取的格式。无可靠设备数据继续显示未知，旧档案仅有入库日期不会命中采集时间的筛选。
+- 新采集在入库时计算摘要。既有档案可以在列表中明确要求补算，或向本地服务的 `POST /api/cpu/reindex` 发送 `{"ids":["<artifact_id>"]}`。一次至多 50 个，服务器按文件逐个处理；原件已清理时不会伪造新数据。
+- 不要把项目预算配置、采集原件或设备记录带进 Git。这份文档只有示意数据。
+
+## 本地严格验收
+
+```sh
+cargo test --workspace --locked --offline
+UNITY_PROFILER_TEST_IPHONE_RAW=/path/to/iphone.raw cargo test --locked --offline \
+    -p unity-analysis verifies_real_pd3u_metadata_and_detail -- --ignored
+```
+
+浏览器回归：先用独立数据目录启动新版 `unity-profiler serve`，导入既有 RAW（测试主样本名称 `iphone.raw`，118 帧）、配置其测试项目为 30 FPS 档，同时准备不同统计项的一项通过、一项不通过。可另导入 OMEM、SNAP、ALT 作为烟测。然后用**测试专用浏览器**开启仅本地的 DevTools 端口。运行 `node tests/cpu-workbench-cdp.mjs`；可用 `UPROF_WEB`、`UPROF_CDP` 覆盖端口，用 `UPROF_SCREENSHOTS` 指定仓库外的截图目录。导航与趋势复验使用 `UPROF_WEB=http://127.0.0.1:18767 UPROF_CDP=http://127.0.0.1:18766 node tests/cpu-navigation-cdp.mjs`，需要同平台同档位的两份真实录制。
+
+### 结果（本地）
+
+| 验收 | 结果 |
+|---|---|
+| Rust workspace | 34 项常规测试通过（另 1 项真机样本测试单独运行）。 |
+| iPhone RAW | 原有两份采集进入列表、趋势与对比；主验收样本结构化型号为 `iPhone10,3`，118 个有效帧，实测 30.066 FPS、P95 33.524 ms。用的是演示预算与隔离数据目录，不代表项目发布标准。 |
+| 数值与落盘 | A/B/A 自耗时守恒；缺测不填零；移走测试副本的原始文件后仍可查同一摘要；修改 Marker 后旧结果待补算，重新索引后更新。 |
+| Chrome | 21 项详情检查、16 项导航及对比检查，未观察到网页执行异常；另在隔离库验证补算和非法配置提示。Other 三模块（Object Memory、Memory Snapshot、Asset Lifetime）以现有样本做了打开视图烟测。 |
+| 边界 | 无新真机采集。Android/Windows RAW 自动硬件识别、超大数据集压力和非 Chromium 浏览器未验。健康总分算法、底部旧面板去留、对比页新增指标和模块堆叠配色未纳入实现。配置先使用文件，无新的可视化编辑器。 |
+
+已确认的模式和当前实现以此分支为准；`main` 仍停在 `ec646a9`。审查实现用 `git diff ec646a9..HEAD`，不包含真实采样、缓存或截图。
