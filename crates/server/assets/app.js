@@ -11,7 +11,7 @@ const STATE = {
   raw: {
     artifacts: [],
     activeId: "",
-    view: "analyze", // "analyze" | "compare" | "archive"
+    view: "archive", // "archive" | "analyze" | "compare" | "trend"
     flameMode: "left_heavy", // "left_heavy" | "swimlanes" | "inverted" | "sandwich"
     frameRange: "",
     threadFilter: "",
@@ -212,7 +212,12 @@ function updateHeaderChrome() {
   document.getElementById("cntAlt").textContent = String(STATE.alt.sessions.length);
 
   document.querySelectorAll("#moduleNav .mod-btn").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.mod === STATE.module);
+    const active = btn.dataset.mod === STATE.module;
+    btn.classList.toggle("active", active);
+    const label = btn.querySelector("span[id^=nav]")?.textContent || "";
+    btn.setAttribute("aria-pressed", String(active));
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
   });
 
   const capBtn = document.getElementById("btnCaptureAction");
@@ -233,6 +238,7 @@ function toggleLang() {
 function syncHash() {
   const m = STATE.module;
   const ms = STATE[m];
+  if (m === "raw") { saveCpuRoute(); return; }
   let h = `#/${m}/${ms.view}`;
   if (ms.activeId && ms.view !== "compare" && ms.view !== "archive") {
     h += `/${encodeURIComponent(ms.activeId)}`;
@@ -283,13 +289,22 @@ async function refreshAllCounts() {
 
 async function switchModule(mod, viewOverride, artifactIdOverride) {
   hideTip();
+  const previous = STATE.module;
+  if (previous === "raw") saveCpuRoute();
   STATE.module = mod;
   if (mod === "alt") await refreshLifetimeSessions();
   else await refreshFormatArtifacts(mod);
   if (viewOverride) STATE[mod].view = viewOverride;
+  else if (mod === "raw") {
+    STATE.raw.view = "archive";
+    STATE.raw.frameRange = "";
+    STATE.raw.navigationMetric = "";
+  }
   if (artifactIdOverride) STATE[mod].activeId = artifactIdOverride;
   updateHeaderChrome();
+  if (previous !== mod || mod === "raw" && !viewOverride) history.pushState(null, "", mod==="raw"?cpuRouteUrl(STATE.raw.view):`#/${mod}/${STATE[mod].view}`);
   syncHash();
+  window.scrollTo(0,0);
   await renderApp();
 }
 
@@ -297,6 +312,11 @@ function resetArtifactLocalState(mod) {
   if (mod === "raw") {
     Object.assign(STATE.raw, {
       frameRange: "",
+      focusFrame: null,
+      focusMarker: null,
+      detailViewport: null,
+      markerId: null,
+      fullTimelineScale: false,
       threadFilter: "",
       categoryFilter: "",
       parentFilter: "",
@@ -420,60 +440,434 @@ function renderEmptyFormatHero(fmt) {
 // WORKSPACE 1: ⚡ CPU PROFILER (.raw) — Time-Stream & Frame Analyzer Paradigm
 // ============================================================================
 
-async function renderRawWorkspace(app) {
-  const rs = STATE.raw;
-  const arts = rs.artifacts;
-  const activeArt = arts.find(a => a.artifact_id === rs.activeId);
+const cpuNavigation = {
+  filters: { platform: [], tier: [], device: [], time: "all", start: "", end: "" },
+  excluded: [], page: 0, baseline: "", trendFilters: null, trendExcluded: [],
+  metric: "", records: [], loading: null, summaryError: "", reindexing: false, reindexResult: "",
+};
 
-  const pickerHtml = (rs.view === "analyze" && arts.length) ? `
-    <div class="chip-row">
-      <span style="color:var(--muted);font-size:12px">${t("当前 .raw 帧流:", "Active .raw:")}</span>
-      <select onchange="resetArtifactLocalState('raw');STATE.raw.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:250px">
-        ${arts.filter(a => a.blob_available).map(a => {
-          const m = a.payload || {};
-          return `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.activeId ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)} · ${m.frame_count || 0}f · ${(m.avg_fps || 0).toFixed(1)} FPS)</option>`;
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle("module-sidebar-collapsed", collapsed);
+  const b = document.getElementById("moduleNavToggle");
+  b.setAttribute("aria-expanded", String(!collapsed));
+  b.textContent = collapsed ? "☰" : "‹";
+  b.title = collapsed ? t("展开模块栏", "Expand modules") : t("收起模块栏", "Collapse modules");
+  try { localStorage.setItem("uprof.sidebarCollapsed", collapsed ? "1" : "0"); } catch (_) {}
+  requestAnimationFrame(() => {
+    for (const redraw of window.__canvasRedraws || []) redraw();
+  });
+}
+
+function cpuWorkspaceState() {
+  const { filters, excluded, page, baseline, trendFilters, trendExcluded, metric } = cpuNavigation;
+  return JSON.parse(JSON.stringify({ filters, excluded, page, baseline, trendFilters, trendExcluded, metric,
+    artifact: STATE.raw.activeId, frames: STATE.raw.frameRange, compLeft: STATE.raw.compLeft,
+    compRight: STATE.raw.compRight, compFramesA: STATE.raw.compFramesA, compFramesB: STATE.raw.compFramesB,
+    compShowUnchanged: STATE.raw.compShowUnchanged, sandwichFocus: STATE.raw.sandwichFocus,
+    flameMode: STATE.raw.flameMode, purpose: STATE.raw.navigationMetric || "", scrollY: window.scrollY }));
+}
+
+function cpuRouteUrl(view) {
+  const rs = STATE.raw, params = new URLSearchParams();
+  let path = "#/raw/" + view;
+  if (view === "analyze" && rs.activeId) {
+    path += "/" + encodeURIComponent(rs.activeId);
+    if (rs.frameRange) params.set("frames", rs.frameRange);
+    if (rs.navigationMetric) params.set("metric", rs.navigationMetric);
+  } else if (view === "compare") {
+    for (const [k, v] of Object.entries({ left: rs.compLeft, right: rs.compRight, a: rs.compFramesA, b: rs.compFramesB, unchanged: rs.compShowUnchanged ? "1" : "" })) if (v) params.set(k, v);
+  } else if (view === "trend") {
+    for (const [k, v] of Object.entries(cpuNavigation.trendFilters || cpuNavigation.filters)) {
+      if (Array.isArray(v)) v.forEach(x => params.append(k, x));
+      else if (v && v !== "all") params.set(k, v);
+    }
+    for (const id of cpuNavigation.trendExcluded) params.append("exclude", id);
+    if (cpuNavigation.metric) params.set("metric", cpuNavigation.metric);
+  }
+  return path + (params.size ? "?" + params : "");
+}
+
+function saveCpuRoute() {
+  const existing = history.state?.uprofCpu;
+  history.replaceState({ ...(history.state || {}), uprofCpu: { from: existing?.from || null, snapshot: cpuWorkspaceState() } }, "", cpuRouteUrl(STATE.raw.view));
+}
+
+async function navigateCpu(view, { id, frames = "", marker = "", metric = "" } = {}) {
+  saveCpuRoute();
+  const from = STATE.raw.view;
+  STATE.raw.view = view;
+  if (view === "analyze") {
+    resetArtifactLocalState("raw");
+    STATE.raw.activeId = id;
+    STATE.raw.frameRange = frames;
+    STATE.raw.sandwichFocus = marker;
+    STATE.raw.navigationMetric = metric;
+  }
+  hideTip();
+  history.pushState({ uprofCpu: { from, snapshot: cpuWorkspaceState() } }, "", cpuRouteUrl(view));
+  window.scrollTo(0, 0);
+  await renderApp();
+  if (metric && view === "analyze") {
+    const target = [...document.querySelectorAll("[data-cpu-budget-metric]")].find(el => el.dataset.cpuBudgetMetric === metric);
+    if (target) { target.classList.add("cpu-metric-focus"); target.scrollIntoView({block:"nearest"}); }
+  }
+}
+
+function restoreCpuRoute(snapshot) {
+  if (!snapshot) return;
+  for (const name of ["filters", "excluded", "page", "baseline", "trendFilters", "trendExcluded", "metric"]) {
+    if (snapshot[name] !== undefined) cpuNavigation[name] = snapshot[name];
+  }
+  for (const name of ["compLeft", "compRight", "compFramesA", "compFramesB", "compShowUnchanged", "sandwichFocus", "flameMode"]) {
+    if (snapshot[name] !== undefined) STATE.raw[name] = snapshot[name];
+  }
+}
+
+function returnCpu() {
+  if (history.state?.uprofCpu?.from) { history.back(); return; }
+  STATE.raw.view = "archive";
+  STATE.raw.frameRange = "";
+  STATE.raw.navigationMetric = "";
+  saveCpuRoute();
+  window.scrollTo(0, 0);
+  renderApp();
+}
+
+function openCpuDetails(id, frames = "", marker = "", metric = "") {
+  return navigateCpu("analyze", { id, frames, marker, metric });
+}
+
+async function refreshCpuNavigation() {
+  if (cpuNavigation.loading) return cpuNavigation.loading;
+  cpuNavigation.loading = apiGet("/api/cpu/workbench")
+    .then(({ records }) => {
+      if (!Array.isArray(records)) throw new Error(t("摘要响应格式不正确。", "Invalid summary response."));
+      cpuNavigation.records = records;
+      cpuNavigation.summaryError = "";
+    })
+    .catch(err => {
+      cpuNavigation.records = [];
+      cpuNavigation.summaryError = String(err.message || err);
+    })
+    .finally(() => { cpuNavigation.loading = null; });
+  return cpuNavigation.loading;
+}
+
+const cpuUnknown = "__unknown__";
+const cpuDateMs = a => Date.parse(a.captured_at_utc || a.created_at_utc || "");
+const cpuMetricNumber = v => typeof v === "number" && Number.isFinite(v);
+const cpuGroups = ["platform", "tier", "device"];
+const cpuFilterKey = (a, k) => k === "device" ? (a.device_model ? a.platform + "\u241f" + a.device_model : cpuUnknown) : a[k] || cpuUnknown;
+const cpuDateLabel = a => Number.isFinite(cpuDateMs(a)) ? new Date(cpuDateMs(a)).toLocaleString() : "—";
+
+function getCpuRecords() {
+  const extra = new Map(cpuNavigation.records.map(r => [r.artifact_id, r]));
+  return STATE.raw.artifacts.map(a => {
+    const m = a.payload || {};
+    const r = extra.get(a.artifact_id);
+    return { ...a, ...r, ...(r ? {} : {
+      device_model: null, tier: null, captured_at_utc: null, rule_version: null,
+      metrics: [
+        { id:"fps", label:"FPS", stat:"mean", unit:"FPS", value:m.avg_fps ?? null },
+        { id:"frame_time", label:t("整帧耗时", "Frame Time"), stat:"p95", unit:"ms", value:m.p95_frame_ms ?? null },
+      ],
+    }) };
+  }).sort((a, b) => (cpuDateMs(b) || 0) - (cpuDateMs(a) || 0) || a.artifact_id.localeCompare(b.artifact_id));
+}
+
+function matchCpuFilter(a, filters, keys = cpuGroups) {
+  return keys.every(k => !filters[k]?.length || filters[k].includes(cpuFilterKey(a, k)));
+}
+
+function visibleCpuRecords(records, filters) {
+  const now = new Date();
+  const age = filters.time === "7" ? 7 : filters.time === "30" ? 30 : 0;
+  const start = age ? new Date(now.getFullYear(), now.getMonth(), now.getDate() - age + 1).getTime() :
+    filters.time === "custom" && filters.start ? new Date(filters.start + "T00:00:00").getTime() : -Infinity;
+  const end = filters.time === "custom" && filters.end ? new Date(filters.end + "T23:59:59.999").getTime() : Infinity;
+  return records.filter(a => {
+    const captured = Date.parse(a.captured_at_utc || "");
+    return matchCpuFilter(a, filters) && ((start === -Infinity && end === Infinity) || (captured >= start && captured <= end));
+  });
+}
+
+function cpuFilterLabel(k, v) {
+  if (v === cpuUnknown) return k === "tier" ? t("未分档", "Untiered") : t("未知", "Unknown");
+  if (k === "tier") {
+    const tiers = { extreme:t("极高","Extreme"), high:t("高","High"), mid:t("中","Medium"), medium:t("中","Medium"), low:t("低","Low"), "极高":t("极高","Extreme"), "高":t("高","High"), "中":t("中","Medium"), "低":t("低","Low") };
+    return tiers[v] || v;
+  }
+  return k === "device" ? v.replace("\u241f", " · ") : v;
+}
+
+function syncCpuFilterOptions(records) {
+  const fs = cpuNavigation.filters;
+  for (const k of cpuGroups) {
+    const avail = new Set(records.filter(a => matchCpuFilter(a, fs, cpuGroups.slice(0,cpuGroups.indexOf(k)))).map(a => cpuFilterKey(a,k)));
+    fs[k] = fs[k].filter(v => avail.has(v));
+  }
+}
+
+function applyCpuFilter(key, value, checked) {
+  const fs = cpuNavigation.filters;
+  if (cpuGroups.includes(key)) fs[key] = checked ? [...new Set([...fs[key],value])] : fs[key].filter(v => v !== value);
+  else fs[key] = value;
+  if (key === "start" && fs.end && fs.start > fs.end) fs.end = fs.start;
+  if (key === "end" && fs.start && fs.start > fs.end) fs.start = fs.end;
+  syncCpuFilterOptions(getCpuRecords());
+  cpuNavigation.page = 0;
+  saveCpuRoute();
+  renderCpuList(document.getElementById("rawBody"), cpuGroups.includes(key) ? key : "");
+}
+
+function cpuMetricLabel(m) {
+  const stat = { mean:t("平均","Mean"), min:t("最小","Min"), max:t("最大","Max"), p95:"P95" }[m.stat] || m.stat;
+  return m.id === "fps" ? t("平均 FPS", "Average FPS") : m.label + " · " + stat;
+}
+const cpuIndicator = (a, id, stat) => a.metrics?.find(m => m.id === id && m.stat === stat);
+const cpuFmt = (v, unit) => cpuMetricNumber(v) ? v.toFixed(unit?.toLowerCase() === "fps" ? 1 : 2) + (unit ? " " + (unit.toLowerCase()==="fps" ? "FPS" : unit) : "") : "—";
+
+async function reindexVisibleCpuRecords(body, ids) {
+  if (cpuNavigation.reindexing || !ids.length) return;
+  cpuNavigation.reindexing = true;
+  cpuNavigation.reindexResult = t("正在补算摘要…", "Rebuilding summaries…");
+  renderCpuList(body);
+  let indexed = 0, failed = 0;
+  try {
+    for (let i = 0; i < ids.length; i += 50) {
+      const batch = ids.slice(i, i + 50);
+      const res = await apiPost("/api/cpu/reindex", { ids: batch });
+      const complete = new Set((res.results || []).filter(r => r.status === "indexed" && batch.includes(r.artifact_id)).map(r => r.artifact_id));
+      indexed += complete.size;
+      failed += batch.length - complete.size;
+    }
+    cpuNavigation.reindexResult = t(`已补算 ${indexed} 条，失败 ${failed} 条。`, `Rebuilt ${indexed}, failed ${failed}.`);
+  } catch (err) {
+    cpuNavigation.reindexResult = t(`补算中断，已完成 ${indexed} 条：`, `Reindex stopped after ${indexed}: `) + String(err.message || err);
+  } finally {
+    cpuNavigation.reindexing = false;
+    await refreshCpuNavigation();
+    if (body.isConnected && STATE.module === "raw" && STATE.raw.view === "archive") renderCpuList(body);
+  }
+}
+
+function renderCpuList(body, keepMenu = "") {
+  if (!body) return;
+  const records = getCpuRecords(), fs = cpuNavigation.filters;
+  const filtered = visibleCpuRecords(records, fs);
+  const included = filtered.filter(a => !cpuNavigation.excluded.includes(a.artifact_id));
+  const pageSize = 30, pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  cpuNavigation.page = Math.max(0, Math.min(pages - 1, cpuNavigation.page));
+  const page = filtered.slice(cpuNavigation.page * pageSize, (cpuNavigation.page + 1) * pageSize);
+  const baseline = records.find(a => a.artifact_id === cpuNavigation.baseline);
+  const pending = cpuNavigation.summaryError ? [] : filtered.filter(a=>a.blob_available &&
+    (a.metrics?.some(m=>m.status==="pending") || (a.platform==="iOS" && !a.device_model)));
+  const labels = { platform:t("平台","Platform"), tier:t("档位","Tier"), device:t("设备","Device") };
+  body.innerHTML = `
+    <div class="panel cpu-record-list">
+      <div class="panel-hdr"><h2 class="panel-title">${t("CPU 采集记录","CPU Captures")}</h2>
+        <div class="chip-row">
+          ${pending.length && !cpuNavigation.reindexing ? `<button id="cpuReindexPending" class="btn">${t("补算摘要","Rebuild summaries")} (${pending.length})</button>` : ""}
+          <button id="cpuViewTrend" class="btn btn-primary" ${included.length ? "" : "disabled"}>${t("查看趋势","View trends")}</button>
+        </div></div>
+      ${cpuNavigation.summaryError ? `<p class="cpu-compare-warning" role="status">${t("预算摘要读取失败，基础采集数据仍可浏览：","Budget summaries unavailable; basic captures are still available: ")} ${esc(cpuNavigation.summaryError)}</p>` : ""}
+      ${cpuNavigation.reindexResult ? `<p class="cpu-date-note" role="status">${esc(cpuNavigation.reindexResult)}</p>` : ""}
+      <div class="chip-row cpu-record-filters">
+        ${cpuGroups.map((k,i) => {
+          const options = [...new Set(records.filter(a => matchCpuFilter(a, fs, cpuGroups.slice(0,i))).map(a => cpuFilterKey(a,k)))].sort((a,b) => cpuFilterLabel(k,a).localeCompare(cpuFilterLabel(k,b)));
+          return `<details class="cpu-facet" data-facet="${k}" ${keepMenu===k?"open":""}><summary>${labels[k]} · ${fs[k].length || t("全部","All")}</summary><div class="cpu-facet-menu">
+            ${options.map(v => `<label><input type="checkbox" value="${esc(v)}" ${fs[k].includes(v)?"checked":""} /> ${esc(cpuFilterLabel(k,v))}</label>`).join("") || t("没有匹配项","No options")}
+          </div></details>`;
         }).join("")}
-      </select>
-      ${activeArt ? `
-        <button class="btn" onclick="openRawSelfFrameCompare('${esc(activeArt.artifact_id)}')" title="${t("同一录制前后帧段对比", "Compare two frame ranges within this .raw")}">⇄ ${t("帧段自对比", "Slice A/B")}</button>
-        <button class="btn" onclick="STATE.raw.compLeft='${esc(activeArt.artifact_id)}';switchModuleView('compare')">⇄ ${t("设为对比 A", "Compare A")}</button>
-      ` : ""}
-    </div>` : `<div></div>`;
-
-  const barHtml = `
-    <div class="ws-bar">
-      <div class="subtabs">
-        <button class="${rs.view === 'analyze' ? 'active' : ''}" onclick="switchModuleView('analyze')">📼 ${t("帧流工作台 (Timeline & Flame)", "Frame Timeline & Flamegraph")}</button>
-        <button class="${rs.view === 'compare' ? 'active' : ''}" onclick="switchModuleView('compare')">⚖ ${t("帧段与双流对比 (Profile Analyzer)", "Frame-Range & Dual-Stream Compare")}</button>
-        <button class="${rs.view === 'archive' ? 'active' : ''}" onclick="switchModuleView('archive')">🗂 ${t(".raw 录制库与趋势门禁", ".raw Captures, Trends & CPU Gate")} (${arts.length})</button>
+        <label>${t("采集时间","Captured")} <select data-cpu-filter="time">${[["all",t("全部时间","All time")],["7",t("最近 7 天","Last 7 days")],["30",t("最近 30 天","Last 30 days")],["custom",t("自定义","Custom")]].map(([v,l]) => `<option value="${v}" ${fs.time===v?"selected":""}>${l}</option>`).join("")}</select></label>
+        ${fs.time==="custom" ? `<label>${t("开始","Start")} <input type="date" data-cpu-filter="start" value="${esc(fs.start)}" /></label><label>${t("结束","End")} <input type="date" data-cpu-filter="end" value="${esc(fs.end)}" /></label>` : ""}
       </div>
-      ${pickerHtml}
-    </div>
-    <div id="rawBody"></div>`;
+      ${fs.time!=="all" && records.some(a=>matchCpuFilter(a,fs)&&!a.captured_at_utc)?`<p class="cpu-date-note">${t("时间范围仅匹配有采集时间的记录，不使用入库时间代替。","Time ranges match verified capture dates, not ingest dates.")}</p>`:""}
+      <div class="cpu-list-state" aria-live="polite">
+        <label><input type="checkbox" id="cpuIncludeAll" ${included.length===filtered.length&&filtered.length?"checked":""} ${filtered.length?"":"disabled"} /> ${t("纳入趋势","Included in trend")}: ${included.length} / ${filtered.length}</label>
+        ${baseline ? `<span>${t("已设基线","Baseline")}: <strong>${esc(baseline.original_filename)}</strong> · ${t("请选择第二条","Choose the second capture")} <button class="chip" id="cpuClearBaseline">${t("取消","Clear")}</button></span>` : ""}
+      </div>
+      <div class="scroll-box"><table class="data">
+        <thead><tr><th scope="col">${t("趋势","Trend")}</th><th scope="col">${t("采集 / 场景","Capture / Scene")}</th><th scope="col">${t("时间","Time")}</th><th scope="col">${t("平台 / 设备","Platform / Device")}</th><th scope="col">${t("档位","Tier")}</th><th scope="col">FPS</th><th scope="col">P95</th><th scope="col">${t("预算","Budget")}</th><th scope="col">${t("操作","Actions")}</th></tr></thead>
+        <tbody>${page.map(a => {
+          const id=esc(a.artifact_id), statuses=(a.metrics||[]).filter(m=>m.budget!=null).map(m=>m.status);
+          const status=statuses.includes("fail")?["crit",t("有超标","Over budget")]:
+            statuses.length&&statuses.every(s=>s==="pass")?["ok",t("合格","Pass")]:
+            statuses.length?["warn",t("数据不足","Insufficient data")]:["warn",t("未评估","Not evaluated")];
+          return `<tr data-cpu-row="${id}" class="${a.blob_available?"clickable":""}">
+            <td><input type="checkbox" aria-label="${esc(t("纳入趋势：","Include in trend: ")+a.original_filename)}" data-cpu-include="${id}" ${cpuNavigation.excluded.includes(a.artifact_id)?"":"checked"}/></td>
+            <td>${a.blob_available?`<a href="#/raw/analyze/${encodeURIComponent(a.artifact_id)}" data-cpu-open="${id}">${esc(a.original_filename)}</a>`:`<strong>${esc(a.original_filename)}</strong><small>${t("原文件已清理","Raw file pruned")}</small>`}
+              <small>${[a.project,a.scene,a.app_version].filter(Boolean).map(esc).join(" · ")}</small></td>
+            <td>${esc(cpuDateLabel(a))}${a.captured_at_utc?"":`<small>${t("入库时间","Ingest time")}</small>`}</td>
+            <td>${esc(a.platform || "—")}<small>${esc(a.device_model || t("未知机型","Unknown device"))}</small></td>
+            <td>${esc(cpuFilterLabel("tier", a.tier || cpuUnknown))}</td>
+            <td>${cpuFmt(cpuIndicator(a,"fps","mean")?.value,"FPS")}</td><td>${cpuFmt(cpuIndicator(a,"frame_time","p95")?.value,"ms")}</td>
+            <td><span class="badge b-${status[0]}">${status[1]}</span></td>
+            <td><button class="chip" data-cpu-compare="${id}" ${!a.blob_available || a.artifact_id===cpuNavigation.baseline?"disabled":""}>${a.artifact_id===cpuNavigation.baseline?t("基线","Baseline"):t("对比","Compare")}</button></td></tr>`;
+        }).join("") || `<tr><td colspan="9">${t("没有符合条件的采集记录。","No matching captures.")}</td></tr>`}</tbody>
+      </table></div>
+      ${pages>1?`<nav class="cpu-pager" aria-label="${t("分页","Pagination")}"><button class="btn" data-cpu-page="-1" ${cpuNavigation.page===0?"disabled":""}>‹</button><span>${cpuNavigation.page+1} / ${pages}</span><button class="btn" data-cpu-page="1" ${cpuNavigation.page===pages-1?"disabled":""}>›</button></nav>`:""}
+    </div>`;
+  const rebuild = body.querySelector("#cpuReindexPending");
+  if (rebuild) rebuild.onclick = () => reindexVisibleCpuRecords(body, pending.map(a=>a.artifact_id));
+  body.querySelectorAll("[data-facet] input").forEach(el=>el.onchange=()=>applyCpuFilter(el.closest("[data-facet]").dataset.facet,el.value,el.checked));
+  body.querySelectorAll("[data-cpu-filter]").forEach(el=>el.onchange=()=>applyCpuFilter(el.dataset.cpuFilter,el.value));
+  const all=body.querySelector("#cpuIncludeAll");
+  all.indeterminate=included.length>0&&included.length<filtered.length;
+  all.onchange=()=>{
+    const ids=new Set(filtered.map(a=>a.artifact_id));
+    const prev=cpuNavigation.excluded.filter(id=>!ids.has(id));
+    cpuNavigation.excluded=all.checked?prev:[...prev,...ids]; saveCpuRoute(); renderCpuList(body);
+  };
+  body.querySelectorAll("[data-cpu-include]").forEach(el=>el.onchange=()=>{
+    const id=el.dataset.cpuInclude;
+    cpuNavigation.excluded=el.checked?cpuNavigation.excluded.filter(x=>x!==id):[...cpuNavigation.excluded,id];
+    saveCpuRoute(); renderCpuList(body);
+  });
+  body.querySelectorAll("[data-cpu-open]").forEach(el=>el.onclick=ev=>{
+    if(ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey) return;
+    ev.preventDefault(); openCpuDetails(el.dataset.cpuOpen);
+  });
+  const canOpen = new Set(page.filter(a=>a.blob_available).map(a=>a.artifact_id));
+  body.querySelectorAll("[data-cpu-row]").forEach(row=>row.onclick=ev=>{
+    if (!ev.target.closest("a, input, button, label") && canOpen.has(row.dataset.cpuRow)) openCpuDetails(row.dataset.cpuRow);
+  });
+  body.querySelectorAll("[data-cpu-compare]").forEach(el=>el.onclick=()=>{
+    const id=el.dataset.cpuCompare, rs=STATE.raw;
+    if (!baseline) { cpuNavigation.baseline=id; saveCpuRoute(); renderCpuList(body); return; }
+    Object.assign(rs,{compLeft:baseline.artifact_id,compRight:id,compFramesA:"",compFramesB:"",compShowUnchanged:false});
+    navigateCpu("compare");
+  });
+  const clear=body.querySelector("#cpuClearBaseline");
+  if(clear) clear.onclick=()=>{cpuNavigation.baseline="";saveCpuRoute();renderCpuList(body);};
+  body.querySelector("#cpuViewTrend").onclick=()=>{
+    cpuNavigation.trendFilters=JSON.parse(JSON.stringify(fs));
+    cpuNavigation.trendExcluded=cpuNavigation.excluded.filter(id=>filtered.some(a=>a.artifact_id===id));
+    navigateCpu("trend");
+  };
+  body.querySelectorAll("[data-cpu-page]").forEach(el=>el.onclick=()=>{
+    cpuNavigation.page+=Number(el.dataset.cpuPage); saveCpuRoute(); renderCpuList(body);
+  });
+}
 
-  app.innerHTML = barHtml;
-  const body = document.getElementById("rawBody");
+function cpuSeriesKey(m) { return JSON.stringify([m.id,m.stat,m.unit]); }
 
-  if (!arts.length) {
-    body.innerHTML = renderEmptyFormatHero("raw");
+function renderCpuTrend(body) {
+  const omitted = new Set(cpuNavigation.trendExcluded);
+  const records = visibleCpuRecords(getCpuRecords(),cpuNavigation.trendFilters || cpuNavigation.filters)
+    .filter(a => !omitted.has(a.artifact_id)).reverse();
+  const keys = new Map();
+  const pickerKey = m => JSON.stringify([m.id,m.unit]);
+  function insert(m) {
+    if (!keys.has(pickerKey(m))) keys.set(pickerKey(m),new Map());
+    keys.get(pickerKey(m)).set(m.stat,m);
+  }
+  for (const a of records) for (const m of a.metrics || []) insert(m);
+  insert({id:"health",stat:"score",label:t("健康分","Health score"),unit:""});
+  const metricKeys = [...keys.entries()];
+  const order = id => id==="health"?0:id==="fps"?1:id==="frame_time"?2:3;
+  metricKeys.sort((a,b) => order(a[1].values().next().value.id)-order(b[1].values().next().value.id));
+  if (!keys.has(cpuNavigation.metric)) {
+    const fp = metricKeys.find(([,stats]) => stats.values().next().value.id==="fps");
+    cpuNavigation.metric = fp?.[0] || metricKeys[0]?.[0] || "";
+  }
+  const definitions = [...(keys.get(cpuNavigation.metric)?.values() || [])];
+  body.innerHTML = `<div class="panel cpu-trend-panel"><div class="panel-hdr"><h2 class="panel-title">${t("CPU 指标趋势","CPU Trends")}</h2><label>${t("指标","Metric")} <select id="cpuTrendMetric">${metricKeys.map(([key,stats])=>`<option value="${esc(key)}" ${key===cpuNavigation.metric?"selected":""}>${esc(stats.values().next().value.label)}</option>`).join("")}</select></label></div>${cpuNavigation.summaryError ? `<p class="cpu-compare-warning" role="status">${t("预算摘要读取失败，仅展示基础趋势：","Budget summaries unavailable; only core trends are displayed: ")} ${esc(cpuNavigation.summaryError)}</p>` : ""}<div id="cpuTrendPlots"></div></div>`;
+  body.querySelector("#cpuTrendMetric").onchange = ev => {
+    cpuNavigation.metric = ev.target.value; saveCpuRoute(); renderCpuTrend(body);
+  };
+  const plots = body.querySelector("#cpuTrendPlots");
+  const series = new Map();
+  for (const a of records) {
+    // Unverified device or scene cannot establish matched conditions.
+    const group = JSON.stringify([a.project,a.platform,a.device_model||a.artifact_id,a.tier,a.scene||a.artifact_id]);
+    if (!series.has(group)) series.set(group,[]);
+    series.get(group).push(a);
+  }
+  if (!definitions.length || !series.size) {
+    plots.textContent = t("没有可用的趋势记录。","No trend records.");
     return;
   }
+  for (const rows of series.values()) renderCpuTrendGroup(plots,rows,definitions);
+}
 
-  if (rs.view === "analyze") {
-    if (!activeArt || !activeArt.blob_available) {
-      body.innerHTML = `<div class="panel">${t("该 .raw 原始包已被清理，请在「.raw 录制库与趋势门禁」查看历史指标或上传新 .raw。", "Raw blob pruned; inspect historical trends in Archive or import a new .raw.")}</div>`;
-      return;
-    }
-    await renderRawAnalyzeView(body, activeArt.artifact_id);
-  } else if (rs.view === "compare") {
-    await renderRawCompareView(body);
-  } else {
-    await renderRawArchiveAndGateView(body);
+function renderCpuTrendGroup(plots,rows,definitions) {
+  const first = rows[0], panel = document.createElement("section"), W = 900, H = 230, L = 55, R = 22, T = 18, B = 34;
+  panel.className = "cpu-series";
+  const color = ["#60d5ff","#fca65a","#96e076","#e2a5ff","#ffd469","#fb7185"];
+  const sets = definitions.map((m,j) => ({
+    m, color:color[j%color.length],
+    points:rows.map(a => {
+      const found = cpuIndicator(a,m.id,m.stat);
+      return {a,value:found?.value,budget:found?.budget,op:found?.op,
+        revision:m.id==="fps"||m.id==="frame_time"?"built-in":(found?.version||a.rule_version||null)};
+    }),
+  }));
+  const label = [first.project,first.platform,first.device_model||t("未知机型","Unknown device"),cpuFilterLabel("tier",first.tier||cpuUnknown),first.scene||t("未知场景","Unknown scene")].filter(Boolean).join(" · ");
+  const present = sets.flatMap(s=>s.points).flatMap(p=>[p.value,p.budget]).filter(cpuMetricNumber);
+  if (!present.length) {
+    panel.innerHTML = `<h3>${esc(label)}</h3><p class="cpu-series-empty">${definitions[0].id==="health"?t("健康分规则待确认，未评估。","Health score not evaluated."):t("该指标无可绘制数据。","No data for this metric.")}</p>`;
+    plots.appendChild(panel); return;
   }
+  const times = rows.map(a=>Date.parse(a.captured_at_utc||""));
+  const proportional = times.length>1 && times.every((v,i)=>Number.isFinite(v)&&(i===0||v>times[i-1]));
+  const x = i => rows.length===1?(W+L-R)/2:L+(W-L-R)*(proportional?(times[i]-times[0])/(times.at(-1)-times[0]):i/(rows.length-1));
+  const ymax = Math.max(...present,.01)*1.13, ymin = Math.min(0,...present);
+  const y = k => T+(1-(k-ymin)/(ymax-ymin))*(H-T-B);
+  const dates = [0,rows.length-1].filter((d,i,ls)=>ls.indexOf(d)===i).map(i=>{
+    const ts=times[i];
+    return `<text x="${x(i)}" y="${H-10}" text-anchor="${i===0?"start":"end"}">${Number.isFinite(ts)?esc(new Date(ts).toLocaleDateString()):"#"+(i+1)}</text>`;
+  }).join("");
+  function guide(points) {
+    const p=points[0];
+    return cpuMetricNumber(p.budget)&&points.every(o=>o.budget===p.budget&&o.op===p.op)?p.budget:null;
+  }
+  const legend=sets.map(({m,points,color})=>{
+    const value=guide(points);
+    return `<span class="cpu-legend-item" style="color:${color}">${esc(cpuMetricLabel(m))}${value!=null?` <span class="cpu-legend-budget">${t("当前预算","Current budget")} ${esc(cpuFmt(value,m.unit))}</span>`:""}</span>`;
+  }).join("");
+  panel.innerHTML = `<h3>${esc(label)} ${!proportional&&rows.length>1?`<small>${t("横轴按采集顺序","X-axis: capture order")}</small>`:""}</h3><div class="cpu-series-legend">${legend}</div>
+    <svg class="cpu-series-svg" viewBox="0 0 ${W} ${H}" aria-label="${esc(label)}">
+    ${[0,.5,1].map(i=>{const n=ymin+(ymax-ymin)*i;return `<line class="grid" x1="${L}" y1="${y(n)}" x2="${W-R}" y2="${y(n)}"/><text x="${L-7}" y="${y(n)+3}" text-anchor="end">${n.toFixed(2)}</text>`;}).join("")}
+    ${sets.map(({points,color})=>{const g=guide(points);return g!=null?`<line class="budget" style="stroke:${color}" x1="${L}" y1="${y(g)}" x2="${W-R}" y2="${y(g)}"/>`:"";}).join("")}
+    ${sets.map(({m,points,color},j)=>points.map((p,i)=>{
+      const ok=cpuMetricNumber(p.value), prev=points[i-1];
+      const line=ok&&prev&&cpuMetricNumber(prev.value)&&p.revision!==null&&p.revision===prev.revision?`<line class="measured" style="stroke:${color}" x1="${x(i-1)}" y1="${y(prev.value)}" x2="${x(i)}" y2="${y(p.value)}" />`:"";
+      const point=ok?`<circle class="measured-point" style="fill:${color}" cx="${x(i)}" cy="${y(p.value)}" r="5" data-artifact="${esc(p.a.artifact_id)}" data-cpu-stat="${esc(cpuSeriesKey(m))}" ${p.a.blob_available?'role="button" tabindex="0"':""}><title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${esc(cpuFmt(p.value,m.unit))}${p.a.blob_available?"":" · "+t("原文件已清理","Raw file pruned")}</title></circle>`:`<circle class="missing-point" style="stroke:${color}" cx="${x(i)}" cy="${H-B+4*j}" r="3"><title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${t("缺测或待计算","Missing or pending")}</title></circle>`;
+      return line+point;
+    }).join("")).join("")}
+    ${dates}</svg>`;
+  panel.querySelectorAll("circle[role=button]").forEach(el=>{
+    const open=()=>openCpuDetails(el.dataset.artifact,"","",el.dataset.cpuStat);
+    el.onclick=open;
+    el.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open();}};
+  });
+  plots.appendChild(panel);
+}
+
+async function renderRawWorkspace(app) {
+  const rs=STATE.raw;
+  const view=["archive","analyze","compare","trend"].includes(rs.view)?rs.view:"archive";
+  const label=view==="trend"?t("趋势","Trends"):view==="compare"?t("采集对比","Compare captures"):t("单份采集详情","Capture detail");
+  app.innerHTML=`${view==="archive"?"":`<div class="ws-bar cpu-route-header"><button class="btn" onclick="returnCpu()">← ${t("返回","Back")}</button><strong>${label}</strong></div>`}<div id="rawBody"></div>`;
+  const body=app.querySelector("#rawBody");
+  if(!rs.artifacts.length){body.innerHTML=renderEmptyFormatHero("raw");return;}
+  if (view==="archive" || view==="trend") {
+    await refreshCpuNavigation();
+    if(!body.isConnected)return;
+    if(view==="archive") renderCpuList(body);
+    else renderCpuTrend(body);
+  } else if (view==="analyze") {
+    const a=rs.artifacts.find(x=>x.artifact_id===rs.activeId);
+    if(!a?.blob_available){body.innerHTML=`<div class="panel">${t("原始录制不存在或已清理，可返回采集记录。","Recording missing or pruned. Return to captures.")}</div>`;return;}
+    await renderRawAnalyzeView(body,a.artifact_id);
+  } else await renderRawCompareView(body);
 }
 
 function setRawFrameRange(range) {
   STATE.raw.frameRange = (range || "").trim();
+  STATE.raw.focusFrame = null;
+  STATE.raw.focusMarker = null;
   STATE.raw.swimStart = null;
   STATE.raw.swimEnd = null;
   syncHash();
@@ -496,90 +890,137 @@ function toggleRawThreadFilter(threadName) {
   renderApp();
 }
 
-function openRawSelfFrameCompare(artId) {
-  const art = STATE.raw.artifacts.find(a => a.artifact_id === artId);
-  const totalF = (art && art.payload && art.payload.frame_count) ? art.payload.frame_count : 60;
-  const half = Math.max(1, Math.floor(totalF / 2));
-  STATE.raw.compLeft = artId;
-  STATE.raw.compRight = artId;
-  STATE.raw.compFramesA = `1..${half}`;
-  STATE.raw.compFramesB = `${half + 1}..${totalF}`;
-  switchModuleView("compare");
+let cpuDetailRenderEpoch = 0;
+const cpuDetailData = { id: null, full: null, report: null, budget: null, threads: [] };
+
+function cpuDetailQuery(id, frames, extra={}) {
+  return new URLSearchParams({id, ...(frames ? {frames} : {}), ...extra});
+}
+
+function cpuStatusStamp(metric) {
+  const status = metric?.status;
+  if (status === "pass" || status === "passed") return '<span class="cpu-stamp pass">'+t("合格","Pass")+'</span>';
+  if (status === "fail" || status === "failed") return '<span class="cpu-stamp fail">'+t("不合格","Fail")+'</span>';
+  if (["missing","pending","insufficient","insufficient_data","data_insufficient","unavailable"].includes(status)) return '<span class="cpu-stamp">'+t("数据不足","Insufficient data")+'</span>';
+  return '<span class="cpu-stamp">'+t("未评估","Not evaluated")+'</span>';
+}
+
+function cpuBudgetText(m) {
+  const b = m?.budget;
+  if (b == null) return "—";
+  const op = b.op || m.op;
+  return (op === "min" || op === "gte" || op === ">=" ? "≥ " : "≤ ")+Number(b.value ?? b).toLocaleString(undefined,{maximumFractionDigits:3});
+}
+
+function cpuFrameSelection(timeline, range) {
+  if (!range) return timeline;
+  const parts=String(range).split("..").map(Number);
+  const [lo,hi=lo]=parts;
+  return timeline.filter(p => p.frame_index >= lo && p.frame_index <= hi);
+}
+
+// Work in sample-index order, not frame-number arithmetic (captures may have gaps).
+function cpuEditSelection(ids, lo, hi, field, value) {
+  if (!Number.isSafeInteger(value) || !ids.length) return null;
+  if (field === "count") {
+    if (value<1 || value>ids.length) return null;
+    hi=lo+value-1;
+    if (hi>=ids.length) { hi=ids.length-1; lo=hi-value+1; }
+  } else {
+    const idx=ids.indexOf(value);
+    if (idx<0) return null;
+    if (field==="start") lo=idx; else hi=idx;
+    if (lo>hi) return null;
+  }
+  return {start:ids[lo],end:ids[hi],count:hi-lo+1};
 }
 
 async function renderRawAnalyzeView(container, artId) {
-  const rs = STATE.raw;
-  const qs = new URLSearchParams({ id: artId, top: "200" });
-  if (rs.frameRange) qs.set("frames", rs.frameRange);
-  if (rs.threadFilter) qs.set("thread", rs.threadFilter);
-  if (rs.categoryFilter) qs.set("category", rs.categoryFilter);
-  if (rs.parentFilter) qs.set("parent", rs.parentFilter);
-
-  const res = await apiGet(`/api/cpu/deep?${qs.toString()}`);
-  window.__lastCpuDeep = res;
-  const d = res.deep.distribution;
-
-  container.innerHTML = `
-    <div class="kpis">
-      <div class="kpi"><div class="lbl">Avg FPS / 1% Low</div><div class="val" style="color:#38bdf8">${d.avg_fps.toFixed(1)} / ${d.low_1pct_fps.toFixed(1)}</div><div class="sub">0.1% Low: ${d.low_0_1pct_fps.toFixed(1)} FPS · ${d.frame_count} ${t("帧", "frames")}</div></div>
-      <div class="kpi"><div class="lbl">Median (P50) / Mean</div><div class="val">${d.median_ms.toFixed(2)} / ${d.mean_ms.toFixed(2)} ms</div><div class="sub">Q1 ${d.q1_ms.toFixed(2)} · Q3 ${d.q3_ms.toFixed(2)} · IQR ${d.iqr_ms.toFixed(2)} ms</div></div>
-      <div class="kpi kpi-link" onclick="jumpRawToSpikeFrame('${esc(artId)}',${d.max_frame_index})" title="${t("点击直接定位最慢帧泳道", "Click to inspect slowest spike frame in Swimlanes")}"><div class="lbl">P95 / P99 / Max ↗</div><div class="val">${d.p95_ms.toFixed(2)} / ${d.p99_ms.toFixed(2)} ms</div><div class="sub">Max #${d.max_frame_index}: ${d.max_ms.toFixed(2)} ms (σ=${d.std_dev_ms.toFixed(2)})</div></div>
-      <div class="kpi kpi-link" onclick="jumpRawToJankOrSpike('${esc(artId)}')" title="${t("点击定位卡顿尖峰帧", "Click to jump to worst Jank frame")}"><div class="lbl">PerfDog Jank / BigJank ↗</div><div class="val" style="color:${d.jank_count > 0 ? "#f59e0b" : "#22c55e"}">${d.jank_count} / ${d.big_jank_count}</div><div class="sub">${d.jank_per_10min.toFixed(1)} /10min · Stutter ${d.stutter_time_pct.toFixed(1)}%</div></div>
-      <div class="kpi"><div class="lbl">${t("健康分与瓶颈定性", "Health & Bottleneck")}</div><div class="val" style="color:#22c55e">${res.health_score}/100</div><div class="sub" title="${esc(t(res.bottleneck_zh, res.bottleneck_en))}">${esc(t(res.bottleneck_zh, res.bottleneck_en))}</div></div>
+  const rs=STATE.raw, epoch=++cpuDetailRenderEpoch;
+  cpuDetailBandPaint=null;
+  if (cpuDetailData.id!==artId) {
+    Object.assign(cpuDetailData,{id:artId,full:null,report:null,budget:null,threads:[],markers:[]});
+    rs.focusFrame=null; rs.detailViewport=null; rs.detailThread=null; rs.markerId=null; rs.markerThread=null; rs.detailInspect=null;
+  }
+  const query = cpuDetailQuery(artId, rs.frameRange);
+  const [full,res,budget,threads] = await Promise.all([
+    cpuDetailData.full || apiGet("/api/cpu/deep?"+cpuDetailQuery(artId,"",{top:"200"})),
+    rs.frameRange ? apiGet("/api/cpu/deep?"+query) : null,
+    apiGet("/api/cpu/budget?"+query).catch(err=>({error:err.message||String(err)})),
+    cpuDetailData.threads.length ? cpuDetailData.threads : apiGet("/api/cpu/threads?"+cpuDetailQuery(artId,"")).then(x=>x.threads??x),
+  ]);
+  if (epoch!==cpuDetailRenderEpoch || !container.isConnected) return;
+  const report=res||full, d=report.deep.distribution;
+  Object.assign(cpuDetailData,{full,report,budget,threads});
+  window.__lastCpuDeep=report;
+  const timeline=full.deep.distribution.timeline;
+  const selected=cpuFrameSelection(timeline,rs.frameRange);
+  if (rs.focusFrame!=null && !selected.some(p=>p.frame_index===rs.focusFrame)) rs.focusFrame=null;
+  if (!threads.some(th=>th.id===rs.detailThread)) rs.detailThread=threads.find(th=>th.role==="main")?.id ?? null;
+  const target=Number(budget?.target_fps)>0?Number(budget.target_fps):null;
+  const reference=target?1000/target:null;
+  const metrics=budget?.metrics||[];
+  const findMetric=(id,stat)=>metrics.find(m=>m.id===id&&(!stat||m.stat===stat));
+  const fps=findMetric("fps","mean")||findMetric("fps"), p95=findMetric("frame_time","p95");
+  const metricAttr=m=>m ? ' data-cpu-budget-metric="'+esc(JSON.stringify([m.id,m.stat,m.unit]))+'"' : '';
+  const line=m=>m?.budget!=null?t("预算 ","Budget ")+cpuBudgetText(m)+" "+m.unit:t("未匹配指标预算","No metric budget");
+  const ctx={id:artId, report, threads, selected,timeline,reference};
+  cpuDetailData.ctx=ctx;
+  const frameHint=reference!=null
+    ? t(`参考：${target} FPS = ${reference.toFixed(2)} ms。绿：未超过参考线；橙：超过。箭头表示超过显示量程，悬停看真实耗时。`,`Reference: ${target} FPS = ${reference.toFixed(2)} ms. Green within target; amber over. Arrow marks a clipped display, hover for actual time.`)
+    : t("未匹配目标 FPS，柱子用中性色。拖选帧段；滚轮只缩放横轴。","No target FPS; bars are neutral. Drag to select; wheel zooms time only.");
+  const budgetDelta=m=> {
+    if(m.value==null||m.budget==null)return "—";
+    const v=m.op==="gte"?m.budget-m.value:m.value-m.budget;
+    return (v>0?"+":"")+v.toFixed(3)+" "+m.unit;
+  };
+  const rsIsFlame=rs.flameMode!=="swimlanes";
+  const fmt=val=>val==null?"—":Number(val).toFixed(2);
+  container.innerHTML=`
+    ${budget?.error?`<p role="alert" class="cpu-budget-error">${t("预算读取失败","Could not read budget")}: ${esc(budget.error)}</p>`:""}
+    <div class="kpis cpu-core">
+      <div class="kpi"><div class="lbl">${t("健康分","Health score")}</div><div class="val">—</div><div class="sub">${t("评分规则待确认","Scoring not configured")}</div></div>
+      <div class="kpi"${metricAttr(fps)}>${cpuStatusStamp(fps)}<div class="lbl">Avg FPS</div><div class="val">${fmt(d.avg_fps)}</div><div class="sub">${target!=null ? t("目标 ","Target ")+target+" FPS" : line(fps)}</div></div>
+      <div class="kpi"${metricAttr(p95)}>${cpuStatusStamp(p95)}<div class="lbl">P95 / P99</div><div class="val">${fmt(d.p95_ms)} / ${fmt(d.p99_ms)} ms</div><div class="sub">${line(p95)}</div></div>
+      <div class="kpi"><div class="lbl">${t("平均 / 最慢帧","Mean / slowest")}</div><div class="val">${fmt(d.mean_ms)} / ${fmt(d.max_ms)} ms</div><button type="button" class="chip" data-cpu-spike>${t("定位最慢帧","Locate slowest frame")} #${d.max_frame_index}</button></div>
+      <div class="kpi"><div class="lbl">${t("卡顿 / 大卡顿","Jank / Big Jank")}</div><div class="val">${d.jank_count} / ${d.big_jank_count}</div><div class="sub">${d.frame_count} ${t("有效帧","valid frames")}</div></div>
     </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-hdr">
-          <h3 class="panel-title">${t("逐帧耗时刷选时间轴 (按住左键拖拽框选帧子区间联动重算)", "Brushable Frame Timeline (Drag bars to slice frames)")} [#${d.frame_start_index}..#${d.frame_end_index}]</h3>
-          <div class="chip-row">
-            ${rs.frameRange ? `<button class="btn btn-primary" onclick="setRawFrameRange('')">✕ ${t("重置帧区间", "Reset Slice")} (${esc(rs.frameRange)})</button>` : `<span style="color:var(--muted);font-size:11.5px">${t("绿≤16.8ms · 黄>16.8ms · 橙=Jank · 红=BigJank · 紫点=GC", "Green≤16.8ms · Amber=Jank · Red=BigJank · Purple=GC")}</span>`}
-          </div>
-        </div>
-        <canvas id="cvFrameTimeline" class="viz" height="155"></canvas>
-      </div>
-      <div class="panel">
-        <div class="panel-hdr">
-          <h3 class="panel-title">${t("Profile Analyzer 四分位箱线与帧分布直方图", "Frame Histogram & Quartile Box-and-Whisker")}</h3>
-        </div>
-        <canvas id="cvFrameHist" class="viz" height="155"></canvas>
-      </div>
-    </div>
-
-    <div class="panel" id="cpuFlamePanel">
-      <div class="panel-hdr">
-        <div class="subtabs" id="cpuFlameSubtabs">
-          <button data-fm="left_heavy" class="${rs.flameMode === 'left_heavy' ? 'active' : ''}" onclick="STATE.raw.flameMode='left_heavy';renderCpuFlameSubView('${esc(artId)}')">🔥 1. Left-Heavy ${t("聚合火焰图", "Flamegraph")}</button>
-          <button data-fm="swimlanes" class="${rs.flameMode === 'swimlanes' ? 'active' : ''}" onclick="STATE.raw.flameMode='swimlanes';renderCpuFlameSubView('${esc(artId)}')">🧵 2. Timeline ${t("多线程纳秒泳道", "Thread Swimlanes")}</button>
-          <button data-fm="inverted" class="${rs.flameMode === 'inverted' ? 'active' : ''}" onclick="STATE.raw.flameMode='inverted';renderCpuFlameSubView('${esc(artId)}')">🔼 3. Inverted ${t("反向调用树", "Inverted Hierarchy")}</button>
-          <button data-fm="sandwich" class="${rs.flameMode === 'sandwich' ? 'active' : ''}" onclick="STATE.raw.flameMode='sandwich';renderCpuFlameSubView('${esc(artId)}')">🥪 4. Sandwich ${t("三明治调用溯源", "Caller/Callee")}</button>
-        </div>
-        <div class="chip-row">
-          <input placeholder="${t("帧区间 10..40", "Frames 10..40")}" value="${esc(rs.frameRange)}" style="width:120px" onchange="setRawFrameRange(this.value)" />
-          <input placeholder="${t("线程 Main/Render", "Thread Main/Render")}" value="${esc(rs.threadFilter)}" style="width:136px" onchange="STATE.raw.threadFilter=this.value.trim();renderApp()" />
-          <input placeholder="${t("分类 Render/UI", "Category Render/UI")}" value="${esc(rs.categoryFilter)}" style="width:130px" onchange="STATE.raw.categoryFilter=this.value.trim();renderApp()" />
-          <input placeholder="${t("父节点 Parent...", "Parent marker...")}" value="${esc(rs.parentFilter)}" style="width:136px" onchange="STATE.raw.parentFilter=this.value.trim();renderApp()" />
-          ${(rs.frameRange || rs.threadFilter || rs.categoryFilter || rs.parentFilter) ? `<button class="chip active" onclick="clearRawFilters()">✕ ${t("清空筛选", "Clear")}</button>` : ""}
-        </div>
-      </div>
-      <div id="cpuFlameBox"></div>
-    </div>
-
     <div class="panel">
       <div class="panel-hdr">
-        <h3 class="panel-title">${t("Marker 多帧分位热点表 (点击列头排序，点击任意行进入 Sandwich 调用溯源)", "Marker Statistical Distribution Table (Click header to sort, click row for Sandwich)")} (<span id="cpuMarkerCountLbl">0</span>)</h3>
-        <input placeholder="${t("过滤 Marker 名称或分类...", "Filter markers...")}" value="${esc(rs.markerSearch)}" oninput="STATE.raw.markerSearch=this.value;renderCpuMarkerTable()" style="min-width:220px" />
+        <h3 class="panel-title"><span title="${esc(frameHint)}" tabindex="0">${t("逐帧耗时筛选时间轴","Frame Time Timeline")} ⓘ</span></h3>
+        <div class="chip-row" id="cpuRangeControls">
+          <label>${t("开始帧","Start")} <input aria-label="Start frame" data-frame-field="start" inputmode="numeric" style="width:72px"></label>
+          <label>${t("结束帧","End")} <input aria-label="End frame" data-frame-field="end" inputmode="numeric" style="width:72px"></label>
+          <label>${t("帧数","Count")} <input aria-label="Frame count" data-frame-field="count" inputmode="numeric" style="width:72px"></label>
+          <span id="cpuFocusedFrame"></span><button type="button" id="cpuClearSelection" class="chip">${t("清除选区","Clear selection")}</button>
+          <button type="button" id="cpuFullScale" class="chip">${t("完整量程","Full scale")}</button><span role="status" id="cpuRangeFeedback"></span>
+        </div>
       </div>
-      <div class="scroll-box" style="max-height:400px" id="cpuMarkerTableBox"></div>
+      <canvas id="cvFrameTimeline" class="viz" height="155"></canvas>
     </div>
-
-    <div class="grid-equal">
+    ${metrics.length ? `<div class="panel"><h3 class="panel-title">${t("预算明细","Budget metrics")}</h3><p>${esc([budget?.platform,budget?.device_model,budget?.tier,budget?.match_source].filter(Boolean).join(" · "))}</p>
+      <div class="scroll-box"><table class="data"><thead><tr><th>${t("指标","Metric")}</th><th>${t("口径","Statistic")}</th><th>${t("实测","Actual")}</th><th>${t("预算","Budget")}</th><th>${t("超出量","Over target")}</th><th>${t("结果","Status")}</th></tr></thead><tbody>${metrics.map(m=>`<tr${metricAttr(m)}><td>${esc(m.label)}</td><td>${esc(m.stat)}</td><td>${fmt(m.value)} ${esc(m.unit)}</td><td>${esc(cpuBudgetText(m))}</td><td>${esc(budgetDelta(m))}</td><td>${cpuStatusStamp(m)}</td></tr>`).join("")}</tbody></table></div></div>`:""}
+    <div class="panel" id="cpuFlamePanel">
+      <div class="panel-hdr"><div class="subtabs" id="cpuFlameSubtabs">
+        <button type="button" data-fm="left_heavy" class="${rsIsFlame?"active":""}">${t("聚合火焰图","Aggregated Flamegraph")}</button>
+        <button type="button" data-fm="swimlanes" class="${!rsIsFlame?"active":""}">Timeline ${t("多线程泳道","Thread Swimlanes")}</button>
+      </div><div id="cpuFlameOptions" class="chip-row"></div></div>
+      <div id="cpuFlameBox"></div><div id="cpuInspector"></div>
+    </div>
+    <div class="panel" id="cpuMarkerTimelinePanel">
+      <div class="panel-hdr"><h3 class="panel-title">${t("Marker 逐帧耗时","Marker per-frame timeline")}</h3><div class="chip-row">
+        <label>${t("线程","Thread")} <select id="cpuMarkerThread" aria-label="Marker timeline thread"></select></label>
+        <label>Marker <input id="cpuMarkerSelect" list="cpuMarkers" placeholder="${t("搜索 Marker","Find a marker")}" /></label><datalist id="cpuMarkers"></datalist>
+        <select id="cpuMarkerStat" aria-label="Marker timing"><option value="self_ms">Self Time</option><option value="total_ms">Total Time</option></select>
+      </div></div><p id="cpuMarkerSummary" role="status"></p><canvas id="cvMarkerSeries" class="viz" height="180"></canvas>
+    </div>
+        <div class="grid-equal">
       <div class="panel">
         <div class="panel-hdr" style="margin-bottom:10px">
           <h3 class="panel-title">💡 ${t("CPU 瓶颈行动建议 & 最慢尖峰帧 (点击帧号全局聚焦该帧)", "CPU Recommendations & Worst Spike Frames")}</h3>
           ${rs.frameRange ? `<button class="chip active" onclick="setRawFrameRange('')">↺ ${t("恢复全部帧", "All Frames")} (${esc(rs.frameRange)})</button>` : ""}
         </div>
-        ${(res.recommendations || []).map((r, rIdx) => `<div style="margin-bottom:10px;padding:8px 10px;background:#090e1a;border-radius:6px;border-left:3px solid #f59e0b">
+        ${(report.recommendations || []).map((r, rIdx) => `<div style="margin-bottom:10px;padding:8px 10px;background:#090e1a;border-radius:6px;border-left:3px solid #f59e0b">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <div><span class="badge b-warn">${esc(r.severity)}</span> <strong>${esc(t(r.title_zh, r.title_en))}</strong></div>
             <button class="chip" onclick="investigateRawRecommendation('${esc(artId)}',${rIdx})">🔍 ${t("定位排查", "Investigate")}</button>
@@ -587,7 +1028,7 @@ async function renderRawAnalyzeView(container, artId) {
           <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(t(r.recommendation_zh, r.recommendation_en))}</div>
         </div>`).join("") || `<div style="color:#22c55e;margin-bottom:10px">${t("当前帧区间无显著 CPU 退化告警。", "No critical CPU bottlenecks flagged.")}</div>`}
         <div class="scroll-box" style="max-height:215px"><table class="data"><thead><tr><th>Frame</th><th>Total</th><th>Main / Render</th><th>GC.Alloc</th><th>Dominant Self</th></tr></thead><tbody>
-          ${(res.worst_frames || []).map(wf => {
+          ${(report.worst_frames || []).map(wf => {
             const isActiveSpike = rs.frameRange === `${wf.frame_index}..${wf.frame_index}` || rs.frameRange === String(wf.frame_index);
             return `<tr class="clickable ${isActiveSpike ? 'selected-row' : ''}" onclick="jumpRawToSpikeFrame('${esc(artId)}',${wf.frame_index})">
               <td style="white-space:nowrap"><code>#${wf.frame_index}</code></td>
@@ -603,7 +1044,7 @@ async function renderRawAnalyzeView(container, artId) {
       <div class="panel">
         <h3 class="panel-title" style="margin-bottom:10px">🧵 ${t("活跃线程负载 & GC.Alloc 分配热点", "Active Threads & GC.Alloc Hotspots")}</h3>
         <div class="scroll-box" style="max-height:155px;margin-bottom:10px"><table class="data"><thead><tr><th>Thread</th><th>Group</th><th>Busy ms/f</th><th>Wait ms/f</th><th>Max Busy</th><th>GC</th></tr></thead><tbody>
-          ${(res.threads || []).map(th => `<tr class="clickable ${rs.threadFilter === th.thread_name ? 'selected-row' : ''}" onclick="toggleRawThreadFilter(${JSON.stringify(th.thread_name).replace(/"/g, '&quot;')})">
+          ${(report.threads || []).map(th => `<tr class="clickable ${rs.threadFilter === th.thread_name ? 'selected-row' : ''}" onclick="toggleRawThreadFilter(${JSON.stringify(th.thread_name).replace(/"/g, '&quot;')})">
             <td><code class="cell-trunc" style="max-width:140px">${esc(th.thread_name)}</code></td><td>${esc(th.group_name || "-")}</td>
             <td style="white-space:nowrap"><strong>${th.avg_busy_ms.toFixed(2)} ms</strong></td><td style="white-space:nowrap;color:var(--muted)">${th.avg_wait_ms.toFixed(2)} ms</td>
             <td style="white-space:nowrap">${th.max_busy_ms.toFixed(2)} ms</td><td style="white-space:nowrap">${th.gc_alloc_bytes > 0 ? fmtBytes(th.gc_alloc_bytes) : "-"}</td>
@@ -611,35 +1052,86 @@ async function renderRawAnalyzeView(container, artId) {
         </tbody></table></div>
         <h4 style="margin:8px 0 6px;font-size:12px;color:#c084fc">GC.Alloc ${t("分配调用栈热点 (点击进 Sandwich 追查调用者)", "Allocation Hotspots (Click for Sandwich)")}</h4>
         <div class="scroll-box" style="max-height:145px"><table class="data"><thead><tr><th>Caller &rarr; GC.Alloc</th><th>Avg/Frame</th><th>Total</th><th>Count</th></tr></thead><tbody>
-          ${(res.gc_hotspots || []).map(g => `<tr class="clickable" onclick="jumpRawToSandwich(${JSON.stringify(g.marker_name).replace(/"/g, '&quot;')})"><td><code class="cell-trunc" style="max-width:250px" title="${esc(g.marker_name)}">${esc(g.marker_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(g.avg_bytes_per_frame)}</strong></td><td style="white-space:nowrap">${fmtBytes(g.total_bytes)}</td><td>${g.alloc_count}</td></tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e">Zero GC.Alloc!</td></tr>`}
+          ${(report.gc_hotspots || []).map(g => `<tr class="clickable" onclick="jumpRawToSandwich(${JSON.stringify(g.marker_name).replace(/"/g, '&quot;')})"><td><code class="cell-trunc" style="max-width:250px" title="${esc(g.marker_name)}">${esc(g.marker_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(g.avg_bytes_per_frame)}</strong></td><td style="white-space:nowrap">${fmtBytes(g.total_bytes)}</td><td>${g.alloc_count}</td></tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e">Zero GC.Alloc!</td></tr>`}
         </tbody></table></div>
       </div>
-    </div>`;
+    </div>
+  `;
+  bindCpuDetailControls(ctx);
+  await Promise.all([renderCpuFlameSubView(artId),renderCpuMarkerSeries(ctx)]);
+}
 
-  drawBrushableFrameTimeline(document.getElementById("cvFrameTimeline"), d.timeline);
-  drawHistogramAndBoxPlot(document.getElementById("cvFrameHist"), d);
-  renderCpuMarkerTable();
-  await renderCpuFlameSubView(artId);
+function updateCpuFocusedFrame(ctx) {
+  const el=document.getElementById("cpuFocusedFrame");
+  if (el) {
+    const rs=STATE.raw, matched=rs.focusMarker;
+    const note=matched?.calls===0?t(" · Marker 未出现"," · Marker did not run"):
+      matched?.calls===null?t(" · Marker 数据不足"," · Marker data unavailable"):"";
+    el.textContent=rs.focusFrame==null?"":t("当前查看：第 ","Focus: #")+rs.focusFrame+t(" 帧","")+note;
+  }
+  ctx.revealFrame?.(STATE.raw.focusFrame);
+  ctx.redrawTimeline?.();
+  cpuDetailBandPaint?.();
+}
+
+function focusCpuFrame(ctx,frame,marker) {
+  if (!ctx.timeline.some(p=>p.frame_index===frame)) return;
+  cpuInspectEpoch++;
+  document.getElementById("cpuInspector")?.replaceChildren();
+  STATE.raw.focusFrame=frame;
+  STATE.raw.focusMarker=marker??null;
+  updateCpuFocusedFrame(ctx);
+  renderCpuFlameSubView(ctx.id).catch(showCpuDetailError);
+}
+
+function showCpuDetailError(error) {
+  const el=document.getElementById("cpuInspector")||document.getElementById("cpuMarkerSummary");
+  if (el) el.textContent=String(error.message||error);
+}
+
+function bindCpuDetailControls(ctx) {
+  const rs=STATE.raw, ids=ctx.timeline.map(p=>p.frame_index);
+  const lo=ctx.selected.length?ids.indexOf(ctx.selected[0].frame_index):0, hi=ctx.selected.length?ids.indexOf(ctx.selected.at(-1).frame_index):ids.length-1;
+  const setInputs=()=>{
+    const values={start:ids[lo],end:ids[hi],count:Math.max(0,hi-lo+1)};
+    document.querySelectorAll("[data-frame-field]").forEach(i=>{i.value=values[i.dataset.frameField]??"";});
+  };
+  setInputs();
+  document.querySelectorAll("[data-frame-field]").forEach(el=>el.addEventListener("keydown",ev=>{
+    if(ev.key==="Escape") {setInputs();return;}
+    if(ev.key!=="Enter")return;
+    ev.preventDefault();
+    const n=/^\d+$/.test(el.value.trim())?Number(el.value):NaN;
+    const result=cpuEditSelection(ids,lo,hi,el.dataset.frameField,n);
+    if(!result){setInputs();document.getElementById("cpuRangeFeedback").textContent=t(`范围无效（共 ${ids.length} 个有效帧）。`,`Invalid range (${ids.length} valid frames).`);return;}
+    setRawFrameRange(`${result.start}..${result.end}`);
+  }));
+  document.getElementById("cpuClearSelection").onclick=()=>setRawFrameRange("");
+  document.getElementById("cpuFullScale").onclick=e=>{
+    rs.fullTimelineScale=!rs.fullTimelineScale;
+    e.currentTarget.textContent=rs.fullTimelineScale?t("常用量程","Default scale"):t("完整量程","Full scale");ctx.redrawTimeline?.();
+  };
+  document.querySelector("[data-cpu-spike]").onclick=()=>focusCpuFrame(ctx,ctx.report.deep.distribution.max_frame_index);
+  document.querySelectorAll("#cpuFlameSubtabs button").forEach(b=>b.onclick=()=>{
+    rs.flameMode=b.dataset.fm;rs.detailInspect=null;renderCpuFlameSubView(ctx.id).catch(showCpuDetailError);
+  });
+  drawBrushableFrameTimeline(document.getElementById("cvFrameTimeline"),ctx);
+  updateCpuFocusedFrame(ctx);
+  initCpuMarkerSelect(ctx);
 }
 
 function jumpRawToSandwich(markerName) {
-  STATE.raw.sandwichFocus = String(markerName || "").replace(/\s*->\s*GC\.Alloc$/i, "").trim();
-  STATE.raw.flameMode = "sandwich";
-  renderCpuFlameSubView(STATE.raw.activeId);
-  const p = document.getElementById("cpuFlamePanel");
-  if (p) p.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const ctx=cpuDetailData.ctx;
+  if(!ctx || ctx.id!==STATE.raw.activeId) return;
+  const label=String(markerName||"").replace(/\s*->\s*GC\.Alloc$/i,"").trim();
+  openCpuSandwich(ctx,label,STATE.raw.detailThread);
 }
 
-function jumpRawToSpikeFrame(artId, frameIndex) {
-  STATE.raw.frameRange = `${frameIndex}..${frameIndex}`;
-  STATE.raw.swimStart = frameIndex;
-  STATE.raw.swimEnd = frameIndex;
-  STATE.raw.flameMode = "swimlanes";
-  syncHash();
-  renderApp().then(() => {
-    const p = document.getElementById("cpuFlamePanel");
-    if (p) p.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  });
+function jumpRawToSpikeFrame(artId,frameIndex) {
+  const ctx=cpuDetailData.ctx;
+  if(!ctx || ctx.id!==artId) return;
+  focusCpuFrame(ctx,frameIndex);
+  document.getElementById("cpuFlamePanel")?.scrollIntoView({block:"nearest"});
 }
 
 function jumpRawToJankOrSpike(artId) {
@@ -680,170 +1172,227 @@ function investigateRawRecommendation(artId, idx) {
   }
 }
 
-let __cpuFlameEpoch = 0;
-async function renderCpuFlameSubView(artId) {
-  const rs = STATE.raw;
-  const res = window.__lastCpuDeep;
-  const flameBox = document.getElementById("cpuFlameBox");
-  if (!flameBox || !res) return;
-  const epoch = ++__cpuFlameEpoch;
-  const d = res.deep.distribution;
+let __cpuFlameEpoch=0, cpuMarkerEpoch=0, cpuInspectEpoch=0, cpuDetailBandPaint=null;
 
-  document.querySelectorAll("#cpuFlameSubtabs button[data-fm]").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.fm === rs.flameMode);
-  });
-
-  if (rs.flameMode === "left_heavy") {
-    flameBox.innerHTML = `
-      <div class="crumb-bar">
-        <div id="flameCrumbs"></div>
-        <div class="chip-row">
-          <button class="chip" id="flameFocusSandwichBtn" style="display:none">🥪 ${t("溯源当前焦点", "Sandwich Focus")}</button>
-          <input id="flameSearchInp" placeholder="${t("搜索高亮火焰块 (如 Canvas / Render)...", "Highlight in flamegraph...")}" value="${esc(rs.flameSearch)}" style="width:260px" />
-          <button class="btn" id="flameResetBtn">↺ ${t("重置缩放", "Reset Zoom")}</button>
-        </div>
-      </div>
-      <div class="scroll-box" style="max-height:420px"><canvas id="cvFlame" class="viz" height="320"></canvas></div>`;
-    mountInteractiveFlameCanvas(
-      document.getElementById("cvFlame"),
-      res.deep.left_heavy_flamegraph,
-      false,
-      document.getElementById("flameCrumbs"),
-      document.getElementById("flameResetBtn"),
-      document.getElementById("flameSearchInp"),
-      node => {
-        if (node && node.name && !/^\[.*\]$/.test(node.name) && !node.name.startsWith("All ")) {
-          jumpRawToSandwich(node.name);
-        }
-      }
-    );
-  } else if (rs.flameMode === "swimlanes") {
-    const sq = new URLSearchParams({ id: artId, max_frames: "12" });
-    if (rs.swimStart != null && rs.swimEnd != null) {
-      sq.set("start", String(rs.swimStart));
-      sq.set("end", String(rs.swimEnd));
-    } else if (rs.frameRange) {
-      sq.set("start", String(d.frame_start_index));
-      sq.set("end", String(d.frame_end_index));
-    }
-    const lanesData = await apiGet(`/api/cpu/swimlanes?${sq.toString()}`);
-    if (epoch !== __cpuFlameEpoch || !flameBox.isConnected) return;
-    flameBox.innerHTML = `
-      <div class="crumb-bar">
-        <div><strong>${t("帧窗口", "Frame Window")}: #${lanesData.frame_start}..#${lanesData.frame_end}</strong> (${lanesData.total_duration_ms.toFixed(2)} ms · ${lanesData.lanes.length} ${t("活跃线程", "active threads")})</div>
-        <div class="chip-row">
-          <button class="chip" onclick="jumpRawToSpikeFrame('${esc(artId)}',${d.max_frame_index})">⚡ ${t("定位最慢尖峰帧", "Focus Worst Spike")} #${d.max_frame_index}</button>
-          ${(rs.swimStart != null || rs.frameRange) ? `<button class="chip" onclick="setRawFrameRange('')">↺ ${t("恢复多帧窗口", "Multi-Frame Window")}</button>` : ""}
-          <button class="btn" id="swimZoomIn">＋</button>
-          <button class="btn" id="swimZoomOut">－</button>
-          <button class="btn" id="swimReset">↺</button>
-        </div>
-      </div>
-      <canvas id="cvSwim" class="viz" height="330"></canvas>`;
-    mountSwimlaneCanvas(document.getElementById("cvSwim"), lanesData);
-  } else if (rs.flameMode === "inverted") {
-    const inv = res.deep.inverted_hierarchy || [];
-    flameBox.innerHTML = `
-      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">${t("反向调用树 (Bottom-Up): 顶层为最耗自耗时 (Self Time) 的叶子函数，向下展开上游调用者及贡献占比", "Inverted Hierarchy: Top nodes are highest Self-Time functions; children show upstream Callers.")}</div>
-      <div class="scroll-box" style="max-height:360px;padding:10px;background:#090e1a">
-        ${inv.map(n => renderInvertedTreeHtml(n, 0)).join("") || `<div style="color:var(--muted)">No active markers</div>`}
-      </div>`;
-  } else {
-    const defaultFocus = rs.sandwichFocus || (res.deep.markers_by_self[0] ? res.deep.markers_by_self[0].marker_name : "PlayerLoop");
-    const swQ = new URLSearchParams({ id: artId, focus: defaultFocus });
-    if (rs.frameRange) swQ.set("frames", rs.frameRange);
-    if (rs.threadFilter) swQ.set("thread", rs.threadFilter);
-    const sw = await apiGet(`/api/cpu/sandwich?${swQ.toString()}`);
-    if (epoch !== __cpuFlameEpoch || !flameBox.isConnected) return;
-    flameBox.innerHTML = `
-      <div class="crumb-bar">
-        <div class="chip-row">
-          <span>🥪 Focus Marker:</span>
-          <input value="${esc(defaultFocus)}" style="min-width:290px" onchange="STATE.raw.sandwichFocus=this.value;renderCpuFlameSubView('${esc(artId)}')" />
-        </div>
-        <div style="color:#38bdf8;font-weight:600">Avg Total: ${sw.avg_total_ms_per_frame.toFixed(3)} ms/f · Avg Self: ${sw.avg_self_ms_per_frame.toFixed(3)} ms/f · Calls: ${sw.calls} · GC: ${fmtBytes(sw.gc_alloc_bytes)}</div>
-      </div>
-      <div class="grid-equal">
-        <div>
-          <h4 style="margin:0 0 6px;color:#fcd34d">▲ Callers (${t("谁调用了它 — 点击向上追查", "Upstream Callers — Click to hop")})</h4>
-          <div class="scroll-box" style="max-height:250px">
-            <table class="data"><thead><tr><th>Caller</th><th>Category</th><th>Contrib ms</th><th>Share</th><th>Calls</th></tr></thead><tbody>
-              ${sw.callers.map(c => `<tr class="clickable" onclick="STATE.raw.sandwichFocus=${JSON.stringify(c.marker_name).replace(/"/g, '&quot;')};renderCpuFlameSubView('${esc(artId)}')"><td><code class="cell-trunc" style="max-width:220px" title="${esc(c.marker_name)}">${esc(c.marker_name)}</code></td><td>${esc(c.category_name)}</td><td style="white-space:nowrap">${c.total_ms.toFixed(2)} ms</td><td style="white-space:nowrap"><strong>${c.share_pct.toFixed(1)}%</strong></td><td>${c.calls}</td></tr>`).join("") || `<tr><td colspan="5" style="color:var(--muted)">Root entry (no parent caller)</td></tr>`}
-            </tbody></table>
-          </div>
-        </div>
-        <div>
-          <h4 style="margin:0 0 6px;color:#6ee7b7">▼ Callees (${t("它内部调用了谁 — 点击向下拆解", "Downstream Callees — Click to hop")})</h4>
-          <div class="scroll-box" style="max-height:250px">
-            <table class="data"><thead><tr><th>Callee</th><th>Category</th><th>Total ms</th><th>Self ms</th><th>Calls</th></tr></thead><tbody>
-              ${sw.callees.map(c => `<tr class="clickable" onclick="STATE.raw.sandwichFocus=${JSON.stringify(c.marker_name).replace(/"/g, '&quot;')};renderCpuFlameSubView('${esc(artId)}')"><td><code class="cell-trunc" style="max-width:220px" title="${esc(c.marker_name)}">${esc(c.marker_name)}</code></td><td>${esc(c.category_name)}</td><td style="white-space:nowrap">${c.total_ms.toFixed(2)} ms (${c.share_pct.toFixed(1)}%)</td><td style="white-space:nowrap">${c.self_ms.toFixed(2)} ms</td><td>${c.calls}</td></tr>`).join("") || `<tr><td colspan="5" style="color:var(--muted)">Leaf function (100% self time)</td></tr>`}
-            </tbody></table>
-          </div>
-        </div>
-      </div>`;
+function cpuViewRange() {
+  const rs=STATE.raw;
+  return rs.focusFrame!=null ? `${rs.focusFrame}..${rs.focusFrame}` : rs.frameRange;
+}
+function cpuThreadOptions(threads,selected,primaryOnly=false) {
+  return threads.filter(th=>!primaryOnly||["main","render"].includes(th.role))
+    .map(th=>`<option value="${esc(th.id)}" ${th.id===selected?"selected":""}>${esc(th.name)}</option>`).join("");
+}
+function cpuMarkerName(ctx,id) {
+  return ctx.markers?.find(m=>m.id===id)?.name || "";
+}
+function selectCpuDetailMarker(ctx,id,thread,notify=true) {
+  if(id==null)return;
+  const rs=STATE.raw;
+  if(notify && (rs.markerId!==id||rs.markerThread!==thread)) {
+    rs.markerId=id;
+    rs.markerThread=thread;
+    const inp=document.getElementById("cpuMarkerSelect"), sel=document.getElementById("cpuMarkerThread");
+    if(inp)inp.value=cpuMarkerDisplay(ctx,id);
+    if(sel)sel.value=thread;
+    renderCpuMarkerSeries(ctx).catch(showCpuDetailError);
   }
 }
 
-function renderInvertedTreeHtml(node, depth) {
-  const indent = depth * 18;
-  const arrow = depth === 0 ? "🔥" : "↖";
-  const childrenHtml = (node.children || []).slice(0, 6).map(ch => renderInvertedTreeHtml(ch, depth + 1)).join("");
-  return `<div style="padding-left:${indent}px;margin:3px 0;font-size:12px">
-    <span style="cursor:pointer" onclick="jumpRawToSandwich(${JSON.stringify(node.name).replace(/"/g, '&quot;')})">
-      ${arrow} <code>${esc(node.name)}</code> <span style="color:var(--muted)">[${esc(node.category)}]</span> — <strong style="color:#38bdf8">${node.avg_frame_ms.toFixed(3)} ms/f</strong> (${node.total_ms.toFixed(2)} ms, ${node.calls} calls)
-    </span>
-    ${childrenHtml}
-  </div>`;
+async function renderCpuFlameSubView(artId) {
+  const ctx=cpuDetailData.ctx, rs=STATE.raw;
+  const box=document.getElementById("cpuFlameBox"),opt=document.getElementById("cpuFlameOptions");
+  if(!ctx||ctx.id!==artId||!box||!opt)return;
+  const ep=++__cpuFlameEpoch, valid=()=>ep===__cpuFlameEpoch&&box.isConnected;
+  const swim=rs.flameMode==="swimlanes";
+  const range=cpuViewRange();
+  cpuInspectEpoch++;document.getElementById("cpuInspector")?.replaceChildren();
+  document.querySelectorAll("#cpuFlameSubtabs button").forEach(b=>b.classList.toggle("active",swim ? b.dataset.fm==="swimlanes" : b.dataset.fm==="left_heavy"));
+  if(swim) {
+    opt.innerHTML='<button type="button" class="chip" id="swimZoomIn">＋</button><button type="button" class="chip" id="swimZoomOut">－</button><button type="button" class="chip" id="swimReset">↺</button>';
+    const sq=cpuDetailQuery(artId,"",{max_frames:"12"});
+    const bounds=cpuFrameSelection(ctx.timeline,range);
+    if(bounds.length) {sq.set("start",bounds[0].frame_index);sq.set("end",bounds.at(-1).frame_index);}
+    const lanes=await apiGet("/api/cpu/swimlanes?"+sq);
+    if(!valid())return;
+    box.innerHTML=`<div class="crumb-bar">${t("泳道显示帧","Swimlane window")}: #${lanes.frame_start}–#${lanes.frame_end}</div><div class="scroll-box" style="max-height:480px"><canvas id="cvSwim" class="viz" height="360"></canvas></div>`;
+    mountSwimlaneCanvas(document.getElementById("cvSwim"),lanes,
+      {markerId:rs.focusMarker?.id,thread:rs.focusMarker?.thread,onPick:(span,lane)=>{
+        selectCpuDetailMarker(ctx,span.marker_id,lane.thread_key);
+        showCpuSampleInspector(ctx,span,lane).catch(showCpuDetailError);
+      }});
+  } else {
+    opt.innerHTML=`<label>${t("线程","Thread")} <select id="cpuFlameThread" aria-label="Flamegraph thread">${cpuThreadOptions(ctx.threads,rs.detailThread,true)}</select></label>
+      <label>${t("方向","Direction")} <select id="cpuFlameDirection" aria-label="Flamegraph direction"><option value="forward">${t("正向","Forward")}</option><option value="inverted" ${rs.invertedFlame?"selected":""}>${t("倒置","Inverted")}</option></select></label>`;
+    document.getElementById("cpuFlameThread").onchange=ev=>{rs.detailThread=ev.target.value;renderCpuFlameSubView(artId).catch(showCpuDetailError);};
+    document.getElementById("cpuFlameDirection").onchange=ev=>{rs.invertedFlame=ev.target.value==="inverted";renderCpuFlameSubView(artId).catch(showCpuDetailError);};
+    const hasRender=ctx.threads.some(x=>x.role==="render");
+    if(!hasRender)opt.insertAdjacentHTML("beforeend",`<span class="sub">${t("未采到独立渲染线程","No separate render thread captured")}</span>`);
+    if(rs.detailThread==null){box.textContent=t("未采到主线程","Main thread not captured");return;}
+    const tree=await apiGet("/api/cpu/flame?"+cpuDetailQuery(artId,range,{tid:rs.detailThread,inverted:rs.invertedFlame?"1":"0"}));
+    if(!valid())return;
+    box.innerHTML=`<div class="crumb-bar"><div id="flameCrumbs"></div><div class="chip-row">
+      <input id="flameSearchInp" aria-label="Highlight Marker" placeholder="${t("搜索高亮","Search highlight")}" value="${esc(rs.flameSearch||"")}" style="width:220px" />
+      <button type="button" class="chip" id="flameResetBtn">${t("重置缩放","Reset zoom")}</button></div></div>
+      <div class="scroll-box" style="max-height:420px"><canvas id="cvFlame" class="viz" height="320"></canvas></div>`;
+    mountInteractiveFlameCanvas(document.getElementById("cvFlame"),tree,false,document.getElementById("flameCrumbs"),document.getElementById("flameResetBtn"),document.getElementById("flameSearchInp"),null,{
+      markerId:rs.focusMarker?.thread===rs.detailThread?rs.focusMarker.id:null,onPick:node=>{
+        selectCpuDetailMarker(ctx,node.marker_id,rs.detailThread);
+        showCpuPathInspector(ctx,node,rs.detailThread,range,rs.invertedFlame).catch(showCpuDetailError);
+      }
+    });
+  }
 }
 
-function setCpuSort(col) {
-  if (STATE.raw.sortCol === col) STATE.raw.sortAsc = !STATE.raw.sortAsc;
-  else { STATE.raw.sortCol = col; STATE.raw.sortAsc = false; }
-  renderCpuMarkerTable();
+function cpuMarkerDisplay(ctx,id) {
+  const n=cpuMarkerName(ctx,id); if(!n)return "";
+  return (ctx.markerCounts?.get(n)??1)===1?n:`${n} [#${id}]`;
+}
+function initCpuMarkerSelect(ctx) {
+  const rs=STATE.raw, inp=document.getElementById("cpuMarkerSelect"), sel=document.getElementById("cpuMarkerThread"), mode=document.getElementById("cpuMarkerStat");
+  ctx.markers=cpuDetailData.markers||[];
+  const updateMarkers=()=>{
+    const list=document.getElementById("cpuMarkers");
+    if(!list || !list.isConnected || cpuDetailData.ctx!==ctx)return;
+    const dup=new Map();
+    for(const m of ctx.markers)dup.set(m.name,(dup.get(m.name)||0)+1);
+    ctx.markerCounts=dup;
+    list.innerHTML=ctx.markers.map(m=>`<option value="${esc(dup.get(m.name)===1?m.name:`${m.name} [#${m.id}]`)}"></option>`).join("");
+    inp.value=cpuMarkerDisplay(ctx,rs.markerId);
+    const preselect=ctx.markers.find(m=>m.name===rs.sandwichFocus);
+    if(preselect){rs.sandwichFocus="";selectCpuDetailMarker(ctx,preselect.id,rs.markerThread||rs.detailThread);}
+  };
+  if(!ctx.markers.length)apiGet("/api/cpu/markers?"+cpuDetailQuery(ctx.id,"")).then(x=>{
+    if(cpuDetailData.ctx!==ctx)return;
+    ctx.markers=cpuDetailData.markers=x.markers;updateMarkers();
+
+  }).catch(showCpuDetailError);
+  else updateMarkers();
+  const focus=ctx.threads.some(th=>th.id===rs.markerThread) ? rs.markerThread : rs.detailThread;
+  rs.markerThread=focus;
+  sel.innerHTML=cpuThreadOptions(ctx.threads,focus);
+  mode.value=rs.markerStat||"self_ms";
+  sel.onchange=()=>{rs.markerThread=sel.value;renderCpuMarkerSeries(ctx).catch(showCpuDetailError);};
+  mode.onchange=()=>{rs.markerStat=mode.value;renderCpuMarkerSeries(ctx).catch(showCpuDetailError);};
+  inp.onchange=()=>{
+    const found=ctx.markers.find(m=>cpuMarkerDisplay(ctx,m.id)===inp.value);
+    if(found)selectCpuDetailMarker(ctx,found.id,sel.value);
+    else if(!inp.value){rs.markerId=null;renderCpuMarkerSeries(ctx).catch(showCpuDetailError);}
+  };
 }
 
-function renderCpuMarkerTable() {
-  const box = document.getElementById("cpuMarkerTableBox");
-  if (!box || !window.__lastCpuDeep) return;
-  const q = (STATE.raw.markerSearch || "").toLowerCase();
-  const map = new Map();
-  for (const m of window.__lastCpuDeep.deep.markers_by_self) map.set(m.marker_id, m);
-  for (const m of window.__lastCpuDeep.deep.markers_by_total) map.set(m.marker_id, m);
-  const rows = Array.from(map.values()).filter(m => !q || m.marker_name.toLowerCase().includes(q) || m.category_name.toLowerCase().includes(q));
-  const col = STATE.raw.sortCol;
-  rows.sort((a, b) => STATE.raw.sortAsc ? (a[col] - b[col]) : (b[col] - a[col]));
+async function renderCpuMarkerSeries(ctx) {
+  const rs=STATE.raw, ep=++cpuMarkerEpoch, cv=document.getElementById("cvMarkerSeries"), summary=document.getElementById("cpuMarkerSummary");
+  if(!cv||!summary)return;
+  const id=rs.markerId, thread=rs.markerThread, mode=rs.markerStat||"self_ms";
+  if(id==null||!thread){summary.textContent=t("选择 Marker 查看逐帧耗时。","Choose a marker to inspect per-frame timing.");cv.hidden=true;return;}
+  cv.hidden=false;
+  summary.textContent=t("读取 Marker 数据…","Loading marker series…");
+  const series=await apiGet("/api/cpu/marker-series?"+cpuDetailQuery(ctx.id,rs.frameRange,{tid:thread,marker:id}));
+  if(ep!==cpuMarkerEpoch||!cv.isConnected)return;
+  const points=(series.points||series).map(p=>({frame:p.frame_index,value:p[mode],calls:p.calls}));
+  let count=0,sum=0,min=Infinity,max=-Infinity;
+  for(const p of points)if(p.value!=null){count++;sum+=p.value;min=Math.min(min,p.value);max=Math.max(max,p.value);}
+  const average=count?sum/count:null;
+  const stat=(label,n)=>label+" "+(Number.isFinite(n)?n.toFixed(3)+" ms":"—");
+  summary.textContent=[cpuMarkerName(ctx,id)||`#${id}`,stat(t("平均","Avg"),average),stat(t("最大","Max"),max),stat(t("最小","Min"),min),`${count}/${points.length} ${t("有数据","with data")}`].join(" · ");
+  let hover=null;
+  let ruler={};
+  const draw=()=>{
+    const {ctx:g,w,h}=setupHiDpiCanvas(cv);
+    const L=45,R=w-15,T=12,B=h-23, cap=max>0?max*1.15:1;
+    const x=i=>L+(i+.5)/Math.max(1,points.length)*(R-L);
+    const y=v=>B-v/cap*(B-T);
+    ruler={L,R};
+    g.clearRect(0,0,w,h);g.fillStyle="#94a3b8";g.font="11px sans-serif";
+    g.fillText(cap.toFixed(2),2,T+5);g.fillText("0",25,B);
+    const ref=(v,color)=>{g.strokeStyle=color;g.setLineDash([4,4]);g.beginPath();g.moveTo(L,y(v));g.lineTo(R,y(v));g.stroke();g.setLineDash([]);};
+    if(average!=null){ref(average,"#fbbf24");g.fillText(t("平均","Avg"),R-26,Math.max(T+10,y(average)-3));}
+    g.strokeStyle="#38bdf8";g.lineWidth=1.5;g.beginPath();let active=false;
+    points.forEach((p,i)=>{if(p.value==null){active=false;return;}if(active)g.lineTo(x(i),y(p.value));else g.moveTo(x(i),y(p.value));active=true;});g.stroke();
+    const focus=points.findIndex(p=>p.frame===rs.focusFrame);
+    for(const i of new Set([hover,focus]))if(i!=null&&i>=0&&points[i]){
+      g.strokeStyle=i===hover?"#94a3b8":"#fbbf24";g.beginPath();g.moveTo(x(i),T);g.lineTo(x(i),B);g.stroke();
+      if(points[i].value!=null){g.fillStyle="#38bdf8";g.beginPath();g.arc(x(i),y(points[i].value),3.5,0,Math.PI*2);g.fill();}
+    }
+    if(points.length){g.fillStyle="#94a3b8";g.fillText("#"+points[0].frame,L,B+16);g.fillText("#"+points.at(-1).frame,Math.max(L,R-42),B+16);}
+  };
+  const hit=ev=>Math.max(0,Math.min(points.length-1,Math.floor((ev.clientX-cv.getBoundingClientRect().left-ruler.L)/Math.max(1,ruler.R-ruler.L)*points.length)));
+  cv.onmousemove=ev=>{hover=hit(ev);const p=points[hover];if(p)showTip(ev,`#${p.frame} · ${p.value==null?t("未采到","No measurement"):p.value.toFixed(3)+" ms"} · ${p.calls??"—"} calls`);draw();};
+  cv.onmouseleave=()=>{hover=null;hideTip();draw();};
+  cv.onclick=ev=>{const p=points[hit(ev)];if(p){focusCpuFrame(ctx,p.frame,{id,thread,calls:p.calls});draw();}};
+  cpuDetailBandPaint=draw;
+  draw();
+  window.__canvasRedraws.push(()=>{if(cv.isConnected)draw();});
+}
 
-  const cntLbl = document.getElementById("cpuMarkerCountLbl");
-  if (cntLbl) cntLbl.textContent = String(rows.length);
-  const arrow = c => STATE.raw.sortCol === c ? (STATE.raw.sortAsc ? " ▲" : " ▼") : "";
-  box.innerHTML = `<table class="data">
-    <thead>
-      <tr>
-        <th>Marker</th>
-        <th>Category</th>
-        <th class="sortable" onclick="setCpuSort('self_mean_ms')">Self Mean${arrow('self_mean_ms')}</th>
-        <th class="sortable" onclick="setCpuSort('median_ms')">Tot Median${arrow('median_ms')}</th>
-        <th class="sortable" onclick="setCpuSort('mean_ms')">Tot Mean${arrow('mean_ms')}</th>
-        <th class="sortable" onclick="setCpuSort('iqr_ms')">Q1~Q3 (IQR)${arrow('iqr_ms')}</th>
-        <th class="sortable" onclick="setCpuSort('max_ms')">Max (#Frm)${arrow('max_ms')}</th>
-        <th class="sortable" onclick="setCpuSort('count_mean')">Calls/f${arrow('count_mean')}</th>
-        <th class="sortable" onclick="setCpuSort('gc_alloc_bytes')">GC.Alloc${arrow('gc_alloc_bytes')}</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${rows.map(m => `<tr class="clickable" onclick="jumpRawToSandwich(${JSON.stringify(m.marker_name).replace(/"/g, '&quot;')})">
-        <td><code class="cell-trunc" style="max-width:290px" title="${esc(m.marker_name)}">${esc(m.marker_name)}</code></td>
-        <td>${esc(m.category_name)}</td>
-        <td style="white-space:nowrap"><strong style="color:#38bdf8">${m.self_mean_ms.toFixed(3)} ms</strong></td>
-        <td style="white-space:nowrap">${m.median_ms.toFixed(3)} ms</td>
-        <td style="white-space:nowrap">${m.mean_ms.toFixed(3)} ms</td>
-        <td style="white-space:nowrap;color:var(--muted)">${m.q1_ms.toFixed(2)}~${m.q3_ms.toFixed(2)} (${m.iqr_ms.toFixed(2)})</td>
-        <td style="white-space:nowrap">${m.max_ms.toFixed(2)} ms (#${m.max_frame_index})</td>
-        <td style="white-space:nowrap">${m.count_mean.toFixed(1)}</td>
-        <td style="white-space:nowrap">${m.gc_alloc_bytes > 0 ? fmtBytes(m.gc_alloc_bytes) : "-"}</td>
-      </tr>`).join("") || `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:22px">${t("当前筛选条件下无匹配 Marker（可点击 ✕ 清空筛选）", "No markers match the active filter")}</td></tr>`}
-    </tbody>
-  </table>`;
+function cpuMetadataRows(fields) {
+  return (fields||[]).map(f=>`<tr><td>${esc(f.name)}</td><td>${esc(f.data_type)}${f.wire_tag==null?"":` · #${esc(f.wire_tag)}`}</td><td>${esc(f.unit??"")}</td><td><code>${esc(f.value??"—")}</code></td></tr>`).join("");
+}
+function cpuInspectPanel(title,render) {
+  const box=document.getElementById("cpuInspector");
+  if(!box)return null;
+  box.innerHTML=`<div class="panel"><div class="panel-hdr"><h3 class="panel-title">${esc(title)}</h3><div class="chip-row" id="cpuInspectorTools"><button type="button" class="chip" data-close-cpu-inspect>${t("关闭","Close")}</button></div></div>${render}</div>`;
+  box.querySelector("[data-close-cpu-inspect]").onclick=()=>{cpuInspectEpoch++;box.replaceChildren();};
+  return box;
+}
+function addCpuInspectAction(box,label,run) {
+  const el=document.createElement("button");el.type="button";el.className="chip";el.textContent=label;el.onclick=()=>Promise.resolve().then(run).catch(showCpuDetailError);box.querySelector("#cpuInspectorTools").append(el);
+}
+async function copyCpuRows(rows) {
+  const value=rows.map(x=>JSON.stringify(x)).join("\n");
+  const box=document.getElementById("cpuInspector");
+  if(!box)return;
+  let copied=false;
+  try {if(navigator.clipboard){await navigator.clipboard.writeText(value);copied=true;}} catch {}
+  if(!box.isConnected)return;
+  if(!copied) {
+    const area=document.createElement("textarea");
+    area.value=value;area.readOnly=true;area.rows=6;area.style.width="100%";box.append(area);
+    area.focus();area.select();
+    const note=document.createElement("p");
+    note.textContent=t("浏览器未允许直接复制，已选中文字，可手动复制。","Browser blocked direct clipboard access. Copy the selected text manually.");box.append(note);
+    return;
+  }
+  const e=box.querySelector("#cpuInspectorTools");if(e){const n=document.createElement("span");n.setAttribute("role","status");n.textContent=t("已复制采样明细","Sample rows copied");e.append(n);}
+}
+async function showCpuSampleInspector(ctx,span,lane) {
+  const ep=++cpuInspectEpoch;
+  const rec=await apiGet("/api/cpu/sample?"+cpuDetailQuery(ctx.id,"",{tid:lane.thread_key,frame:span.frame_index,sample:span.sample_index}));
+  if(ep!==cpuInspectEpoch||cpuDetailData.ctx!==ctx)return;
+  const b=cpuInspectPanel(rec.marker_name,`<p>#${rec.frame_index} · ${esc(lane.thread_name)} · ${rec.total_ms.toFixed(3)} ms · Self ${rec.self_ms.toFixed(3)} ms</p>
+    ${rec.related_object?`<p>${esc(rec.related_object)}</p>`:""}${rec.instance_id!=null?`<p>Instance ID: <code>${esc(rec.instance_id)}</code></p>`:""}
+    ${rec.fields?.length?`<div class="scroll-box"><table class="data"><thead><tr><th>Field</th><th>Type</th><th>Unit</th><th>Value</th></tr></thead><tbody>${cpuMetadataRows(rec.fields)}</tbody></table></div>`:`<p>${t("这次调用没有采到额外字段。","This sample has no captured metadata fields.")}</p>`}`);
+  if(b){addCpuInspectAction(b,t("查看上下游","Callers & callees"),()=>openCpuSandwich(ctx,rec.marker_name,lane.thread_key,rec.marker_id));addCpuInspectAction(b,t("复制采样明细","Copy sample"),()=>copyCpuRows([rec]));}
+}
+async function showCpuPathInspector(ctx,node,tid,range,inverted) {
+  const ep=++cpuInspectEpoch, path=node.path;
+  if(!path?.length)return;
+  const base={tid,path:path.join(","),inverted:inverted?"1":"0",limit:"100"};
+  const getPage=offset=>apiGet("/api/cpu/path-metadata?"+cpuDetailQuery(ctx.id,range,{...base,offset}));
+  const meta=await getPage(0);
+  if(ep!==cpuInspectEpoch||cpuDetailData.ctx!==ctx)return;
+  const focus=cpuMarkerName(ctx,node.marker_id)||node.name;
+  const b=cpuInspectPanel(focus,`<p>${meta.matched_calls} ${t("次匹配调用","matching calls")}</p>
+      <div class="scroll-box" style="max-height:240px"><table class="data"><thead><tr><th>Field</th><th>Coverage</th><th>Unique</th><th>Common values</th></tr></thead><tbody>
+      ${meta.fields.map(f=>`<tr><td>${esc(f.name)} · ${esc(f.data_type)} ${esc(f.unit??"")}</td><td>${f.present} / ${meta.matched_calls}</td><td>${f.unique}</td><td>${f.top.map(v=>esc(v.value)+" × "+v.count).join(" · ")}</td></tr>`).join("")}</tbody></table></div>
+      <details><summary>${t("查看前 100 条原始记录","First 100 original samples")}</summary><pre style="max-height:230px;overflow:auto">${esc(meta.records.map(row=>JSON.stringify(row)).join("\n"))}</pre></details>`);
+  if(b){
+    addCpuInspectAction(b,t("查看上下游","Callers & callees"),()=>openCpuSandwich(ctx,focus,tid,node.marker_id));
+    addCpuInspectAction(b,t("复制采样明细","Copy samples"),async()=>{
+      const out=[...meta.records];let offset=out.length;
+      while(offset<meta.matched_calls){const next=await getPage(offset);if(!next.records.length)throw new Error("Incomplete metadata export");out.push(...next.records);offset+=next.records.length;}
+      await copyCpuRows(out);
+    });
+  }
+}
+async function openCpuSandwich(ctx,marker,tid,markerId=null) {
+  if(!marker||!tid)return;
+  const ep=++cpuInspectEpoch;
+  const data=await apiGet("/api/cpu/sandwich?"+cpuDetailQuery(ctx.id,cpuViewRange(),{focus:marker,tid,...(markerId!=null?{marker:markerId}:{})}));
+  if(ep!==cpuInspectEpoch||cpuDetailData.ctx!==ctx)return;
+  const tab=(rows,title)=>`<div><h4>${title}</h4><div class="scroll-box" style="max-height:240px"><table class="data"><thead><tr><th>Marker</th><th>Total ms</th><th>Share</th><th>Calls</th></tr></thead><tbody>
+    ${(rows||[]).map(r=>`<tr><td>${esc(r.marker_name)}</td><td>${r.total_ms.toFixed(3)}</td><td>${r.share_pct.toFixed(1)}%</td><td>${r.calls}</td></tr>`).join("")}</tbody></table></div></div>`;
+  cpuInspectPanel(marker+" · "+t("查看上下游","Callers & callees"),`<div class="grid-equal">${tab(data.callers,t("调用方","Callers"))}${tab(data.callees,t("子调用","Callees"))}</div>`);
 }
 
 async function renderRawCompareView(container) {
@@ -853,34 +1402,60 @@ async function renderRawCompareView(container) {
     container.innerHTML = `<div class="panel">${t("暂无可用于对比的 .raw 原始录制包。", "No .raw blobs available for comparison.")}</div>`;
     return;
   }
-  if (!rawArts.some(a => a.artifact_id === rs.compLeft)) rs.compLeft = rawArts[0].artifact_id;
-  if (!rawArts.some(a => a.artifact_id === rs.compRight)) rs.compRight = rawArts[Math.min(1, rawArts.length - 1)].artifact_id;
-
-  container.innerHTML = `
-    <div class="panel">
+  const left=rawArts.find(a=>a.artifact_id===rs.compLeft), right=rawArts.find(a=>a.artifact_id===rs.compRight);
+  if(!left || !right || left.artifact_id===right.artifact_id){
+    container.innerHTML=`<div class="panel">${t("请回到采集列表依次选择两份原始录制。","Select two distinct recordings from the capture list.")}</div>`;
+    return;
+  }
+  const records=getCpuRecords();
+  const leftRecord=records.find(a=>a.artifact_id===left.artifact_id);
+  const rightRecord=records.find(a=>a.artifact_id===right.artifact_id);
+  const same=["project","scene","platform","device_model"].every(k=>leftRecord?.[k]&&leftRecord[k]===rightRecord?.[k]);
+  container.innerHTML=`
+    <div class="panel cpu-compare-head">
+      ${same?"":`<p class="cpu-compare-warning">${t("项目、平台、机型或场景不同或无法确认。这不是同条件回归结果。","Project, platform, device model, or scene differ or are unverified. Not a matched regression.")}</p>`}
       <div class="chip-row" style="gap:10px">
-        <label>Baseline A (.raw):</label>
-        <select id="selCpuA" onchange="STATE.raw.compLeft=this.value;STATE.raw.compFramesA='';renderApp()">${rawArts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
-        <input id="inpFramesA" placeholder="${t("帧段A 如 1..40", "Frames A e.g. 1..40")}" value="${esc(rs.compFramesA)}" style="width:128px" onkeydown="if(event.key==='Enter'){STATE.raw.compFramesA=this.value.trim();renderApp();}" />
-        <label>Target B (.raw):</label>
-        <select id="selCpuB" onchange="STATE.raw.compRight=this.value;STATE.raw.compFramesB='';renderApp()">${rawArts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === rs.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
-        <input id="inpFramesB" placeholder="${t("帧段B 如 41..85", "Frames B e.g. 41..85")}" value="${esc(rs.compFramesB)}" style="width:128px" onkeydown="if(event.key==='Enter'){STATE.raw.compFramesB=this.value.trim();renderApp();}" />
-        <label><input type="checkbox" id="chkCpuUnch" ${rs.compShowUnchanged ? "checked" : ""} onchange="STATE.raw.compShowUnchanged=this.checked;renderApp()" /> Show Unchanged</label>
-        <button class="btn btn-primary" onclick="STATE.raw.compLeft=document.getElementById('selCpuA').value;STATE.raw.compRight=document.getElementById('selCpuB').value;STATE.raw.compFramesA=document.getElementById('inpFramesA').value.trim();STATE.raw.compFramesB=document.getElementById('inpFramesB').value.trim();STATE.raw.compShowUnchanged=document.getElementById('chkCpuUnch').checked;renderApp()">${t("执行对比", "Compare")}</button>
+        <label>${t("基线 A","Baseline A")}: <strong>${esc(left.original_filename)}</strong> <input id="inpFramesA" placeholder="${t("全部帧","All frames")}" value="${esc(rs.compFramesA)}" style="width:100px" aria-label="${t("基线帧段","Baseline frames")}" /></label>
+        <button class="chip" id="cpuOpenA">${t("打开基线详情","Open baseline")}</button>
+        <label>${t("对照 B","Candidate B")}: <strong>${esc(right.original_filename)}</strong> <input id="inpFramesB" placeholder="${t("全部帧","All frames")}" value="${esc(rs.compFramesB)}" style="width:100px" aria-label="${t("对照帧段","Candidate frames")}" /></label>
+        <button class="chip" id="cpuOpenB">${t("打开对照详情","Open candidate")}</button>
+        <label><input type="checkbox" id="chkCpuUnch" ${rs.compShowUnchanged ? "checked" : ""} /> ${t("显示无变化项","Show unchanged")}</label>
+        <button class="btn btn-primary" id="cpuApplyCompare">${t("执行对比","Compare")}</button>
+        <button class="btn" id="cpuSwapCompare">⇄ ${t("交换基线与对照","Swap baseline and candidate")}</button>
       </div>
     </div>
     <div id="rawCompBox"></div>`;
+  const update=()=>{
+    rs.compFramesA=container.querySelector("#inpFramesA").value.trim();
+    rs.compFramesB=container.querySelector("#inpFramesB").value.trim();
+    rs.compShowUnchanged=container.querySelector("#chkCpuUnch").checked;
+  };
+  container.querySelector("#cpuOpenA").onclick=()=>openCpuDetails(left.artifact_id,rs.compFramesA);
+  container.querySelector("#cpuOpenB").onclick=()=>openCpuDetails(right.artifact_id,rs.compFramesB);
+  const apply=()=>{update();saveCpuRoute();renderApp();};
+  container.querySelector("#cpuApplyCompare").onclick=apply;
+  container.querySelector("#chkCpuUnch").onchange=apply;
+  for(const id of ["inpFramesA","inpFramesB"]) container.querySelector("#"+id).onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();apply();}};
+  container.querySelector("#cpuSwapCompare").onclick=()=>{
+    update();
+    [rs.compLeft,rs.compRight]=[rs.compRight,rs.compLeft];
+    [rs.compFramesA,rs.compFramesB]=[rs.compFramesB,rs.compFramesA];
+    saveCpuRoute(); renderApp();
+  };
 
   const q = new URLSearchParams({ left: rs.compLeft, right: rs.compRight || rs.compLeft, unchanged: rs.compShowUnchanged ? "1" : "0" });
   if (rs.compFramesA) q.set("frames_a", rs.compFramesA);
   if (rs.compFramesB) q.set("frames_b", rs.compFramesB);
   const cmp = await apiGet(`/api/compare/cpu?${q.toString()}`);
 
+  if (!container.isConnected || rs.view!=="compare") return;
+  const relative=(baseline,delta)=> baseline>0 ? ` · ${delta>=0?"+":""}${(delta*100/baseline).toFixed(1)}%` : "";
+  const deltaColor=(delta,higherIsBetter=false)=>Math.abs(delta)<1e-6?"#94a3b8":((delta>0)===higherIsBetter?"#22c55e":"#ef4444");
   document.getElementById("rawCompBox").innerHTML = `
     <div class="kpis">
-      <div class="kpi"><div class="lbl">Median Frame Δ</div><div class="val" style="color:${cmp.delta_median_ms > 0.2 ? '#ef4444' : '#22c55e'}">${cmp.delta_median_ms >= 0 ? '+' : ''}${cmp.delta_median_ms.toFixed(2)} ms</div><div class="sub">${cmp.left_distribution.median_ms.toFixed(2)} &rarr; ${cmp.right_distribution.median_ms.toFixed(2)} ms</div></div>
-      <div class="kpi"><div class="lbl">P95 Frame Δ</div><div class="val" style="color:${cmp.delta_p95_ms > 0.5 ? '#ef4444' : '#22c55e'}">${cmp.delta_p95_ms >= 0 ? '+' : ''}${cmp.delta_p95_ms.toFixed(2)} ms</div><div class="sub">${cmp.left_distribution.p95_ms.toFixed(2)} &rarr; ${cmp.right_distribution.p95_ms.toFixed(2)} ms</div></div>
-      <div class="kpi"><div class="lbl">Avg FPS Δ</div><div class="val">${cmp.delta_fps >= 0 ? '+' : ''}${cmp.delta_fps.toFixed(1)} FPS</div><div class="sub">1% Low Δ: ${cmp.delta_low_1pct_fps >= 0 ? '+' : ''}${cmp.delta_low_1pct_fps.toFixed(1)} FPS</div></div>
+      <div class="kpi"><div class="lbl">Median Frame Δ</div><div class="val" style="color:${deltaColor(cmp.delta_median_ms)}">${cmp.delta_median_ms >= 0 ? '+' : ''}${cmp.delta_median_ms.toFixed(2)} ms</div><div class="sub">${cmp.left_distribution.median_ms.toFixed(2)} &rarr; ${cmp.right_distribution.median_ms.toFixed(2)} ms${relative(cmp.left_distribution.median_ms,cmp.delta_median_ms)}</div></div>
+      <div class="kpi"><div class="lbl">P95 Frame Δ</div><div class="val" style="color:${deltaColor(cmp.delta_p95_ms)}">${cmp.delta_p95_ms >= 0 ? '+' : ''}${cmp.delta_p95_ms.toFixed(2)} ms</div><div class="sub">${cmp.left_distribution.p95_ms.toFixed(2)} &rarr; ${cmp.right_distribution.p95_ms.toFixed(2)} ms${relative(cmp.left_distribution.p95_ms,cmp.delta_p95_ms)}</div></div>
+      <div class="kpi"><div class="lbl">Avg FPS Δ</div><div class="val" style="color:${deltaColor(cmp.delta_fps,true)}">${cmp.delta_fps >= 0 ? '+' : ''}${cmp.delta_fps.toFixed(1)} FPS</div><div class="sub">${cmp.left_distribution.avg_fps.toFixed(1)} &rarr; ${cmp.right_distribution.avg_fps.toFixed(1)} FPS${relative(cmp.left_distribution.avg_fps,cmp.delta_fps)} · 1% Low Δ: ${cmp.delta_low_1pct_fps >= 0 ? '+' : ''}${cmp.delta_low_1pct_fps.toFixed(1)} FPS</div></div>
       <div class="kpi"><div class="lbl">GC.Alloc / Frame Δ</div><div class="val">${fmtSignedBytes(cmp.delta_gc_per_frame_bytes)}</div><div class="sub">${esc(cmp.left_label)} vs ${esc(cmp.right_label)}</div></div>
     </div>
     <div class="grid-2">
@@ -894,11 +1469,14 @@ async function renderRawCompareView(container) {
     <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">Marker Comparison Table (${cmp.marker_diffs.length})</h3>
       <div class="scroll-box"><table class="data"><thead><tr><th>Marker</th><th>Status</th><th>Left Mean</th><th>Right Mean</th><th>Mean Δ</th><th>Self Mean Δ</th><th>Ratio</th><th>GC/f Δ</th></tr></thead><tbody>
         ${cmp.marker_diffs.map(m => {
-          const col = m.diff_mean_ms > 0.01 ? "#ef4444" : (m.diff_mean_ms < -0.01 ? "#22c55e" : "#94a3b8");
-          return `<tr class="clickable" onclick="STATE.raw.activeId='${esc(rs.compRight || rs.compLeft)}';STATE.raw.frameRange='${esc(rs.compFramesB)}';STATE.raw.sandwichFocus=${JSON.stringify(m.marker_name).replace(/"/g, '&quot;')};STATE.raw.flameMode='sandwich';switchModuleView('analyze')"><td><code class="cell-trunc" style="max-width:290px" title="${esc(m.marker_name)}">${esc(m.marker_name)}</code></td><td>${esc(m.status)}</td><td style="white-space:nowrap">${m.left_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap">${m.right_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap;color:${col};font-weight:700">${m.diff_mean_ms >= 0 ? '+' : ''}${m.diff_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap;color:${col}">${m.diff_self_mean_ms >= 0 ? '+' : ''}${m.diff_self_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap">${m.ratio.toFixed(2)}x</td><td style="white-space:nowrap">${m.diff_gc_per_frame !== 0 ? fmtSignedBytes(m.diff_gc_per_frame) : "-"}</td></tr>`;
+          const col = deltaColor(m.diff_mean_ms);
+          return `<tr class="clickable" data-compare-marker="${esc(m.marker_name)}"><td><code class="cell-trunc" style="max-width:290px" title="${esc(m.marker_name)}">${esc(m.marker_name)}</code></td><td>${esc(m.status)}</td><td style="white-space:nowrap">${m.left_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap">${m.right_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap;color:${col};font-weight:700">${m.diff_mean_ms >= 0 ? '+' : ''}${m.diff_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap;color:${col}">${m.diff_self_mean_ms >= 0 ? '+' : ''}${m.diff_self_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap">${m.ratio.toFixed(2)}x</td><td style="white-space:nowrap">${m.diff_gc_per_frame !== 0 ? fmtSignedBytes(m.diff_gc_per_frame) : "-"}</td></tr>`;
         }).join("") || `<tr><td colspan="8" style="text-align:center;color:#22c55e;padding:20px">${t("两段帧流无显著 Marker 差异（可勾选 Show Unchanged 查看全部）", "Zero marker differences")}</td></tr>`}
       </tbody></table></div>
     </div>`;
+  container.querySelectorAll("[data-compare-marker]").forEach(row => {
+    row.onclick=()=>openCpuDetails(rs.compRight,rs.compFramesB,row.dataset.compareMarker);
+  });
   drawDualHistogram(document.getElementById("cvDualHist"), cmp.overlaid_histogram);
   mountInteractiveFlameCanvas(
     document.getElementById("cvDiffFlame"),
@@ -909,101 +1487,9 @@ async function renderRawCompareView(container) {
     null,
     node => {
       if (!node || !node.name || /^\[.*\]$/.test(node.name) || node.name.startsWith("Diff") || node.name.startsWith("All ")) return;
-      STATE.raw.activeId = rs.compRight || rs.compLeft;
-      STATE.raw.frameRange = rs.compFramesB || "";
-      STATE.raw.sandwichFocus = node.name;
-      STATE.raw.flameMode = "sandwich";
-      switchModuleView("analyze");
+      openCpuDetails(rs.compRight,rs.compFramesB,node.name);
     }
   );
-}
-
-async function renderRawArchiveAndGateView(container) {
-  const rs = STATE.raw;
-  const filteredArts = filterArchiveArtifacts(rs.artifacts, rs.filterScene);
-  const allowedIds = new Set(filteredArts.map(a => a.artifact_id));
-  const [trends, defaultBudget] = await Promise.all([
-    apiGet("/api/trends/format?format=raw&last=30"),
-    apiGet("/api/budget/default?format=raw"),
-  ]);
-  const pts = (trends.points || []).filter(p => !rs.filterScene || allowedIds.has(p.artifact_id));
-
-  container.innerHTML = `
-    <div class="panel">
-      <div class="panel-hdr">
-        <h3 class="panel-title">⚡ ${t("CPU Profiler (.raw) 独立录制记录表", "CPU Profiler (.raw) Captures")} (${filteredArts.length}/${rs.artifacts.length})</h3>
-        <div class="chip-row">
-          <input placeholder="${t("按场景或文件名过滤...", "Filter scene/file...")}" value="${esc(rs.filterScene)}" oninput="STATE.raw.filterScene=this.value.trim()" onchange="STATE.raw.filterScene=this.value.trim();renderApp()" onkeydown="if(event.key==='Enter'){STATE.raw.filterScene=this.value.trim();renderApp();}" />
-          ${rs.filterScene ? `<button class="chip active" onclick="STATE.raw.filterScene='';renderApp()">✕ ${t("清除筛选", "Clear")}</button>` : ""}
-          <button class="btn btn-primary" onclick="openCaptureModal('raw')">+ ${t("录制 / 导入 .raw", "Capture / Import .raw")}</button>
-        </div>
-      </div>
-      <div class="scroll-box" style="max-height:320px">
-        <table class="data">
-          <thead>
-            <tr>
-              <th>${t("录制文件 / 场景", "Capture / Scene")}</th>
-              <th>${t("平台 / 版本", "Platform / Ver")}</th>
-              <th>${t("帧数 / 时长", "Frames / Dur")}</th>
-              <th>Avg / 1% Low FPS</th>
-              <th>P50 / P95 / Max</th>
-              <th>Jank / GC/f</th>
-              <th>${t("操作", "Actions")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredArts.map(a => {
-              const m = a.payload || {};
-              return `<tr>
-                <td><a href="javascript:void(0)" style="color:#38bdf8;font-weight:700;text-decoration:none" onclick="switchModuleView('analyze','${esc(a.artifact_id)}')">${esc(a.original_filename)}</a><div style="font-size:11px;color:var(--muted)">${esc(a.scene)} · ${fmtBytes(a.raw_size_bytes)}</div></td>
-                <td>${esc(a.platform)}<div style="font-size:11px;color:var(--muted)">v${esc(a.app_version)}${a.git_commit ? '@' + esc(a.git_commit.slice(0, 7)) : ''}</div></td>
-                <td style="white-space:nowrap"><strong>${m.frame_count || 0}f</strong> · ${((m.total_duration_ms || 0) / 1000).toFixed(2)}s</td>
-                <td style="white-space:nowrap"><strong style="color:#38bdf8">${(m.avg_fps || 0).toFixed(1)}</strong> / ${(m.low_1pct_fps || 0).toFixed(1)}</td>
-                <td style="white-space:nowrap">${(m.median_frame_ms || 0).toFixed(2)} / <strong>${(m.p95_frame_ms || 0).toFixed(2)}</strong> / ${(m.max_frame_ms || 0).toFixed(1)} ms</td>
-                <td style="white-space:nowrap">${m.jank_count || 0} Jank · ${fmtBytes(m.gc_alloc_per_frame_bytes || 0)}</td>
-                <td style="white-space:nowrap">
-                  <button class="chip" onclick="switchModuleView('analyze','${esc(a.artifact_id)}')">${t("分析", "Open")}</button>
-                  <button class="chip" onclick="STATE.raw.compLeft='${esc(a.artifact_id)}';switchModuleView('compare')">A</button>
-                  <button class="chip" onclick="STATE.raw.compRight='${esc(a.artifact_id)}';switchModuleView('compare')">B</button>
-                  <button class="chip ${a.pinned_baseline ? 'active' : ''}" onclick="togglePinArtifact('${esc(a.artifact_id)}',${!a.pinned_baseline})">${a.pinned_baseline ? "★" : "☆"}</button>
-                </td>
-              </tr>`;
-            }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:22px">${t("无匹配该场景的 .raw 记录（点击右上 ✕ 清除筛选恢复全部）", "No .raw captures match this scene filter")}</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-hdr">
-          <h3 class="panel-title">📈 ${t("CPU 帧率与 P95 耗时跨版本趋势 (依次点击两点直接跳转对比)", "CPU FPS & P95 Historical Trend (Click 2 points to compare)")}</h3>
-          <span id="rawTrendPickMsg" style="font-size:11.5px;color:#38bdf8"></span>
-        </div>
-        <canvas id="cvRawTrend" class="viz" height="220"></canvas>
-        <div class="scroll-box" style="max-height:175px;margin-top:10px">
-          <table class="data"><thead><tr><th>Capture</th><th>FPS / P95</th><th>CPU Regression Blame</th></tr></thead><tbody>
-            ${pts.slice().reverse().map(p => {
-              const r = p.payload || {};
-              return `<tr>
-                <td><strong>${esc(p.label)}</strong></td>
-                <td style="white-space:nowrap">${(r.avg_fps || 0).toFixed(1)} FPS / ${(r.p95_frame_ms || 0).toFixed(2)} ms</td>
-                <td>${p.regressions.length ? p.regressions.map(rg => `<span class="badge b-crit">${esc(localizeBackendText(rg.summary))}</span> <span style="font-size:11px">${rg.top_contributors.map(c => esc(localizeBackendText(c))).join(", ")}</span>`).join("<br/>") : `<span class="badge b-ok">OK</span>`}</td>
-              </tr>`;
-            }).join("")}
-          </tbody></table>
-        </div>
-      </div>
-
-      ${renderFormatGatePanelHtml("raw", rs.artifacts, defaultBudget)}
-    </div>`;
-
-  drawFormatTrendChart(document.getElementById("cvRawTrend"), pts, [
-    { get: p => p.payload?.avg_fps, label: "Avg FPS", color: "#22c55e" },
-    { get: p => p.payload?.low_1pct_fps, label: "1% Low FPS", color: "#38bdf8" },
-    { get: p => p.payload?.p95_frame_ms, label: "P95 ms", color: "#ef4444" },
-  ], "raw", "rawTrendPickMsg");
-  if (rs.artifacts.length) runFormatGateEval("raw");
 }
 
 // ============================================================================
@@ -2528,7 +3014,7 @@ async function submitFormatFileUpload(fmt) {
     closeCaptureModal();
     await refreshFormatArtifacts(fmt);
     resetArtifactLocalState(fmt);
-    const defaultView = fmt === "snap" ? "summary" : "analyze";
+    const defaultView = fmt === "raw" ? "archive" : fmt === "snap" ? "summary" : "analyze";
     STATE[fmt].view = defaultView;
     if (lastArtId) STATE[fmt].activeId = lastArtId;
     updateHeaderChrome();
@@ -2564,7 +3050,7 @@ async function submitLiveDeviceCapture(fmt) {
     closeCaptureModal();
     await refreshFormatArtifacts(fmt);
     resetArtifactLocalState(fmt);
-    STATE[fmt].view = fmt === "snap" ? "summary" : "analyze";
+    STATE[fmt].view = fmt === "raw" ? "archive" : fmt === "snap" ? "summary" : "analyze";
     if (res.artifact_id) STATE[fmt].activeId = res.artifact_id;
     updateHeaderChrome();
     syncHash();
@@ -3294,77 +3780,109 @@ function setupHiDpiCanvas(cv, overrideHeight) {
   return { ctx, w, h };
 }
 
-function drawBrushableFrameTimeline(cv, timeline) {
-  if (!cv || !timeline.length) return;
-  const { ctx, w, h } = setupHiDpiCanvas(cv);
-  const padL = 38, padR = 12, padT = 12, padB = 20;
-  const pw = w - padL - padR, ph = h - padT - padB;
-  const maxMs = Math.max(35, ...timeline.map(p => p.frame_ms));
-
-  let dragStartIdx = null, dragCurIdx = null;
-  let curW = 0, curH = 0, curPw = 0, curPh = 0;
-  const render = () => {
-    const { ctx, w, h } = setupHiDpiCanvas(cv);
-    curW = w; curH = h;
-    curPw = w - padL - padR; curPh = h - padT - padB;
-    ctx.clearRect(0, 0, w, h);
-    [16.67, 33.33].forEach((ms, i) => {
-      const y = padT + curPh * (1 - ms / maxMs);
-      if (y >= padT && y <= padT + curPh) {
-        ctx.strokeStyle = i === 0 ? "rgba(34,197,94,0.38)" : "rgba(239,68,68,0.38)";
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = "#94a3b8"; ctx.font = "10px sans-serif";
-        ctx.fillText(ms.toFixed(1) + "ms", 2, y + 3);
-      }
-    });
-
-    const bw = curPw / timeline.length;
-    timeline.forEach((p, i) => {
-      const x = padL + i * bw;
-      const bh = Math.max(2, (p.frame_ms / maxMs) * curPh);
-      ctx.fillStyle = p.is_big_jank ? "#ef4444" : (p.is_jank ? "#f59e0b" : (p.frame_ms > 16.9 ? "#eab308" : "#22c55e"));
-      ctx.fillRect(x, padT + curPh - bh, Math.max(1, bw - 1), bh);
-      if (p.has_gc_collect || p.gc_alloc_bytes >= 4096) {
-        ctx.fillStyle = "#c084fc";
-        ctx.beginPath(); ctx.arc(x + bw / 2, padT + 5, 2.5, 0, Math.PI * 2); ctx.fill();
-      }
-    });
-
-    if (dragStartIdx !== null && dragCurIdx !== null) {
-      const a = Math.min(dragStartIdx, dragCurIdx), b = Math.max(dragStartIdx, dragCurIdx);
-      ctx.fillStyle = "rgba(56,189,248,0.28)";
-      ctx.fillRect(padL + a * bw, padT, (b - a + 1) * bw, curPh);
+function cpuTimelineCeiling(timeline,reference,fullScale) {
+  const values=timeline.map(p=>p.frame_ms).filter(v=>Number.isFinite(v)&&v>=0);
+  if(!values.length)return reference||1;
+  let sum=0,max=0;
+  for(const v of values){sum+=v;max=Math.max(max,v);}
+  if(fullScale)return Math.max(1,max*1.04,reference||0);
+  const mean=sum/values.length, sorted=values.sort((a,b)=>a-b);
+  const m=Math.floor(sorted.length/2), p50=sorted.length%2?sorted[m]:(sorted[m-1]+sorted[m])/2;
+  const base=p50>0&&mean>p50*1.25?p50:mean;
+  return Math.max(1,Math.ceil(base*1.2/5)*5,(reference||0)*1.02);
+}
+function cpuZoomWindow(count,first,span,next,ratio) {
+  next=Math.min(count,Math.max(1,next));
+  let at;
+  if(next>span&&first<=0)at=0;
+  else if(next>span&&first+span>=count)at=count-next;
+  else at=Math.round(first+ratio*(span-next));
+  return {first:Math.max(0,Math.min(count-next,at)),span:next};
+}
+function drawBrushableFrameTimeline(cv, detail) {
+  if(!cv||!detail.timeline.length)return;
+  const rs=STATE.raw, timeline=detail.timeline, count=timeline.length;
+  const selected=detail.selected, selectedLo=selected[0]?.frame_index,selectedHi=selected.at(-1)?.frame_index;
+  const L=45,R=14,T=13,B=21;
+  let width=1, first=rs.detailViewport?.first||0, span=Math.min(count,rs.detailViewport?.span||count);
+  first=Math.max(0,Math.min(first,count-span));
+  let start=null, end=null;
+  const render=()=>{
+    const {ctx,w,h}=setupHiDpiCanvas(cv);width=w;const usable=Math.max(1,w-L-R), ph=h-T-B;
+    const ceiling=cpuTimelineCeiling(timeline,detail.reference,rs.fullTimelineScale);
+    const bw=usable/span, y=ms=>T+ph*(1-ms/ceiling);
+    ctx.clearRect(0,0,w,h);
+    ctx.fillStyle="#94a3b8";ctx.font="10px sans-serif";ctx.fillText(ceiling.toFixed(ceiling<5?1:0)+" ms",2,T+4);ctx.fillText("0",23,h-B);
+    const firstInDrag=start!=null?Math.min(start,end):null, lastInDrag=start!=null?Math.max(start,end):null;
+    const color=p=>detail.reference==null?"#64748b":p.frame_ms<=detail.reference?"#22c55e":"#f59e0b";
+    // At full view group display columns by pixel and retain the highest bar per column,
+    // including an overflow marker. Frame hit-testing still uses the original frame list.
+    const columns=new Map();
+    for(let j=0;j<span;j++){
+      const i=first+j,p=timeline[i], x=L+j*bw;
+      if(!p)break;
+      const key=bw>=1?j:Math.floor(x);
+      const prev=columns.get(key);
+      const active=start==null ? Boolean(rs.frameRange&&p.frame_index>=selectedLo&&p.frame_index<=selectedHi) : i>=firstInDrag&&i<=lastInDrag;
+      const focused=p.frame_index===rs.focusFrame;
+      if(!prev)columns.set(key,{p,x,active,focused});
+      else {if(p.frame_ms>prev.p.frame_ms)prev.p=p;prev.active ||=active;prev.focused ||=focused;}
     }
-  };
-  render();
-  window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
-
-  const xToPos = ev => {
-    const r = cv.getBoundingClientRect();
-    const rx = ev.clientX - r.left - padL;
-    return Math.max(0, Math.min(timeline.length - 1, Math.floor((rx / Math.max(1, curPw)) * timeline.length)));
-  };
-  const finishDrag = () => {
-    if (dragStartIdx !== null && dragCurIdx !== null) {
-      const f1 = timeline[Math.min(dragStartIdx, dragCurIdx)].frame_index;
-      const f2 = timeline[Math.max(dragStartIdx, dragCurIdx)].frame_index;
-      dragStartIdx = dragCurIdx = null;
-      hideTip();
-      setRawFrameRange(`${f1}..${f2}`);
+    for(const {p,x,active,focused} of columns.values()) {
+      const top=y(Math.min(ceiling,p.frame_ms));const cw=Math.max(1,bw-1);
+      if(active){ctx.fillStyle="rgba(56,189,248,.20)";ctx.fillRect(x,T,Math.max(1,bw),ph);}
+      ctx.fillStyle=color(p);ctx.fillRect(x,top,cw,Math.max(1,h-B-top));
+      if(p.frame_ms>ceiling) {
+        ctx.fillStyle="#f472b6";ctx.fillRect(x,T,cw,3);
+        if(bw>34){ctx.fillText(`↑${p.frame_ms.toFixed(0)}`,x+1,T+12);}
+      }
+      if(focused){ctx.strokeStyle="#e0f2fe";ctx.lineWidth=1.5;ctx.strokeRect(x,T,cw,ph);}
     }
+    if(detail.reference!=null){
+      const ry=y(detail.reference); ctx.strokeStyle="#e2e8f0";ctx.lineWidth=1;
+      ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(L,ry);ctx.lineTo(w-R,ry);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle="#e2e8f0";ctx.fillText(detail.reference.toFixed(1),3,Math.min(h-B,Math.max(T+7,ry+3)));
+    }
+    ctx.fillStyle="#94a3b8";ctx.fillText("#"+timeline[first].frame_index,L,h-4);
+    ctx.fillText("#"+timeline[first+span-1].frame_index,Math.max(L,w-R-42),h-4);
+    cv.dataset.visibleCount=String(span);cv.dataset.visibleStart=String(timeline[first].frame_index);
+    cv.dataset.axisMax=String(ceiling);
   };
-  cv.onmousedown = ev => { if (ev.button !== 0) return; dragStartIdx = xToPos(ev); dragCurIdx = dragStartIdx; render(); };
-  cv.onmousemove = ev => {
-    const idx = xToPos(ev);
-    const p = timeline[idx];
-    if (p) showTip(ev, `Frame #${p.frame_index}\nTotal: ${p.frame_ms.toFixed(2)} ms (Main ${p.main_busy_ms.toFixed(2)} ms, Render ${p.render_busy_ms.toFixed(2)} ms)\nGC.Alloc: ${fmtBytes(p.gc_alloc_bytes)}${p.is_jank ? "\n⚠ JANK FRAME" : ""}`);
-    if (dragStartIdx !== null) { dragCurIdx = idx; render(); }
+  const ratio=ev=>Math.max(0,Math.min(1,(ev.clientX-cv.getBoundingClientRect().left-L)/Math.max(1,width-L-R)));
+  const pos=ev=>first+Math.min(span-1,Math.floor(ratio(ev)*span));
+  const finish=()=>{
+    if(start==null)return;
+    const a=timeline[Math.min(start,end)].frame_index,b=timeline[Math.max(start,end)].frame_index;
+    start=end=null;hideTip();setRawFrameRange(`${a}..${b}`);
   };
-  cv.onmouseleave = hideTip;
-  cv.onmouseup = finishDrag;
-  registerWindowListener("mouseup", () => { if (dragStartIdx !== null) finishDrag(); });
+  cv.onpointerdown=ev=>{if(ev.button!==0)return;start=end=pos(ev);cv.setPointerCapture?.(ev.pointerId);render();};
+  cv.onpointermove=ev=>{
+    const i=pos(ev),p=timeline[i];
+    const delta=detail.reference==null?"":` · ${p.frame_ms>detail.reference?"+":""}${(p.frame_ms-detail.reference).toFixed(2)} ms vs target`;
+    showTip(ev,`#${p.frame_index} · ${p.frame_ms.toFixed(2)} ms${delta}`);
+    if(start!=null){end=i;render();}
+  };
+  cv.onpointerup=ev=>{if(start!=null){end=pos(ev);finish();}};
+  cv.onpointercancel=()=>{start=end=null;render();};
+  cv.onpointerleave=hideTip;
+  cv.onwheel=ev=>{
+    if(start!=null||!ev.deltaY)return;
+    ev.preventDefault();
+    const min=Math.min(count,Math.max(1,Math.floor(Math.max(1,width-L-R)/14)));
+    const factor=ev.deltaY>0?1.24:0.8;
+    const next=Math.min(count,Math.max(min,Math.round(span*factor)));
+    const interval=cpuZoomWindow(count,first,span,next,ratio(ev));
+    ({first,span}=interval);rs.detailViewport=interval;render();
+  };
+  detail.revealFrame=frame=>{
+    if(frame==null)return;
+    const i=timeline.findIndex(p=>p.frame_index===frame);
+    if(i<0||i>=first&&i<first+span)return;
+    first=Math.max(0,Math.min(count-span,i-Math.floor(span/2)));
+    rs.detailViewport={first,span};
+  };
+  detail.redrawTimeline=render;
+  render();window.__canvasRedraws.push(()=>{if(cv.isConnected)render();});
 }
 
 function drawHistogramAndBoxPlot(cv, d) {
@@ -3461,7 +3979,7 @@ function treeMaxDepth(node) {
   return 1 + m;
 }
 
-function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, searchInp, onLeafOrDblClick) {
+function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, searchInp, onLeafOrDblClick, detail=null) {
   if (!cv || !rootNode) return;
   let stack = [rootNode];
   let boxes = [];
@@ -3505,7 +4023,7 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
       if (y > h || width < 1.2) return;
       ctx.fillStyle = flameColor(node, isDiff, hl);
       ctx.fillRect(x, y, Math.max(1, width - 1), rowH);
-      if (hl && node.name.toLowerCase().includes(hl)) {
+      if ((hl && node.name.toLowerCase().includes(hl)) || (detail?.markerId!=null && detail.markerId===node.marker_id)) {
         ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, width - 2), rowH - 1);
       }
       if (width > 40) {
@@ -3551,7 +4069,7 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     hideTip();
     const b = hit(ev);
     if (!b) return;
-    if (b.node !== rootNode) lastClickedNode = b.node;
+    if (b.node !== rootNode) {lastClickedNode = b.node; detail?.onPick?.(b.node);}
     if (b.node !== stack[stack.length - 1] && b.node.children && b.node.children.length) {
       stack.push(b.node);
       render();
@@ -3564,19 +4082,21 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     const b = hit(ev);
     const target = (b && b.node && b.node !== rootNode) ? b.node : lastClickedNode;
     if (!target || !target.name || target === rootNode) return;
-    if (onLeafOrDblClick) onLeafOrDblClick(target);
+    if (detail) detail.onPick?.(target);
+    else if (onLeafOrDblClick) onLeafOrDblClick(target);
     else if (!isDiff) jumpRawToSandwich(target.name);
   };
   cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); render(); } };
 }
 
-function mountSwimlaneCanvas(cv, data) {
+function mountSwimlaneCanvas(cv, data, detail=null) {
   if (!cv || !data.lanes.length) return;
   let viewStart = 0, viewDur = Math.max(data.total_duration_ms, 0.5);
   let dragging = false, lastX = 0, spanBoxes = [];
 
   const render = () => {
-    const { ctx, w, h } = setupHiDpiCanvas(cv);
+    const fullH=data.lanes.reduce((n,l)=>n+Math.min(l.max_depth+1,26)*16+14,18);
+    const { ctx, w, h } = setupHiDpiCanvas(cv,Math.max(160,fullH));
     spanBoxes = [];
     const labelW = 148, pw = w - labelW - 8;
     const xOf = ms => labelW + ((ms - viewStart) / viewDur) * pw;
@@ -3592,8 +4112,8 @@ function mountSwimlaneCanvas(cv, data) {
     }
 
     let yCursor = 18;
-    for (const lane of data.lanes.slice(0, 7)) {
-      const depthRows = Math.min(lane.max_depth + 1, 6);
+    for (const lane of data.lanes) {
+      const depthRows = Math.min(lane.max_depth + 1, 26);
       const laneH = depthRows * 16 + 10;
       if (yCursor > h) break;
       ctx.fillStyle = "rgba(30,41,59,0.65)";
@@ -3604,19 +4124,20 @@ function mountSwimlaneCanvas(cv, data) {
       ctx.fillText(`Busy ${lane.busy_ms.toFixed(1)}ms`, 6, yCursor + 29);
 
       for (const sp of lane.spans) {
-        if (sp.depth >= 6) continue;
+        if (sp.depth >= depthRows) continue;
         const x1 = xOf(sp.start_ms), x2 = xOf(sp.start_ms + sp.duration_ms);
         if (x2 < labelW || x1 > w) continue;
         const bx = Math.max(labelW, x1), bw = Math.max(1.2, Math.min(w, x2) - bx);
         const by = yCursor + sp.depth * 16 + 2;
         ctx.fillStyle = sp.is_wait ? "rgba(100,116,139,0.35)" : (CAT_PALETTE[sp.category] || "#3b82f6");
         ctx.fillRect(bx, by, bw, 14);
+        if(detail?.markerId!=null&&detail.markerId===sp.marker_id&&detail.thread===lane.thread_key){ctx.strokeStyle="#fef08a";ctx.lineWidth=1.2;ctx.strokeRect(bx,by,bw,14);}
         if (bw > 44) {
           ctx.fillStyle = "#fff"; ctx.font = "10px sans-serif";
           const fit = fitCanvasText(ctx, sp.marker_name, bw - 6);
           if (fit) ctx.fillText(fit, bx + 3, by + 11);
         }
-        spanBoxes.push({ sp, x: bx, y: by, w: bw, h: 14 });
+        spanBoxes.push({ sp, lane, x: bx, y: by, w: bw, h: 14 });
       }
       yCursor += laneH + 4;
     }
@@ -3665,7 +4186,8 @@ function mountSwimlaneCanvas(cv, data) {
     const hit = spanBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
     if (hit && hit.sp && hit.sp.marker_name) {
       hideTip();
-      jumpRawToSandwich(hit.sp.marker_name);
+      if(detail)detail.onPick?.(hit.sp,hit.lane);
+      else jumpRawToSandwich(hit.sp.marker_name);
     }
   };
   cv.onmouseleave = hideTip;
@@ -3937,32 +4459,57 @@ function drawFormatTrendChart(cv, pts, seriesDefs, fmt, statusElId) {
 // ============================================================================
 
 function applyHashToState() {
-  const h = (location.hash || "").replace(/^#\/?/, "");
-  if (!h) return false;
-  const [qPath, qStr] = h.split("?");
-  const parts = qPath.split("/").filter(Boolean);
-  const mod = parts[0];
-  if (mod !== "raw" && mod !== "omem" && mod !== "snap" && mod !== "alt") return false;
-  STATE.module = mod;
-  if (parts[1]) STATE[mod].view = parts[1];
-  if (parts[2]) STATE[mod].activeId = decodeURIComponent(parts[2]);
-  if (qStr) {
-    const sp = new URLSearchParams(qStr);
-    if (mod === "raw") STATE.raw.frameRange = sp.get("frames") || "";
-    if (mod === "alt") STATE.alt.seq = sp.get("seq") ? Number(sp.get("seq")) : null;
-  } else {
-    if (mod === "raw") STATE.raw.frameRange = "";
-    if (mod === "alt") STATE.alt.seq = null;
+  const h=(location.hash||"").replace(/^#\/?/,"");
+  if(!h) return false;
+  const [qPath,qStr]=h.split("?");
+  const parts=qPath.split("/").filter(Boolean), mod=parts[0];
+  if(!["raw","omem","snap","alt"].includes(mod)) return false;
+  const sp=new URLSearchParams(qStr);
+  STATE.module=mod;
+  if(mod==="raw"){
+    const rs=STATE.raw;
+    restoreCpuRoute(history.state?.uprofCpu?.snapshot);
+    rs.view=["archive","analyze","compare","trend"].includes(parts[1])?parts[1]:"archive";
+    if(rs.view==="analyze"){
+      try { if(parts[2]) rs.activeId=decodeURIComponent(parts[2]); } catch(_){return false;}
+      rs.frameRange=sp.get("frames")||"";
+      rs.navigationMetric=sp.get("metric")||"";
+    }else if(rs.view==="compare"){
+      rs.compLeft=sp.get("left")||""; rs.compRight=sp.get("right")||"";
+      rs.compFramesA=sp.get("a")||""; rs.compFramesB=sp.get("b")||"";
+      rs.compShowUnchanged=sp.get("unchanged")==="1";
+    }else if(rs.view==="trend"){
+      cpuNavigation.trendFilters={...Object.fromEntries(cpuGroups.map(k=>[k,sp.getAll(k)])),time:sp.get("time")||"all",start:sp.get("start")||"",end:sp.get("end")||""};
+      cpuNavigation.trendExcluded=sp.getAll("exclude");
+      cpuNavigation.metric=sp.get("metric")||"";
+    }
+    return true;
   }
+  if(parts[1]) STATE[mod].view=parts[1];
+  try { if(parts[2]) STATE[mod].activeId=decodeURIComponent(parts[2]); } catch(_){return false;}
+  if(mod==="alt") STATE.alt.seq=sp.get("seq")?Number(sp.get("seq")):null;
   return true;
 }
 
-window.addEventListener("hashchange", () => {
-  if (applyHashToState()) {
+let routeEventToken=0;
+async function renderRestoredRoute(){
+  const token=++routeEventToken;
+  const snap=history.state?.uprofCpu?.snapshot;
+  if(applyHashToState()){
     updateHeaderChrome();
-    renderApp();
+    await renderApp();
+    if(token===routeEventToken && STATE.module==="raw") requestAnimationFrame(()=>window.scrollTo(0,snap?.scrollY||0));
   }
-});
+}
+let routeEventPending=false;
+function handleRouteEvent(){
+  if(routeEventPending)return;
+  routeEventPending=true;
+  setTimeout(()=>{routeEventPending=false;renderRestoredRoute();},0);
+}
+window.addEventListener("hashchange",handleRouteEvent);
+window.addEventListener("popstate",handleRouteEvent);
+if("scrollRestoration" in history) history.scrollRestoration="manual";
 
 let __resizeTimer = null;
 window.addEventListener("resize", () => {
@@ -3975,6 +4522,9 @@ window.addEventListener("resize", () => {
 });
 
 (async function boot() {
+  let collapsed=false;
+  try { collapsed=localStorage.getItem("uprof.sidebarCollapsed")==="1"; } catch(_){}
+  setSidebarCollapsed(collapsed);
   await refreshAllCounts();
   if (applyHashToState()) {
     updateHeaderChrome();
@@ -3982,12 +4532,7 @@ window.addEventListener("resize", () => {
     return;
   }
 
-  // Default to first populated module (prefer raw -> omem -> snap -> alt)
-  if (STATE.raw.artifacts.length) STATE.module = "raw";
-  else if (STATE.omem.artifacts.length) STATE.module = "omem";
-  else if (STATE.snap.artifacts.length) STATE.module = "snap";
-  else if (STATE.alt.sessions.length) STATE.module = "alt";
-  else STATE.module = "raw";
+  STATE.module = "raw";
 
   updateHeaderChrome();
   syncHash();

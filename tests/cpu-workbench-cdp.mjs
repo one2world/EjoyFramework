@@ -1,0 +1,113 @@
+/**
+ * Opt-in browser acceptance on a disposable server and a dedicated Chromium profile.
+ * UPROF_WEB (default http://127.0.0.1:18767), UPROF_CDP (default http://127.0.0.1:18766).
+ * Seed with the two iPhone RAWs and optional OMEM/SNAP/ALT. No capture is checked into Git.
+ * UPROF_SCREENSHOTS optionally saves actual captures outside the repo.
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+const web=process.env.UPROF_WEB||"http://127.0.0.1:18767";
+const cdp=process.env.UPROF_CDP||"http://127.0.0.1:18766";
+const screenshots=process.env.UPROF_SCREENSHOTS;
+const get=async p=>{const r=await fetch(web+p); if(!r.ok)throw Error(await r.text());return r.json();};
+const samples=(await get("/api/artifacts?format=raw")).artifacts;
+const primary=samples.find(a=>a.original_filename==="iphone.raw");
+assert.ok(primary,"seed iphone.raw test artifact");
+const id=primary.artifact_id;
+const result=(await get("/api/cpu/workbench")).records.find(x=>x.artifact_id===id);
+assert.equal(result.frame_count,118);
+assert.equal(result.device_model,"iPhone10,3");
+assert.equal(result.target_fps,30);
+const target=await(await fetch(cdp+"/json/new?about:blank",{method:"PUT"})).json();
+const ws=new WebSocket(target.webSocketDebuggerUrl);
+const requests=new Map(), errors=[], network=[];
+let seq=0, checked=0;
+ws.addEventListener("message",e=>{
+  const msg=JSON.parse(e.data);
+  if(msg.id){const p=requests.get(msg.id);if(p){requests.delete(msg.id);msg.error?p.reject(Error(msg.error.message)):p.resolve(msg.result);}}
+  if(msg.method==="Runtime.exceptionThrown")errors.push(msg.params.exceptionDetails.exception?.description||msg.params.exceptionDetails.text);
+  if(msg.method==="Network.requestWillBeSent")network.push(msg.params.request.url);
+});
+await new Promise((res,rej)=>{ws.addEventListener("open",res,{once:true});ws.addEventListener("error",rej,{once:true});});
+const send=(method,params={})=>new Promise((resolve,reject)=>{const mid=++seq;requests.set(mid,{resolve,reject});ws.send(JSON.stringify({id:mid,method,params}));});
+const evalJs=async expression=>{const r=await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
+const wait=async(expr,label=expr)=>{for(let i=0;i<100;i++){try{if(await evalJs(expr)){checked++;return;}}catch{}await new Promise(r=>setTimeout(r,70));}throw Error(label+" not visible: "+await evalJs("document.body.innerText.slice(0,1000)"));};
+const q=s=>JSON.stringify(s);
+const has=s=>"!!document.querySelector("+q(s)+")";
+const click=s=>evalJs("document.querySelector("+q(s)+").click()");
+const jump=hash=>send("Page.navigate",{url:web+hash});
+const capture=async(name,sel=null)=>{
+  if(!screenshots)return;
+  if(sel)await evalJs(`document.querySelector(${q(sel)}).scrollIntoView({block:"center"})`);
+  else await evalJs("window.scrollTo(0,0)");
+  await new Promise(r=>setTimeout(r,140));
+  const {data}=await send("Page.captureScreenshot",{format:"png",fromSurface:true});
+  await fs.mkdir(screenshots,{recursive:true});
+  await fs.writeFile(path.join(screenshots,name+".png"),Buffer.from(data,"base64"));
+};
+try {
+  await send("Page.enable");await send("Runtime.enable");await send("Network.enable");
+  await send("Emulation.setDeviceMetricsOverride",{width:1440,height:930,deviceScaleFactor:1,mobile:false});
+  await jump("/#/raw/archive");
+  await wait("document.body.innerText.includes('iphone.raw')","collection list");
+  await wait("!document.querySelector('#cvFlame')","no detail on list");
+  assert.ok(!network.some(x=>x.includes("/api/cpu/deep?")));
+  await capture("01-CPU-采集记录");
+  await evalJs(`openCpuDetails(${q(id)})`);
+  await wait(has("#cvFlame"));
+  await wait("document.querySelector('.cpu-core .kpi:first-child').innerText.includes('—')","no invented health score");
+  await wait("document.querySelectorAll('.cpu-stamp.pass').length>0 && document.querySelectorAll('.cpu-stamp.fail').length>0","independent budget stamps");
+  await wait("!document.querySelector('#cvFrameHist,#cpuMarkerTableBox')","old histogram and table removed");
+  assert.equal(await evalJs("document.querySelector('[data-frame-field=count]').value"),"118");
+  await capture("02-CPU-详情预算与时间轴");
+  const edit=(field,n)=>evalJs(`(()=>{const e=document.querySelector('[data-frame-field=${field}]');e.value=${q(String(n))};e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`);
+  await edit("count",119);
+  await wait("document.querySelector('#cpuRangeFeedback').textContent.length>0 && document.querySelector('[data-frame-field=count]').value==='118'","invalid count retains full range");
+  await edit("start",100);
+  await wait("document.querySelector('[data-frame-field=start]').value==='100' && document.querySelector('[data-frame-field=end]').value==='118'");
+  await edit("count",25);
+  await wait("document.querySelector('[data-frame-field=start]').value==='94' && document.querySelector('[data-frame-field=end]').value==='118'","count shifts start at end boundary");
+  await click("#cpuClearSelection");
+  await wait("document.querySelector('[data-frame-field=count]').value==='118' && typeof cpuDetailData.ctx.redrawTimeline==='function'");
+  for(let i=0;i<5;i++)await evalJs(`(()=>{const c=document.querySelector('#cvFrameTimeline'),r=c.getBoundingClientRect();c.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,cancelable:true,clientX:r.left+r.width/2}));})()`);
+  await wait("Number(document.querySelector('#cvFrameTimeline').dataset.visibleCount)<118 && document.querySelector('[data-frame-field=count]').value==='118'","X-axis zoom never changes selected frame count");
+  await wait("cpuDetailData.ctx.markers.some(x=>x.name==='Camera.Render')","backend Marker list");
+  await evalJs(`(()=>{const a=document.querySelector("#cpuMarkerSelect");a.value="Camera.Render";a.dispatchEvent(new Event("change"));})()`);
+  await wait("document.querySelector('#cpuMarkerSummary').innerText.includes('Camera.Render')","real Marker line");
+  const inspectLine=()=>evalJs(`(()=>{const c=document.querySelector('#cvMarkerSeries'),r=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width/2}));})()`);
+  const markerBefore=network.filter(x=>x.includes("/api/cpu/marker-series?")).length;
+  await inspectLine();
+  await wait("STATE.raw.focusFrame!=null && document.querySelector('#cpuFocusedFrame').textContent.length>0","line focuses a real frame");
+  await wait(has("#cvFlame"));
+  assert.equal(network.filter(x=>x.includes("/api/cpu/marker-series?")).length,markerBefore);
+  assert.equal(await evalJs("document.querySelector('[data-frame-field=count]').value"),"118");
+  await evalJs(`(()=>{const e=document.querySelector('#cpuFlameDirection');e.value='inverted';e.dispatchEvent(new Event('change'));})()`);
+  await wait("!!document.querySelector('#cvFlame') && STATE.raw.invertedFlame===true");
+  await capture("03-CPU-Marker逐帧与倒置");
+  await click('#cpuFlameSubtabs [data-fm="swimlanes"]');
+  await wait(has("#cvSwim"),"real Focus frame swimlanes");
+  const focus=await evalJs("STATE.raw.focusFrame");
+  const timeline=await get(`/api/cpu/swimlanes?id=${id}&start=${focus}&end=${focus}`);
+  const ln=timeline.lanes.find(x=>x.thread_name.includes("Main Thread"));
+  const sp=ln.spans.find(x=>x.marker_name==="Camera.Render");
+  assert.equal(sp.frame_index,focus);
+  const rec=await get(`/api/cpu/sample?id=${id}&frame=${focus}&tid=${ln.thread_key}&sample=${sp.sample_index}`);
+  assert.equal(rec.marker_name,"Camera.Render");
+  await evalJs(`showCpuSampleInspector(cpuDetailData.ctx,${JSON.stringify(sp)},${JSON.stringify({thread_key:ln.thread_key,thread_name:ln.thread_name})})`);
+  await wait("document.querySelector('#cpuInspector')?.innerText.includes('Camera.Render')","sample inspector renders real span");
+  assert.equal(await evalJs("cpuTimelineCeiling([{frame_ms:33},{frame_ms:33},{frame_ms:33},{frame_ms:1000}],33.33,false)"),40);
+  assert.equal(await evalJs("cpuEditSelection([1,3,5,7],2,3,'count',3).start"),3);
+  assert.equal(await evalJs("cpuEditSelection([1,3,5],0,2,'count',4)"),null);
+  for(const [mod,view,api,label,selector] of [["omem","analyze","/api/artifacts?format=omem","Object Memory","#omemLensTabs"],["snap","summary","/api/artifacts?format=snap","Memory Snapshot","#snapTreeCrumbs"],["alt","overview","/api/lifetime/sessions","Asset Lifetime","#altSeqLiveLabel"]]){
+    const r=await get(api), artifact=(r.artifacts||r.sessions||[])[0];
+    if(!artifact)continue;
+    await evalJs(`switchModule(${q(mod)},${q(view)},${q(artifact.artifact_id||artifact.session_id)})`);
+    await wait(`document.body.dataset.module===${q(mod)} && ${has(selector)}`,label);
+  }
+  assert.deepEqual(errors,[]);
+  console.log(`PASS: ${checked} awaited UI assertions, RAW iPhone identity & 118 frames, tape/selection math, focus without refetch, real metadata and optional independent module smoke.`);
+} finally {
+  ws.close();
+  await fetch(cdp+"/json/close/"+target.id);
+}
