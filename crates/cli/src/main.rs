@@ -44,6 +44,9 @@ use unity_asset_tracker::{
     query_asset_detail, query_assets, query_overview, run_diagnostics, run_simulator_verification,
     simulate_release, Id64, LifetimeTraceStore, LoadedLifetimeSession, PortableLifetimeArchive,
 };
+use unity_bdwgc_tracker::{
+    analyze_gca_session, build_synthetic_gca_bytes, GcaSession, GcaTrackMode,
+};
 use unity_snap_format::build_synthetic_unity_snapshot;
 use profiler_transport::{
     capture_object_memory_from_endpoint, capture_profiler_from_endpoint,
@@ -503,6 +506,28 @@ enum Commands {
     Lifetime {
         #[command(subcommand)]
         action: LifetimeCliAction,
+    },
+    /// ★ BDWGC Exact Alloc/Free Memory Analyzer (`.gca` from Plan A IL2CPP MarkBit or Plan B BDWGC Reclaim Hook)
+    #[command(visible_alias = "gca")]
+    GcTrace {
+        /// Path to `.gca` capture file (omit when using `--demo`)
+        gca_file: Option<PathBuf>,
+        /// Replay and analyze synthetic `.gca` stream (and optionally write it to `gca_file`)
+        #[arg(long)]
+        demo: bool,
+        /// Optional time cursor in microseconds (`timestamp_us`) to inspect live set at an arbitrary instant
+        #[arg(long)]
+        at_us: Option<u64>,
+        /// Optional window enter phase label (e.g. `EnterBattle`) for `A -> B -> A'` window leak detection
+        #[arg(long)]
+        enter_phase: Option<String>,
+        /// Optional window return phase label (e.g. `ReturnedLobby`) for `A -> B -> A'` window leak detection
+        #[arg(long)]
+        return_phase: Option<String>,
+        #[arg(long, default_value_t = 15)]
+        top: usize,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1624,6 +1649,24 @@ fn main() -> Result<()> {
         }
 
         Some(Commands::Lifetime { action }) => run_lifetime_cli(action),
+
+        Some(Commands::GcTrace {
+            gca_file,
+            demo,
+            at_us,
+            enter_phase,
+            return_phase,
+            top,
+            json,
+        }) => run_gc_trace_cli(
+            gca_file,
+            demo,
+            at_us,
+            enter_phase.as_deref(),
+            return_phase.as_deref(),
+            top,
+            json,
+        ),
     }
 }
 
@@ -1862,6 +1905,144 @@ fn run_lifetime_cli(action: LifetimeCliAction) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn run_gc_trace_cli(
+    gca_file: Option<PathBuf>,
+    demo: bool,
+    at_us: Option<u64>,
+    enter_phase: Option<&str>,
+    return_phase: Option<&str>,
+    top: usize,
+    json: bool,
+) -> Result<()> {
+    let session = if demo {
+        let bytes = build_synthetic_gca_bytes(GcaTrackMode::PlanAIl2CppMarkBit);
+        if let Some(ref out_p) = gca_file {
+            ensure_parent_dir(out_p)?;
+            fs::write(out_p, &bytes)?;
+            eprintln!("Wrote synthetic .gca demo stream to {}", out_p.display());
+        }
+        GcaSession::from_bytes(&bytes)?
+    } else if let Some(ref p) = gca_file {
+        GcaSession::open(p)?
+    } else {
+        bail!("Please provide a `<file.gca>` path or pass `--demo`");
+    };
+
+    let rep = analyze_gca_session(&session, at_us, enter_phase, return_phase, top);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rep)?);
+        return Ok(());
+    }
+
+    println!("=== BDWGC Exact Alloc/Free Analysis (`malloc/free` Model) ===");
+    println!(
+        "  Mode         : {} | Platform: {:?} | Sampling: {}",
+        rep.mode_label,
+        rep.platform,
+        if rep.sample_bytes == 0 {
+            "100% Exact (Every Alloc/Free)".to_string()
+        } else {
+            format!("Poisson {} B", rep.sample_bytes)
+        }
+    );
+    println!(
+        "  Total Allocs : {} ({} slot / {} requested, internal size-class padding {})",
+        rep.total_alloc_count,
+        format_bytes(rep.total_alloc_slot_bytes),
+        format_bytes(rep.total_alloc_req_bytes),
+        format_bytes(rep.total_internal_frag_bytes)
+    );
+    println!(
+        "  Total Frees  : {} ({}) | Unmatched Frees: {} | Recycled Heap Addresses: {}",
+        rep.total_free_count,
+        format_bytes(rep.total_free_slot_bytes),
+        rep.unmatched_free_events,
+        rep.address_reuse_count
+    );
+    println!(
+        "  Live Heap    : {} ({} objs) | Peak Live: {} ({} objs)",
+        format_bytes(rep.final_live_bytes),
+        rep.final_live_count,
+        format_bytes(rep.peak_live_bytes),
+        rep.peak_live_count
+    );
+    println!(
+        "  GC Churn     : {} ({:.1}% died within <=1 GC) | Rate: {:.2} MiB/s | GC Cycles: {}",
+        format_bytes(rep.ephemeral_churn_bytes),
+        rep.ephemeral_churn_pct,
+        rep.alloc_rate_mib_per_sec,
+        rep.gc_cycles.len()
+    );
+
+    if !rep.top_live_types.is_empty() {
+        println!("\n--- Top Live Types (Unfreed Survivors) ---");
+        for t in &rep.top_live_types {
+            if t.live_count == 0 && t.alloc_count == 0 {
+                continue;
+            }
+            println!(
+                "  {:<36} | Live: {:>5} ({:>9}) | Alloc: {:>5} ({:>9}) | Free: {:>5} | Pad: {:>7}",
+                t.type_name,
+                t.live_count,
+                format_bytes(t.live_slot_bytes),
+                t.alloc_count,
+                format_bytes(t.alloc_slot_bytes),
+                t.free_count,
+                format_bytes(t.internal_frag_bytes),
+            );
+        }
+    }
+
+    println!("\n--- Object Lifetime Distribution (Survived GC Cycles Before Free) ---");
+    for b in &rep.lifetime_histogram {
+        println!(
+            "  {:<46} : {:>6} objs ({})",
+            b.survived_gc_cycles_label,
+            b.freed_objects,
+            format_bytes(b.freed_bytes)
+        );
+    }
+
+    if let Some(ref win) = rep.window_leak {
+        println!(
+            "\n--- Phase Window Leak Check (`{}` -> `{}`) ---",
+            win.enter_phase, win.return_phase
+        );
+        println!(
+            "  Allocated in Window: {} ({}) -> Still Unfreed at End: {} ({})",
+            win.window_alloc_count,
+            format_bytes(win.window_alloc_bytes),
+            win.leaked_at_end_count,
+            format_bytes(win.leaked_at_end_bytes)
+        );
+        for t in &win.top_leaked_types {
+            println!(
+                "    * LEAKED {:<32} : {} objs ({})",
+                t.type_name,
+                t.live_count,
+                format_bytes(t.live_slot_bytes)
+            );
+        }
+    }
+
+    if !rep.top_callstacks.is_empty() {
+        println!("\n--- Top Callstack Hotspots ---");
+        for s in rep.top_callstacks.iter().take(8) {
+            println!(
+                "  [stack #{}] {:<28} | Live: {} ({} objs) | Total Alloc: {} | Top IPs: {}",
+                s.stack_id,
+                s.dominant_type,
+                format_bytes(s.live_bytes),
+                s.live_count,
+                format_bytes(s.alloc_bytes),
+                s.top_frames_hex.join(" <- ")
+            );
+        }
+    }
+
+    Ok(())
 }
 
 fn ensure_parent_dir(p: &Path) -> Result<()> {

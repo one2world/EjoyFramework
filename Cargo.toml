@@ -5,6 +5,7 @@ members = [
     "crates/unity/snap-format",
     "crates/unity/analysis",
     "crates/unity/asset-tracker",
+    "crates/unity/bdwgc-tracker",
     "crates/server",
     "crates/cli",
 ]
@@ -37,4 +38,5 @@ profiler-transport = { path = "crates/transport" }
 unity-snap-format = { path = "crates/unity/snap-format" }
 unity-analysis = { path = "crates/unity/analysis" }
 unity-asset-tracker = { path = "crates/unity/asset-tracker" }
+unity-bdwgc-tracker = { path = "crates/unity/bdwgc-tracker" }
 profiler-server = { path = "crates/server" }

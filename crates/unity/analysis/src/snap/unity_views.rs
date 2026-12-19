@@ -1,8 +1,8 @@
 use crate::backtrace::shortest_root_path;
-use crate::crawler::ObjectGraph;
+use crate::crawler::{EdgeKind, NodeKind, ObjectGraph};
 use crate::dominator::{DominatorTree, IgnoredBackref};
 use crate::snapshot::{MemorySectionKind, RawSnapshotData};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use unity_snap_format::{CaptureFlags, SystemMemoryType};
 
@@ -92,6 +92,215 @@ pub struct PotentialDuplicateGroup {
     pub count: usize,
     pub wasted_bytes: u64,
     pub instance_ids: Vec<i64>,
+}
+
+/// Loaded assets whose ONLY effective referrer is the AssetBundle they were loaded from
+/// (no Material / Font / Sprite / script / scene object references them at capture time).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BundleOnlyAssetGroup {
+    pub bundle_node_id: usize,
+    pub bundle_name: String,
+    pub asset_count: usize,
+    pub total_bytes: u64,
+    pub readable_count: usize,
+    /// `(native_type, object_name, count, total_bytes)` sorted by bytes desc
+    pub name_histogram: Vec<(String, String, usize, u64)>,
+    pub sample_node_ids: Vec<usize>,
+    pub instance_ids: Vec<i64>,
+}
+
+/// Effective incoming referrers of a graph node: ignores synthetic `<root>` attachments and
+/// managed wrapper shells that nothing else references (a bare `m_CachedPtr` shell is not a user).
+pub fn effective_referrers(graph: &ObjectGraph, nid: usize) -> FxHashSet<usize> {
+    let mut out = FxHashSet::default();
+    let Some(node) = graph.nodes.get(nid) else {
+        return out;
+    };
+    for re in &node.incoming {
+        if re.source == nid {
+            continue;
+        }
+        match re.kind {
+            EdgeKind::Root => {}
+            EdgeKind::ManagedToNativeShell => {
+                let w = re.source;
+                let wrapper_used = graph.nodes[w].incoming.iter().any(|e| {
+                    e.source != nid && !matches!(e.kind, EdgeKind::NativeToManagedShell)
+                });
+                if wrapper_used {
+                    out.insert(w);
+                }
+            }
+            _ => {
+                out.insert(re.source);
+            }
+        }
+    }
+    out
+}
+
+fn native_type_of_node<'a>(raw: &'a RawSnapshotData, graph: &ObjectGraph, nid: usize) -> Option<&'a str> {
+    match graph.nodes.get(nid)?.kind {
+        NodeKind::NativeObject { native_index } => raw
+            .native_objects
+            .get(native_index)
+            .and_then(|n| raw.native_types.get(n.native_type_index))
+            .map(|t| t.name.as_str()),
+        _ => None,
+    }
+}
+
+/// Engine-generated per-owner objects that legitimately share one generic name (each legacy
+/// dynamic `Font` owns its own `"Font Texture"`), so equal name+size never implies duplication.
+fn is_per_owner_generic_name(native_type: &str, name: &str) -> bool {
+    native_type == "Texture2D" && name == "Font Texture"
+}
+
+/// Graph-aware duplicate detection. Returns `(confirmed_duplicates, excluded_same_name_groups)`.
+/// A same-name/same-size group is NOT a duplicate load when every member is held only by the
+/// same single AssetBundle: one bundle never contains the same asset twice, so these are distinct
+/// sub-assets that merely share a name (e.g. TMP multi-atlas pages `Atlas 1..N`).
+pub fn find_potential_duplicates_in_graph(
+    raw: &RawSnapshotData,
+    graph: &ObjectGraph,
+) -> (Vec<PotentialDuplicateGroup>, Vec<PotentialDuplicateGroup>) {
+    let mut iid_to_native: FxHashMap<i64, usize> = FxHashMap::default();
+    for n in &raw.native_objects {
+        iid_to_native.insert(n.instance_id, n.index);
+    }
+    let mut confirmed = Vec::new();
+    let mut excluded = Vec::new();
+    for g in find_potential_duplicates(raw) {
+        if is_per_owner_generic_name(&g.native_type, &g.object_name) {
+            excluded.push(g);
+            continue;
+        }
+        let mut holder: Option<usize> = None;
+        let mut same_single_bundle = true;
+        for iid in &g.instance_ids {
+            let Some(&ni) = iid_to_native.get(iid) else {
+                same_single_bundle = false;
+                break;
+            };
+            let refs = effective_referrers(graph, graph.native_to_node[ni]);
+            if refs.len() != 1 {
+                same_single_bundle = false;
+                break;
+            }
+            let r = *refs.iter().next().unwrap();
+            if native_type_of_node(raw, graph, r) != Some("AssetBundle") {
+                same_single_bundle = false;
+                break;
+            }
+            match holder {
+                None => holder = Some(r),
+                Some(h) if h != r => {
+                    same_single_bundle = false;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if same_single_bundle {
+            excluded.push(g);
+        } else {
+            confirmed.push(g);
+        }
+    }
+    confirmed.sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+    excluded.sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+    (confirmed, excluded)
+}
+
+/// Finds loaded assets (>= 16 KiB) whose only effective referrer is their AssetBundle, grouped by bundle.
+pub fn find_bundle_only_assets(raw: &RawSnapshotData, graph: &ObjectGraph) -> Vec<BundleOnlyAssetGroup> {
+    struct Acc {
+        count: usize,
+        bytes: u64,
+        readable: usize,
+        hist: FxHashMap<(String, String), (usize, u64)>,
+        samples: Vec<(u64, usize)>,
+        iids: Vec<i64>,
+    }
+    let mut by_bundle: FxHashMap<usize, Acc> = FxHashMap::default();
+    for nobj in &raw.native_objects {
+        if nobj.size < 16 * 1024 {
+            continue;
+        }
+        let tname = raw
+            .native_types
+            .get(nobj.native_type_index)
+            .map(|t| t.name.as_str())
+            .unwrap_or("");
+        if matches!(tname, "AssetBundle" | "PreloadData" | "AssetBundleManifest") {
+            continue;
+        }
+        let nid = graph.native_to_node[nobj.index];
+        let refs = effective_referrers(graph, nid);
+        if refs.len() != 1 {
+            continue;
+        }
+        let b = *refs.iter().next().unwrap();
+        if native_type_of_node(raw, graph, b) != Some("AssetBundle") {
+            continue;
+        }
+        let readable = matches!(
+            &nobj.metadata,
+            Some(unity_snap_format::NativeObjectMeta::Texture2D { is_readable: true, .. })
+                | Some(unity_snap_format::NativeObjectMeta::Texture { is_readable: true, .. })
+                | Some(unity_snap_format::NativeObjectMeta::Mesh { is_readable: true, .. })
+        );
+        let acc = by_bundle.entry(b).or_insert_with(|| Acc {
+            count: 0,
+            bytes: 0,
+            readable: 0,
+            hist: FxHashMap::default(),
+            samples: Vec::new(),
+            iids: Vec::new(),
+        });
+        acc.count += 1;
+        acc.bytes += nobj.size;
+        if readable {
+            acc.readable += 1;
+        }
+        let h = acc.hist.entry((tname.to_string(), nobj.name.clone())).or_insert((0, 0));
+        h.0 += 1;
+        h.1 += nobj.size;
+        acc.samples.push((nobj.size, nid));
+        acc.iids.push(nobj.instance_id);
+    }
+    let mut out: Vec<BundleOnlyAssetGroup> = by_bundle
+        .into_iter()
+        .map(|(bnid, mut acc)| {
+            let bundle_name = match graph.nodes[bnid].kind {
+                NodeKind::NativeObject { native_index } => raw
+                    .native_objects
+                    .get(native_index)
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            let mut name_histogram: Vec<(String, String, usize, u64)> = acc
+                .hist
+                .into_iter()
+                .map(|((t, n), (c, by))| (t, n, c, by))
+                .collect();
+            name_histogram.sort_by(|a, b| b.3.cmp(&a.3));
+            acc.samples.sort_by(|a, b| b.0.cmp(&a.0));
+            BundleOnlyAssetGroup {
+                bundle_node_id: bnid,
+                bundle_name,
+                asset_count: acc.count,
+                total_bytes: acc.bytes,
+                readable_count: acc.readable,
+                name_histogram,
+                sample_node_ids: acc.samples.iter().take(12).map(|s| s.1).collect(),
+                instance_ids: acc.iids,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+    out
 }
 
 pub fn build_summary_report(
@@ -452,8 +661,9 @@ pub fn build_summary_report(
     let leaked_shells = find_leaked_managed_shells(raw, graph, dom, ignored);
     let leaked_shells_retained_bytes: u64 = leaked_shells.iter().map(|l| l.retained_size).sum();
 
-    let duplicates = find_potential_duplicates(raw);
+    let (duplicates, excluded_same_name) = find_potential_duplicates_in_graph(raw, graph);
     let duplicate_wasted_bytes: u64 = duplicates.iter().map(|d| d.wasted_bytes).sum();
+    let bundle_only = find_bundle_only_assets(raw, graph);
 
     let issues = collect_snapshot_issues(
         raw,
@@ -461,6 +671,8 @@ pub fn build_summary_report(
         leaked_shells_retained_bytes,
         &duplicates,
         duplicate_wasted_bytes,
+        &excluded_same_name,
+        &bundle_only,
     );
 
     let managed_heap_used = raw
@@ -728,11 +940,18 @@ fn collect_snapshot_issues(
     leaked_retained: u64,
     duplicates: &[PotentialDuplicateGroup],
     dup_wasted: u64,
+    excluded_same_name: &[PotentialDuplicateGroup],
+    bundle_only: &[BundleOnlyAssetGroup],
 ) -> Vec<SnapshotIssue> {
     let dup_count = duplicates.len();
     let mut redundant_dup_ids: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
     for d in duplicates {
         for &iid in d.instance_ids.iter().skip(1) {
+            redundant_dup_ids.insert(iid);
+        }
+    }
+    for g in bundle_only {
+        for &iid in &g.instance_ids {
             redundant_dup_ids.insert(iid);
         }
     }
@@ -799,6 +1018,40 @@ fn collect_snapshot_issues(
                 format_bytes(dup_wasted)
             ),
             details: "Multiple NativeObjects share identical type, name, and byte size (commonly caused by AssetBundle + Resources duplication).".to_string(),
+        });
+    }
+
+    let bundle_only_bytes: u64 = bundle_only.iter().map(|g| g.total_bytes).sum();
+    let bundle_only_count: usize = bundle_only.iter().map(|g| g.asset_count).sum();
+    if bundle_only_bytes >= 1024 * 1024 {
+        let top = &bundle_only[0];
+        issues.push(SnapshotIssue {
+            severity: if bundle_only_bytes >= 32 * 1024 * 1024 {
+                IssueSeverity::High
+            } else {
+                IssueSeverity::Warning
+            },
+            title: format!(
+                "{bundle_only_count} loaded asset(s) ({}) are referenced only by their AssetBundle",
+                format_bytes(bundle_only_bytes)
+            ),
+            details: format!(
+                "No Material, Font, Sprite, script or scene object references them at capture time. Largest holder: AssetBundle \"{}\" ({} asset(s), {}).",
+                top.bundle_name,
+                top.asset_count,
+                format_bytes(top.total_bytes)
+            ),
+        });
+    }
+    if !excluded_same_name.is_empty() {
+        let objs: usize = excluded_same_name.iter().map(|g| g.count).sum();
+        issues.push(SnapshotIssue {
+            severity: IssueSeverity::Info,
+            title: format!(
+                "{} same-name group(s) ({objs} objects) not counted as duplicates",
+                excluded_same_name.len()
+            ),
+            details: "Every copy is held by the same single AssetBundle (distinct sub-assets sharing a name, e.g. TMP atlas pages), or is an engine per-owner texture (\"Font Texture\").".to_string(),
         });
     }
 

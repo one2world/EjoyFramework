@@ -20,7 +20,8 @@ use snapshot::RawSnapshotData;
 use std::path::Path;
 use unity_views::{
     build_summary_report, build_unity_objects_breakdown, find_leaked_managed_shells,
-    find_potential_duplicates, LeakedShellEntry, PotentialDuplicateGroup, SummaryReport,
+    find_bundle_only_assets, find_potential_duplicates_in_graph, BundleOnlyAssetGroup,
+    LeakedShellEntry, PotentialDuplicateGroup, SummaryReport,
     UnityObjectTypeGroup,
 };
 
@@ -93,7 +94,17 @@ impl AnalyzedSnapshot {
     }
 
     pub fn potential_duplicates(&self) -> Vec<PotentialDuplicateGroup> {
-        find_potential_duplicates(&self.raw)
+        find_potential_duplicates_in_graph(&self.raw, &self.graph).0
+    }
+
+    /// Same-name groups excluded from duplicate waste (same single AssetBundle siblings / per-owner names).
+    pub fn excluded_same_name_groups(&self) -> Vec<PotentialDuplicateGroup> {
+        find_potential_duplicates_in_graph(&self.raw, &self.graph).1
+    }
+
+    /// Loaded assets referenced only by their AssetBundle (loaded but unused at capture time).
+    pub fn bundle_only_assets(&self) -> Vec<BundleOnlyAssetGroup> {
+        find_bundle_only_assets(&self.raw, &self.graph)
     }
 
     pub fn advise(&self, baseline: Option<&AnalyzedSnapshot>) -> OptimizationReport {

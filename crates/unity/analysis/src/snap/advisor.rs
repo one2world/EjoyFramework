@@ -130,9 +130,15 @@ pub fn analyze_optimizations(
         });
     }
 
-    // Track redundant duplicate instance IDs (`instance_ids[1..]`) so subsequent import-setting
-    // rules do not double-count memory already slated for reclamation by deduplication!
+    // Track instance IDs already covered by a higher-level rule (redundant duplicate copies and
+    // bundle-only unreferenced assets) so import-setting rules never double-count the same bytes!
     let mut redundant_dup_ids: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
+    let bundle_only = snap.bundle_only_assets();
+    for g in &bundle_only {
+        for &iid in &g.instance_ids {
+            redundant_dup_ids.insert(iid);
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Rule 2: Duplicate Native Assets (Texture2D / Mesh / AudioClip / Font / TMP Multi-Atlas)
@@ -221,6 +227,90 @@ pub fn analyze_optimizations(
             fix_steps_en,
             drilldown_commands: vec!["duplicates".to_string(), "stats unity".to_string()],
             primary_node_id: None,
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // Rule 2b: Loaded-but-unreferenced assets held ONLY by their AssetBundle
+    // -------------------------------------------------------------------------
+    let bundle_only_bytes: u64 = bundle_only.iter().map(|g| g.total_bytes).sum();
+    if bundle_only_bytes >= 1024 * 1024 {
+        let bundle_only_count: usize = bundle_only.iter().map(|g| g.asset_count).sum();
+        let readable_count: usize = bundle_only.iter().map(|g| g.readable_count).sum();
+        let has_atlas_pages = bundle_only.iter().any(|g| {
+            g.name_histogram
+                .iter()
+                .any(|(t, n, _, _)| t == "Texture2D" && (n == "Atlas" || n.starts_with("Atlas ")))
+        });
+        let mut evidence = Vec::new();
+        for g in bundle_only.iter().take(4) {
+            let top: Vec<String> = g
+                .name_histogram
+                .iter()
+                .take(5)
+                .map(|(t, n, c, _)| format!("{t} \"{n}\" ×{c}"))
+                .collect();
+            evidence.push(format!(
+                "AssetBundle \"{}\" (#{}) 独占持有 {} 个无引用资产，共 {}：{}",
+                g.bundle_name,
+                g.bundle_node_id,
+                g.asset_count,
+                format_bytes(g.total_bytes),
+                top.join("、")
+            ));
+        }
+        let mut fix_steps_zh = vec![
+            "在 OQL 中打开证据里的 AssetBundle 节点，确认这些资产确实没有被任何 Material / TMP_FontAsset / Sprite / 脚本 / 场景对象引用。".to_string(),
+            "检查加载代码是否对该 Bundle 调用了 `LoadAllAssets` / `LoadAssetWithSubAssets`（会把未使用的子资产也加载进内存），改为按需 `LoadAsset<T>(name)`。".to_string(),
+            "若整个 Bundle 已不再需要，在合适时机调用 `AssetBundle.Unload(true)` 释放其加载的全部对象，然后重新抓 .snap 复验。".to_string(),
+        ];
+        let mut fix_steps_en = vec![
+            "Open the AssetBundle node from the evidence in OQL and confirm no Material / TMP_FontAsset / Sprite / script / scene object references these assets.".to_string(),
+            "Check whether the loader calls `LoadAllAssets` / `LoadAssetWithSubAssets` on this bundle (which also loads unused sub-assets); load specific assets on demand instead.".to_string(),
+            "If the whole bundle is no longer needed, call `AssetBundle.Unload(true)` at a safe point, then capture a new .snap to verify.".to_string(),
+        ];
+        if has_atlas_pages {
+            fix_steps_zh.insert(
+                0,
+                "这些是名为 `Atlas 1..N` 的字体图集页，但当前没有任何 TMP_FontAsset 引用它们：通常是 TMP 动态字体（Multi Atlas）在编辑器中反复生成后遗留在 `.asset` 里的孤儿子贴图。请对该 TMP_FontAsset 执行清理（Clear Dynamic Data / 删除多余子资产），勾选 `Clear Dynamic Data On Build` 后重新打包。".to_string(),
+            );
+            fix_steps_en.insert(
+                0,
+                "These are font atlas pages named `Atlas 1..N` that no TMP_FontAsset references: typically orphaned sub-textures left inside a TMP dynamic (Multi Atlas) font `.asset` after repeated editor generation. Clean that TMP_FontAsset (Clear Dynamic Data / remove stale sub-assets), enable `Clear Dynamic Data On Build`, and rebuild the bundle.".to_string(),
+            );
+        }
+        actions.push(OptimizationAction {
+            id: 0,
+            priority: if bundle_only_bytes >= 32 * 1024 * 1024 {
+                Priority::P0Critical
+            } else if bundle_only_bytes >= 4 * 1024 * 1024 {
+                Priority::P1High
+            } else {
+                Priority::P2Medium
+            },
+            category: "Unused Bundle Assets / Bundle 闲置资产".to_string(),
+            title_zh: format!(
+                "释放仅被 AssetBundle 持有、无任何引用的 {} 个已加载资产（{}）",
+                bundle_only_count,
+                format_bytes(bundle_only_bytes)
+            ),
+            title_en: format!(
+                "Release {} loaded asset(s) held only by their AssetBundle with no other references ({})",
+                bundle_only_count,
+                format_bytes(bundle_only_bytes)
+            ),
+            estimated_savings_bytes: bundle_only_bytes,
+            summary_zh: format!(
+                "这些资产已经加载进内存，但在抓快照时刻除了所属 AssetBundle 之外没有任何对象或脚本引用它们（其中 {readable_count} 个开启了 Read/Write，CPU 侧额外保留一份副本）。它们不是同一资源的重复加载，而是被加载却未被使用。"
+            ),
+            summary_en: format!(
+                "These assets are loaded, but at capture time nothing except their AssetBundle references them ({readable_count} have Read/Write enabled, keeping an extra CPU copy). They are not duplicate loads of one asset; they are loaded but unused."
+            ),
+            evidence,
+            fix_steps_zh,
+            fix_steps_en,
+            drilldown_commands: vec!["backtrace".to_string()],
+            primary_node_id: bundle_only.first().map(|g| g.bundle_node_id),
         });
     }
 

@@ -1076,6 +1076,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "unity-bdwgc-tracker"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "byteorder",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "unity-profiler"
 version = "0.2.0"
 dependencies = [
@@ -1091,6 +1102,7 @@ dependencies = [
  "serde_json",
  "unity-analysis",
  "unity-asset-tracker",
+ "unity-bdwgc-tracker",
  "unity-snap-format",
 ]
 

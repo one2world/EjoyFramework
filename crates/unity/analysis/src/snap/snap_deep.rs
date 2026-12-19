@@ -789,6 +789,18 @@ pub struct MemoryWasteReport {
     pub sparse_collections: Vec<SparseCollectionEntry>,
     pub empty_arrays: Vec<EmptyArrayGroup>,
     pub readable_assets: Vec<ReadableAssetWasteItem>,
+    /// Loaded assets referenced only by their AssetBundle (loaded but unused at capture time)
+    #[serde(default)]
+    pub bundle_only_assets_bytes: u64,
+    #[serde(default)]
+    pub bundle_only_assets_count: usize,
+    #[serde(default)]
+    pub bundle_only_groups: Vec<crate::unity_views::BundleOnlyAssetGroup>,
+    /// Same-name groups NOT counted as duplicates (same single bundle siblings / per-owner names)
+    #[serde(default)]
+    pub excluded_same_name_groups_count: usize,
+    #[serde(default)]
+    pub excluded_same_name_objects_count: usize,
 }
 
 fn read_i32_field_at(slice: &[u8], off: usize) -> Option<i32> {
@@ -1004,6 +1016,17 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
             dup_redundant_ids.insert(iid);
         }
     }
+    let bundle_only_groups = snap.bundle_only_assets();
+    let bundle_only_assets_bytes: u64 = bundle_only_groups.iter().map(|g| g.total_bytes).sum();
+    let bundle_only_assets_count: usize = bundle_only_groups.iter().map(|g| g.asset_count).sum();
+    for g in &bundle_only_groups {
+        for &iid in &g.instance_ids {
+            dup_redundant_ids.insert(iid);
+        }
+    }
+    let excluded_groups = snap.excluded_same_name_groups();
+    let excluded_same_name_groups_count = excluded_groups.len();
+    let excluded_same_name_objects_count: usize = excluded_groups.iter().map(|g| g.count).sum();
 
     let mut readable_assets = Vec::new();
     let mut total_readable_all_count = 0usize;
@@ -1073,6 +1096,7 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
         .saturating_add(empty_arrays_wasted_bytes)
         .saturating_add(readable_assets_wasted_bytes)
         .saturating_add(duplicate_assets_wasted_bytes)
+        .saturating_add(bundle_only_assets_bytes)
         .saturating_add(leaked_shells_retained_bytes);
 
     MemoryWasteReport {
@@ -1091,6 +1115,17 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
         sparse_collections,
         empty_arrays,
         readable_assets,
+        bundle_only_assets_bytes,
+        bundle_only_assets_count,
+        bundle_only_groups: bundle_only_groups
+            .into_iter()
+            .map(|mut g| {
+                g.instance_ids.clear();
+                g
+            })
+            .collect(),
+        excluded_same_name_groups_count,
+        excluded_same_name_objects_count,
     }
 }
 
