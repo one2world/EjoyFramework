@@ -62,6 +62,12 @@ try {
   await wait("document.querySelectorAll('.cpu-stamp.pass').length>0 && document.querySelectorAll('.cpu-stamp.fail').length>0","independent budget stamps");
   await wait("!document.querySelector('#cvFrameHist,#cpuMarkerTableBox')","old histogram and table removed");
   assert.equal(await evalJs("document.querySelector('[data-frame-field=count]').value"),"118");
+  await wait("!document.querySelector('#cpuBudgetDetails').open && document.querySelector('#cpuBudgetDetails table').getClientRects().length === 0","budget metrics collapsed on entry");
+  await click("#cpuBudgetDetails summary");
+  await wait("document.querySelector('#cpuBudgetDetails').open && document.querySelector('#cpuBudgetDetails table').getClientRects().length > 0","budget metrics shown on expand");
+  await capture("02b-CPU-预算已展开","#cpuBudgetDetails");
+  await click("#cpuBudgetDetails summary");
+  await wait("!document.querySelector('#cpuBudgetDetails').open","budget metrics close on second click");
   await capture("02-CPU-详情预算与时间轴");
   const edit=(field,n)=>evalJs(`(()=>{const e=document.querySelector('[data-frame-field=${field}]');e.value=${q(String(n))};e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()`);
   await edit("count",119);

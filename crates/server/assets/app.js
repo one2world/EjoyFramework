@@ -317,6 +317,7 @@ function resetArtifactLocalState(mod) {
       detailViewport: null,
       markerId: null,
       fullTimelineScale: false,
+      budgetExpanded: false,
       threadFilter: "",
       categoryFilter: "",
       parentFilter: "",
@@ -509,7 +510,15 @@ async function navigateCpu(view, { id, frames = "", marker = "", metric = "" } =
   await renderApp();
   if (metric && view === "analyze") {
     const target = [...document.querySelectorAll("[data-cpu-budget-metric]")].find(el => el.dataset.cpuBudgetMetric === metric);
-    if (target) { target.classList.add("cpu-metric-focus"); target.scrollIntoView({block:"nearest"}); }
+    if (target) {
+      const section = target.closest("#cpuBudgetDetails");
+      if (section) {
+        STATE.raw.budgetExpanded = true;
+        section.open = true;
+      }
+      target.classList.add("cpu-metric-focus");
+      target.scrollIntoView({block:"nearest"});
+    }
   }
 }
 
@@ -940,7 +949,7 @@ async function renderRawAnalyzeView(container, artId) {
   cpuDetailBandPaint=null;
   if (cpuDetailData.id!==artId) {
     Object.assign(cpuDetailData,{id:artId,full:null,report:null,budget:null,threads:[],markers:[]});
-    rs.focusFrame=null; rs.detailViewport=null; rs.detailThread=null; rs.markerId=null; rs.markerThread=null; rs.detailInspect=null;
+    rs.focusFrame=null; rs.detailViewport=null; rs.detailThread=null; rs.markerId=null; rs.markerThread=null; rs.detailInspect=null; rs.budgetExpanded=false;
   }
   const query = cpuDetailQuery(artId, rs.frameRange);
   const [full,res,budget,threads] = await Promise.all([
@@ -998,8 +1007,8 @@ async function renderRawAnalyzeView(container, artId) {
       </div>
       <canvas id="cvFrameTimeline" class="viz" height="155"></canvas>
     </div>
-    ${metrics.length ? `<div class="panel"><h3 class="panel-title">${t("预算明细","Budget metrics")}</h3><p>${esc([budget?.platform,budget?.device_model,budget?.tier,budget?.match_source].filter(Boolean).join(" · "))}</p>
-      <div class="scroll-box"><table class="data"><thead><tr><th>${t("指标","Metric")}</th><th>${t("口径","Statistic")}</th><th>${t("实测","Actual")}</th><th>${t("预算","Budget")}</th><th>${t("超出量","Over target")}</th><th>${t("结果","Status")}</th></tr></thead><tbody>${metrics.map(m=>`<tr${metricAttr(m)}><td>${esc(m.label)}</td><td>${esc(m.stat)}</td><td>${fmt(m.value)} ${esc(m.unit)}</td><td>${esc(cpuBudgetText(m))}</td><td>${esc(budgetDelta(m))}</td><td>${cpuStatusStamp(m)}</td></tr>`).join("")}</tbody></table></div></div>`:""}
+    ${metrics.length ? `<details class="panel" id="cpuBudgetDetails"${rs.budgetExpanded ? " open" : ""}><summary class="panel-title">${t("预算明细","Budget metrics")}</summary><p>${esc([budget?.platform,budget?.device_model,budget?.tier,budget?.match_source].filter(Boolean).join(" · "))}</p>
+      <div class="scroll-box"><table class="data"><thead><tr><th>${t("指标","Metric")}</th><th>${t("口径","Statistic")}</th><th>${t("实测","Actual")}</th><th>${t("预算","Budget")}</th><th>${t("超出量","Over target")}</th><th>${t("结果","Status")}</th></tr></thead><tbody>${metrics.map(m=>`<tr${metricAttr(m)}><td>${esc(m.label)}</td><td>${esc(m.stat)}</td><td>${fmt(m.value)} ${esc(m.unit)}</td><td>${esc(cpuBudgetText(m))}</td><td>${esc(budgetDelta(m))}</td><td>${cpuStatusStamp(m)}</td></tr>`).join("")}</tbody></table></div></details>`:""}
     <div class="panel" id="cpuFlamePanel">
       <div class="panel-hdr"><div class="subtabs" id="cpuFlameSubtabs">
         <button type="button" data-fm="left_heavy" class="${rsIsFlame?"active":""}">${t("聚合火焰图","Aggregated Flamegraph")}</button>
@@ -1057,6 +1066,10 @@ async function renderRawAnalyzeView(container, artId) {
       </div>
     </div>
   `;
+  const budgetDetails = container.querySelector("#cpuBudgetDetails");
+  budgetDetails?.addEventListener("toggle", () => {
+    if (budgetDetails.isConnected) rs.budgetExpanded = budgetDetails.open;
+  });
   bindCpuDetailControls(ctx);
   await Promise.all([renderCpuFlameSubView(artId),renderCpuMarkerSeries(ctx)]);
 }

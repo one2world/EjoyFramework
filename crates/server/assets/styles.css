@@ -287,6 +287,9 @@ code { background: #090e1a; padding: 2px 5px; border-radius: 4px; color: #7dd3fc
 .cpu-legend-item::before { content:""; display:inline-block; width:12px; border-top:2px solid currentColor; vertical-align:middle; margin-right:5px; }
 .cpu-legend-budget { border-bottom:1px dashed currentColor; }
 
+#cpuBudgetDetails > summary {cursor:pointer}
+#cpuBudgetDetails:not([open]) > :not(summary) {display:none}
+
 /* CPU detail budget stamps; text keeps status discernible without color. */
 .cpu-core .kpi {position:relative;padding-top:31px}
 .cpu-core .cpu-stamp {position:absolute;top:6px;right:8px}

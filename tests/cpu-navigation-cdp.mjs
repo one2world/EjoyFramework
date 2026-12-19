@@ -117,6 +117,18 @@ try {
   await check('trend point leads to original capture and metric',`STATE.raw.view==="analyze" && STATE.raw.activeId===${js(b.artifact_id)} && !!STATE.raw.navigationMetric && !!document.querySelector("#rawBody .kpis")`);
   await evalJs('returnCpu()');
   await check('detail returns to original trend',`STATE.raw.view==="trend" && !!document.querySelector(${js(point)})`);
+  await evalJs(`(() => {
+    const picker = document.querySelector('#cpuTrendMetric');
+    picker.value = [...picker.options].find(o => JSON.parse(o.value)[0] === 'frame_time').value;
+    picker.dispatchEvent(new Event('change'));
+    const rowOnly = [...document.querySelectorAll(${js(point)})].find(el => JSON.parse(el.dataset.cpuStat)[1] !== 'p95');
+    rowOnly.dispatchEvent(new MouseEvent('click', {bubbles:true}));
+  })()`);
+  await check('trend deep-dive expands and highlights its budget row',
+    "document.querySelector('#cpuBudgetDetails[open] tr.cpu-metric-focus')?.getClientRects().length > 0");
+  await evalJs('returnCpu()');
+  await check('detail returns to the selected frame-time trend',
+    'STATE.raw.view==="trend" && JSON.parse(document.querySelector("#cpuTrendMetric").value)[0]==="frame_time"');
   await evalJs('returnCpu()');
   await check('trend returns to filters and exclusions',`STATE.raw.view==="archive" && cpuNavigation.filters.platform.includes(${js(first.platform)}) && cpuNavigation.excluded.includes(${js(a.artifact_id)})`);
   await click(`[data-cpu-compare=${js(a.artifact_id)}]`);
