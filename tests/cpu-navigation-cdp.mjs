@@ -1,7 +1,7 @@
 // Node 22+, running local Unity Profiler and a disposable Chrome with CDP enabled.
 // UPROF_WEB=http://127.0.0.1:PORT UPROF_CDP=http://127.0.0.1:PORT node tests/cpu-navigation-cdp.mjs
 // The isolated test repo needs two available .raw records of a common platform/tier,
-// with a configured FPS limit. UPROF_SHOTS is an optional screenshot output directory.
+// with a configured FPS limit and a measured module budget. UPROF_SHOTS is an optional screenshot output directory.
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -119,16 +119,24 @@ try {
   await check('detail returns to original trend',`STATE.raw.view==="trend" && !!document.querySelector(${js(point)})`);
   await evalJs(`(() => {
     const picker = document.querySelector('#cpuTrendMetric');
-    picker.value = [...picker.options].find(o => JSON.parse(o.value)[0] === 'frame_time').value;
-    picker.dispatchEvent(new Event('change'));
-    const rowOnly = [...document.querySelectorAll(${js(point)})].find(el => JSON.parse(el.dataset.cpuStat)[1] !== 'p95');
-    rowOnly.dispatchEvent(new MouseEvent('click', {bubbles:true}));
+    const modules = [...picker.options].filter(o => !['fps','frame_time','health'].includes(JSON.parse(o.value)[0]));
+    for (const module of modules) {
+      const activePicker = document.querySelector('#cpuTrendMetric');
+      activePicker.value = module.value;
+      activePicker.dispatchEvent(new Event('change'));
+      const rowOnly = [...document.querySelectorAll(${js(point)})].find(el => JSON.parse(el.dataset.cpuStat)[1] === 'mean');
+      if (rowOnly) {
+        rowOnly.dispatchEvent(new MouseEvent('click', {bubbles:true}));
+        return;
+      }
+    }
+    throw Error("Fixture needs a measured module budget");
   })()`);
   await check('trend deep-dive expands and highlights its budget row',
     "document.querySelector('#cpuBudgetDetails[open] tr.cpu-metric-focus')?.getClientRects().length > 0");
   await evalJs('returnCpu()');
-  await check('detail returns to the selected frame-time trend',
-    'STATE.raw.view==="trend" && JSON.parse(document.querySelector("#cpuTrendMetric").value)[0]==="frame_time"');
+  await check('detail returns to the selected module trend',
+    'STATE.raw.view==="trend" && !["fps","frame_time","health"].includes(JSON.parse(document.querySelector("#cpuTrendMetric").value)[0])');
   await evalJs('returnCpu()');
   await check('trend returns to filters and exclusions',`STATE.raw.view==="archive" && cpuNavigation.filters.platform.includes(${js(first.platform)}) && cpuNavigation.excluded.includes(${js(a.artifact_id)})`);
   await click(`[data-cpu-compare=${js(a.artifact_id)}]`);

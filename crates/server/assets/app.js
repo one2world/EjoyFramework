@@ -771,7 +771,9 @@ function renderCpuTrend(body) {
     if (!keys.has(pickerKey(m))) keys.set(pickerKey(m),new Map());
     keys.get(pickerKey(m)).set(m.stat,m);
   }
-  for (const a of records) for (const m of a.metrics || []) insert(m);
+  for (const a of records) for (const m of a.metrics || []) {
+    if (m.id !== "frame_time" || m.stat === "mean") insert(m);
+  }
   insert({id:"health",stat:"score",label:t("健康分","Health score"),unit:""});
   const metricKeys = [...keys.entries()];
   const order = id => id==="health"?0:id==="fps"?1:id==="frame_time"?2:3;
@@ -970,7 +972,8 @@ async function renderRawAnalyzeView(container, artId) {
   const reference=target?1000/target:null;
   const metrics=budget?.metrics||[];
   const findMetric=(id,stat)=>metrics.find(m=>m.id===id&&(!stat||m.stat===stat));
-  const fps=findMetric("fps","mean")||findMetric("fps"), p95=findMetric("frame_time","p95");
+  const fps=findMetric("fps","mean")||findMetric("fps"), frameMean=findMetric("frame_time","mean");
+  const budgetRows=metrics.filter(m=>m.stat==="mean"&&m.budget!=null);
   const metricAttr=m=>m ? ' data-cpu-budget-metric="'+esc(JSON.stringify([m.id,m.stat,m.unit]))+'"' : '';
   const line=m=>m?.budget!=null?t("预算 ","Budget ")+cpuBudgetText(m)+" "+m.unit:t("未匹配指标预算","No metric budget");
   const ctx={id:artId, report, threads, selected,timeline,reference};
@@ -990,8 +993,8 @@ async function renderRawAnalyzeView(container, artId) {
     <div class="kpis cpu-core">
       <div class="kpi"><div class="lbl">${t("健康分","Health score")}</div><div class="val">—</div><div class="sub">${t("评分规则待确认","Scoring not configured")}</div></div>
       <div class="kpi"${metricAttr(fps)}>${cpuStatusStamp(fps)}<div class="lbl">Avg FPS</div><div class="val">${fmt(d.avg_fps)}</div><div class="sub">${target!=null ? t("目标 ","Target ")+target+" FPS" : line(fps)}</div></div>
-      <div class="kpi"${metricAttr(p95)}>${cpuStatusStamp(p95)}<div class="lbl">P95 / P99</div><div class="val">${fmt(d.p95_ms)} / ${fmt(d.p99_ms)} ms</div><div class="sub">${line(p95)}</div></div>
-      <div class="kpi"><div class="lbl">${t("平均 / 最慢帧","Mean / slowest")}</div><div class="val">${fmt(d.mean_ms)} / ${fmt(d.max_ms)} ms</div><button type="button" class="chip" data-cpu-spike>${t("定位最慢帧","Locate slowest frame")} #${d.max_frame_index}</button></div>
+      <div class="kpi"${metricAttr(frameMean)}>${cpuStatusStamp(frameMean)}<div class="lbl">${t("平均帧耗时","Mean frame time")}</div><div class="val">${fmt(d.mean_ms)} ms</div><div class="sub">${line(frameMean)}</div></div>
+      <div class="kpi"><div class="lbl">${t("慢帧诊断","Slow-frame diagnostics")}</div><div class="val">${fmt(d.p95_ms)} / ${fmt(d.max_ms)} ms</div><div class="sub">${t("P95 / 最慢帧 · 不参与预算","P95 / slowest · diagnostics only")}</div><button type="button" class="chip" data-cpu-spike>${t("定位最慢帧","Locate slowest frame")} #${d.max_frame_index}</button></div>
       <div class="kpi"><div class="lbl">${t("卡顿 / 大卡顿","Jank / Big Jank")}</div><div class="val">${d.jank_count} / ${d.big_jank_count}</div><div class="sub">${d.frame_count} ${t("有效帧","valid frames")}</div></div>
     </div>
     <div class="panel">
@@ -1007,8 +1010,8 @@ async function renderRawAnalyzeView(container, artId) {
       </div>
       <canvas id="cvFrameTimeline" class="viz" height="155"></canvas>
     </div>
-    ${metrics.length ? `<details class="panel" id="cpuBudgetDetails"${rs.budgetExpanded ? " open" : ""}><summary class="panel-title">${t("预算明细","Budget metrics")}</summary><p>${esc([budget?.platform,budget?.device_model,budget?.tier,budget?.match_source].filter(Boolean).join(" · "))}</p>
-      <div class="scroll-box"><table class="data"><thead><tr><th>${t("指标","Metric")}</th><th>${t("口径","Statistic")}</th><th>${t("实测","Actual")}</th><th>${t("预算","Budget")}</th><th>${t("超出量","Over target")}</th><th>${t("结果","Status")}</th></tr></thead><tbody>${metrics.map(m=>`<tr${metricAttr(m)}><td>${esc(m.label)}</td><td>${esc(m.stat)}</td><td>${fmt(m.value)} ${esc(m.unit)}</td><td>${esc(cpuBudgetText(m))}</td><td>${esc(budgetDelta(m))}</td><td>${cpuStatusStamp(m)}</td></tr>`).join("")}</tbody></table></div></details>`:""}
+    ${budgetRows.length ? `<details class="panel" id="cpuBudgetDetails"${rs.budgetExpanded ? " open" : ""}><summary class="panel-title">${t("预算明细","Budget metrics")}</summary><p>${esc([budget?.platform,budget?.device_model,budget?.tier,budget?.match_source].filter(Boolean).join(" · "))}</p>
+      <div class="scroll-box"><table class="data"><thead><tr><th>${t("指标","Metric")}</th><th>${t("口径","Statistic")}</th><th>${t("实测","Actual")}</th><th>${t("预算","Budget")}</th><th>${t("超出量","Over target")}</th><th>${t("结果","Status")}</th></tr></thead><tbody>${budgetRows.map(m=>`<tr${metricAttr(m)}><td>${esc(m.label)}</td><td>${t("帧平均","Per-frame mean")}</td><td>${fmt(m.value)} ${esc(m.unit)}</td><td>${esc(cpuBudgetText(m))}</td><td>${esc(budgetDelta(m))}</td><td>${cpuStatusStamp(m)}</td></tr>`).join("")}</tbody></table></div></details>`:""}
     <div class="panel" id="cpuFlamePanel">
       <div class="panel-hdr"><div class="subtabs" id="cpuFlameSubtabs">
         <button type="button" data-fm="left_heavy" class="${rsIsFlame?"active":""}">${t("聚合火焰图","Aggregated Flamegraph")}</button>

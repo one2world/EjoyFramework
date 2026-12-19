@@ -65,6 +65,7 @@ pub struct DeviceBudget {
 #[serde(deny_unknown_fields)]
 pub struct MetricLimit {
     pub metric: String,
+    #[serde(default = "mean_stat")]
     pub stat: Statistic,
     pub op: LimitOp,
     pub value: f64,
@@ -74,9 +75,7 @@ pub struct MetricLimit {
 #[serde(rename_all = "snake_case")]
 pub enum Statistic { Min, Max, Mean, P95 }
 
-impl Statistic {
-    const ALL: [Self; 4] = [Self::Min, Self::Max, Self::Mean, Self::P95];
-}
+fn mean_stat() -> Statistic { Statistic::Mean }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,11 +87,11 @@ pub struct ModuleMetric {
     pub id: String,
     pub label: String,
     pub markers: Vec<MarkerRule>,
-    #[serde(default = "all_stats")]
+    #[serde(default = "mean_stats")]
     pub stats: Vec<Statistic>,
 }
 
-fn all_stats() -> Vec<Statistic> { Statistic::ALL.into() }
+fn mean_stats() -> Vec<Statistic> { vec![Statistic::Mean] }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -252,9 +251,11 @@ impl CpuBudgetConfig {
                 }
                 let mut seen = BTreeSet::new();
                 for limit in &budget.limits {
+                    if limit.stat != Statistic::Mean {
+                        bail!("{project}: only per-frame mean is budgetable for {}; remove the non-mean limit rather than reusing its threshold", limit.metric);
+                    }
                     if !known.contains(limit.metric.as_str()) || !limit.value.is_finite() || limit.value < 0.0
-                        || (limit.metric == "fps" && limit.stat != Statistic::Mean)
-                        || !seen.insert((&limit.metric, limit.stat)) {
+                        || !seen.insert(&limit.metric) {
                         bail!("{project}: invalid or repeated limit for {}", limit.metric);
                     }
                 }
@@ -329,8 +330,16 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
 
 impl DeviceMatch {
     pub fn metric(&self, id: &str, label: &str, unit: &'static str, stat: Statistic, value: Option<f64>, pending: bool) -> BudgetMetric {
-        let limit = self.limits.iter().find(|l| l.metric == id && l.stat == stat).map(|l| (l.op, l.value))
-            .or_else(|| (id == "fps" && stat == Statistic::Mean).then(|| self.target_fps.map(|v| (LimitOp::Gte, v))).flatten());
+        let limit = if stat == Statistic::Mean {
+            self.limits.iter().find(|l| l.metric == id && l.stat == stat).map(|l| (l.op, l.value))
+                .or_else(|| match id {
+                    "fps" => self.target_fps.map(|v| (LimitOp::Gte, v)),
+                    "frame_time" => self.target_fps.map(|v| (LimitOp::Lte, 1000.0 / v)),
+                    _ => None,
+                })
+        } else {
+            None
+        };
         let status = match (pending, value, limit) {
             (true, _, _) => MetricStatus::Pending,
             (_, None, _) => MetricStatus::InsufficientData,
@@ -502,7 +511,9 @@ pub fn render_module_metrics(project: Option<&ProjectConfig>, device: &DeviceMat
     let epoch = rule_version(Some(project));
     project.metrics.iter().flat_map(|m| {
         let stored = records.and_then(|r| r.get(&m.id)).filter(|s| s.rule_version == epoch);
-        m.stats.iter().map(move |&stat| {
+        let stats = std::iter::once(Statistic::Mean)
+            .chain(m.stats.iter().copied().filter(|&stat| stat != Statistic::Mean));
+        stats.map(move |stat| {
             let value = stored.filter(|s| s.complete_frames == s.frame_count).and_then(|s| s.values.get(stat));
             let mut metric = device.metric(&m.id, &m.label, "ms", stat, value, stored.is_none());
             if let Some(s) = stored {
@@ -578,7 +589,7 @@ mod tests {
                 {"platform":"Android","model":"X","tier":"high"}],
             "hardware":[{"platform":"Android","soc":"chip","tier":"medium"},{"platform":"Windows","cpu":"desktop","tier":"high"}],
             "record_devices":{"manual":{"model":"X","soc":"chip"},"soc":{"soc":"chip"},"win":{"cpu":"desktop"},"override":{"tier":"extreme"}},
-            "tiers":{"low":{"target_fps":60,"limits":[{"metric":"frame_time","stat":"p95","op":"lte","value":34}]}},
+            "tiers":{"low":{"target_fps":60,"limits":[{"metric":"frame_time","op":"lte","value":34}]}},
             "metrics":[{"id":"a","label":"Module A","markers":[{"name":"A","thread":"main"}]},
                 {"id":"b","label":"Module B","markers":[{"name":"B","thread":"main"}]}]
         }}}"#)
@@ -677,7 +688,10 @@ mod tests {
         let d = resolve_device(Some(p),"IPhonePlayer","none",Some(&raw));
         assert_eq!((d.tier.as_deref(),d.match_source,d.target_fps),(Some("low"),"exact_model",Some(30.0)));
         assert_eq!(d.metric("fps","FPS","fps",Statistic::Mean,Some(30.0),false).status, MetricStatus::Pass);
-        assert_eq!(d.metric("frame_time","Frame Time","ms",Statistic::P95,Some(35.0),false).status, MetricStatus::Fail);
+        assert_eq!(d.metric("frame_time","Frame Time","ms",Statistic::Mean,Some(35.0),false).status, MetricStatus::Fail);
+        let p95 = d.metric("frame_time","Frame Time","ms",Statistic::P95,Some(100.0),false);
+        assert_eq!(p95.status, MetricStatus::NotEvaluated);
+        assert_eq!(p95.budget, None);
         assert_eq!(resolve_device(Some(p),"Android","manual",None).tier.as_deref(),Some("high"));
         assert_eq!(resolve_device(Some(p),"Android","soc",None).tier.as_deref(),Some("medium"));
         assert_eq!(resolve_device(Some(p),"WindowsPlayer","win",None).tier.as_deref(),Some("high"));
@@ -686,6 +700,33 @@ mod tests {
         let duplicate = p.models[0].clone();
         p.models.push(duplicate);
         assert_eq!(resolve_device(Some(p),"iOS","none",Some(&raw)).match_source,"conflict");
+    }
+
+    #[test]
+    fn non_mean_limits_are_rejected_instead_of_converting_their_thresholds() {
+        for stat in ["min", "max", "p95", "median"] {
+            let rules = serde_json::json!({"projects":{"Game":{"tiers":{"low":{
+                "limits":[{"metric":"frame_time","stat":stat,"op":"lte","value":34}]
+            }}}}});
+            assert!(CpuBudgetConfig::from_bytes(rules.to_string().as_bytes()).is_err(), "{stat}");
+        }
+    }
+
+    #[test]
+    fn target_fps_supplies_one_average_frame_time_threshold() {
+        let c = config(r#"{"projects":{"Game":{"models":[{"platform":"iOS","model":"Phone","tier":"low"}],
+            "tiers":{"low":{"target_fps":30}}}}}"#);
+        let d = resolve_device(c.projects.get("Game"), "iOS", "none",
+            Some(&RawDeviceIdentity { model: Some("Phone".into()), ..Default::default() }));
+        let mean = d.metric("frame_time", "Frame Time", "ms", Statistic::Mean, Some(33.26), false);
+        assert_eq!(mean.budget, Some(1000.0/30.0));
+        assert_eq!(mean.status, MetricStatus::Pass);
+        for stat in [Statistic::P95, Statistic::Min, Statistic::Max] {
+            let observed = d.metric("frame_time", "Frame Time", "ms", stat, Some(1000.0), false);
+            assert_eq!(observed.value, Some(1000.0));
+            assert_eq!(observed.budget, None);
+            assert_eq!(observed.status, MetricStatus::NotEvaluated);
+        }
     }
 
     #[test]

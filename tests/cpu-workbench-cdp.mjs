@@ -65,6 +65,8 @@ try {
   await wait("!document.querySelector('#cpuBudgetDetails').open && document.querySelector('#cpuBudgetDetails table').getClientRects().length === 0","budget metrics collapsed on entry");
   await click("#cpuBudgetDetails summary");
   await wait("document.querySelector('#cpuBudgetDetails').open && document.querySelector('#cpuBudgetDetails table').getClientRects().length > 0","budget metrics shown on expand");
+  await wait("Array.from(document.querySelectorAll('#cpuBudgetDetails tbody tr')).every(row=>JSON.parse(row.dataset.cpuBudgetMetric)[1]==='mean') && !Array.from(document.querySelectorAll('.cpu-core .kpi')).find(card=>card.innerText.includes('P95 /')).querySelector('.cpu-stamp')","only per-frame mean is rated and slow-frame diagnostics have no stamp");
+  assert.ok(result.metrics.filter(m=>m.stat!=="mean").every(m=>m.budget==null));
   await capture("02b-CPU-预算已展开","#cpuBudgetDetails");
   await click("#cpuBudgetDetails summary");
   await wait("!document.querySelector('#cpuBudgetDetails').open","budget metrics close on second click");
