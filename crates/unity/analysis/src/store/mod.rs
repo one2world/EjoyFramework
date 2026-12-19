@@ -1,3 +1,4 @@
+use crate::cpu::budget::{CpuBudgetConfig, CpuBudgetSummary, ProjectConfig};
 use crate::cpu_analysis::{analyze_cpu_deep, CpuQueryFilter};
 use crate::object_memory::ObjectMemorySnapshot;
 use crate::profiler::CpuProfileSession;
@@ -105,6 +106,8 @@ pub struct IngestMetaInput {
     pub git_commit: Option<String>,
     pub scene: Option<String>,
     pub device_model: Option<String>,
+    #[serde(default)]
+    pub captured_at_utc: Option<DateTime<Utc>>,
     pub tags: Vec<String>,
     pub notes: Option<String>,
     pub pinned_baseline: bool,
@@ -149,6 +152,10 @@ pub struct OmemTier1Metrics {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RawTier1Metrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at_utc: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_budget: Option<CpuBudgetSummary>,
     pub frame_count: usize,
     pub total_duration_ms: f64,
     pub avg_fps: f64,
@@ -243,6 +250,16 @@ pub fn extract_artifact_summary(
     session_id: String,
     filename: &str,
     bytes: &[u8],
+) -> Result<ArtifactSummary> {
+    extract_artifact_summary_with_budget(artifact_id, session_id, filename, bytes, None)
+}
+
+fn extract_artifact_summary_with_budget(
+    artifact_id: String,
+    session_id: String,
+    filename: &str,
+    bytes: &[u8],
+    cpu_budget: Option<&ProjectConfig>,
 ) -> Result<ArtifactSummary> {
     let ext = Path::new(filename)
         .extension()
@@ -391,6 +408,8 @@ pub fn extract_artifact_summary(
                 platform: sess.header.platform_name.clone(),
                 health_score: legacy.health_score,
                 payload: ArtifactSummaryPayload::Raw(RawTier1Metrics {
+                    captured_at_utc: None,
+                    cpu_budget: Some(CpuBudgetSummary::from_session(&sess, cpu_budget)),
                     frame_count: d.frame_count,
                     total_duration_ms: d.total_duration_ms,
                     avg_fps: d.avg_fps,
@@ -483,16 +502,26 @@ impl UmpRepository {
             .to_lowercase();
         let artifact_id = format!("a_{}_{}", &sha[..10], ext);
 
-        let mut summary = extract_artifact_summary(
+        // Reuse the RAW session already being parsed for ingestion. Listing/trends
+        // never reload the original; historical captures require explicit reindex.
+        let project_name = meta.project.as_deref().map(str::trim).filter(|p| !p.is_empty())
+            .unwrap_or("UnityProject");
+        let cpu_config = if ext == "raw" { CpuBudgetConfig::load(&self.root_dir)? } else { CpuBudgetConfig::default() };
+        let mut summary = extract_artifact_summary_with_budget(
             artifact_id.clone(),
             session_id.clone(),
             original_filename,
             bytes,
+            cpu_config.projects.get(project_name),
         )?;
         if let Some(ref p) = meta.project {
             if !p.trim().is_empty() {
                 summary.project = p.trim().to_string();
             }
+        }
+
+        if let ArtifactSummaryPayload::Raw(raw) = &mut summary.payload {
+            raw.captured_at_utc = meta.captured_at_utc;
         }
 
         // Persist Tier-1 lightweight summary JSON
@@ -758,6 +787,30 @@ impl UmpRepository {
         let txt = fs::read_to_string(&path)
             .with_context(|| format!("Summary file {} not found", path.display()))?;
         Ok(serde_json::from_str(&txt)?)
+    }
+
+    /// Recompute a historical RAW budget summary only on explicit request.
+    pub fn reindex_cpu_budget(&self, artifact_id: &str) -> Result<()> {
+        let (session, art) = self.find_artifact_session(artifact_id)?;
+        let mut summary = self.load_summary(&art.summary_rel_path)?;
+        let ArtifactSummaryPayload::Raw(raw) = &mut summary.payload else {
+            bail!("Budget reindex requires a RAW artifact");
+        };
+        let (_, blob) = self.resolve_artifact_blob(artifact_id)?;
+        let parsed = CpuProfileSession::load_file(&blob)?;
+        let config = CpuBudgetConfig::load(&self.root_dir)?;
+        raw.cpu_budget = Some(CpuBudgetSummary::from_session(&parsed, config.projects.get(&session.project)));
+        let dest = self.root_dir.join(&art.summary_rel_path);
+        // Temp file in the same directory, unique even under concurrent HTTP requests.
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dest.with_extension(format!("cpu-budget.{}.{nonce}.tmp", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(&summary)?;
+        if let Err(err) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, &dest)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        Ok(())
     }
 
     /// Resolves the physical path to a Tier-2 raw capture file given `(session_id, artifact_id)` or `artifact_id`.

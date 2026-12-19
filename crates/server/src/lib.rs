@@ -1,3 +1,5 @@
+mod cpu_budget_api;
+
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -11,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use unity_analysis::cpu_analysis::{
-    analyze_cpu_deep, build_sandwich_view, build_timeline_swimlanes, CpuQueryFilter,
+    analyze_cpu_deep, build_sandwich_view_scoped, build_timeline_swimlanes, detail_flame,
+    detail_marker_series, detail_path_metadata, detail_sample_metadata, detail_threads, CpuQueryFilter,
 };
 use unity_analysis::diff::compare_snapshots;
 use unity_analysis::export::build_treemap_data;
@@ -586,6 +589,13 @@ fn json_ok<T: Serialize>(val: &T) -> Result<(&'static str, Vec<u8>)> {
     Ok(("application/json; charset=utf-8", serde_json::to_vec(val)?))
 }
 
+fn parse_cpu_detail_param<T: std::str::FromStr>(
+    q: &HashMap<String, String>, key: &str,
+) -> Result<T> {
+    q.get(key).ok_or_else(|| anyhow!("Missing ?{key}="))?.parse::<T>()
+        .map_err(|_| anyhow!("Invalid {key}"))
+}
+
 fn build_cpu_filter_from_query(q: &HashMap<String, String>) -> Result<CpuQueryFilter> {
     let mut f = CpuQueryFilter::default();
     if let Some(fr) = q.get("frames").filter(|s| !s.trim().is_empty()) {
@@ -945,6 +955,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 memory_record_mode: u32::from(body.alloc_stacks),
                 ..Default::default()
             };
+            let captured_at = chrono::Utc::now();
             let (desc, bytes) = capture_profiler_from_endpoint(&endpoint, &opts, |_, _, _| {})?;
             let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
             let fname = format!("live_cpu_{ts}.raw");
@@ -957,6 +968,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                     .filter(|s| !s.is_empty())
                     .or_else(|| Some("Live CPU Capture".to_string())),
                 device_model: Some(desc.clone()),
+                captured_at_utc: Some(captured_at),
                 pinned_baseline: body.pinned_baseline,
                 ..Default::default()
             };
@@ -1068,6 +1080,9 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 git_commit: req.query.get("git_commit").cloned().filter(|s| !s.is_empty()),
                 scene: req.query.get("scene").cloned().filter(|s| !s.is_empty()),
                 device_model: req.query.get("device_model").cloned().filter(|s| !s.is_empty()),
+                captured_at_utc: req.query.get("captured_at_utc").map(|s|
+                    chrono::DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&chrono::Utc))
+                ).transpose()?,
                 tags,
                 notes: req.query.get("notes").cloned(),
                 pinned_baseline: req
@@ -1084,6 +1099,23 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         }
 
         // ---------------- Phase ① `.raw` CPU Deep Endpoints ----------------
+        ("GET", "/api/cpu/budget-config") => json_ok(&cpu_budget_api::config(state)?),
+
+        ("GET", "/api/cpu/workbench") => json_ok(&cpu_budget_api::workbench(state)?),
+
+        ("GET", "/api/cpu/budget") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let f = build_cpu_filter_from_query(&req.query)?;
+            json_ok(&cpu_budget_api::detail(state, id, f.frame_start, f.frame_end)?)
+        }
+
+        ("POST", "/api/cpu/reindex") => {
+            #[derive(Deserialize)]
+            struct Request { ids: Vec<String> }
+            let body: Request = serde_json::from_slice(&req.body)?;
+            json_ok(&cpu_budget_api::reindex(state, &body.ids)?)
+        }
+
         ("GET", "/api/cpu/deep") => {
             let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
             let sess = state.load_raw(id)?;
@@ -1120,6 +1152,65 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
             }))
         }
 
+        ("GET", "/api/cpu/threads") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let session = state.load_raw(id)?;
+            json_ok(&json!({"threads": detail_threads(&session)}))
+        }
+
+        ("GET", "/api/cpu/markers") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let session = state.load_raw(id)?;
+            let mut markers: Vec<_> = session.markers.values().collect();
+            markers.sort_unstable_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+            let out: Vec<_> = markers.iter().map(|m| json!({"id":m.id,"name":m.name})).collect();
+            json_ok(&json!({"markers": out}))
+        }
+
+        ("GET", "/api/cpu/flame") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let session = state.load_raw(id)?;
+            let mut filter = build_cpu_filter_from_query(&req.query)?;
+            filter.exclude_wait_and_overhead = false;
+            let tid = parse_cpu_detail_param::<u64>(&req.query, "tid")?;
+            let inverted = req.query.get("inverted").is_some_and(|v| v == "1");
+            json_ok(&detail_flame(&session, &filter, tid, inverted))
+        }
+
+        ("GET", "/api/cpu/marker-series") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let session = state.load_raw(id)?;
+            let filter = build_cpu_filter_from_query(&req.query)?;
+            let tid = parse_cpu_detail_param::<u64>(&req.query, "tid")?;
+            let marker = parse_cpu_detail_param::<u32>(&req.query, "marker")?;
+            json_ok(&json!({"points": detail_marker_series(&session,&filter,tid,marker)}))
+        }
+
+        ("GET", "/api/cpu/sample") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let session = state.load_raw(id)?;
+            let tid = parse_cpu_detail_param::<u64>(&req.query, "tid")?;
+            let frame = parse_cpu_detail_param::<u32>(&req.query, "frame")?;
+            let index = parse_cpu_detail_param::<usize>(&req.query, "sample")?;
+            let record = detail_sample_metadata(&session, frame, tid, index)
+                .ok_or_else(|| anyhow!("Sample not found on the specified frame and thread"))?;
+            json_ok(&record)
+        }
+
+        ("GET", "/api/cpu/path-metadata") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let session = state.load_raw(id)?;
+            let filter = build_cpu_filter_from_query(&req.query)?;
+            let tid = parse_cpu_detail_param::<u64>(&req.query, "tid")?;
+            let inverted = req.query.get("inverted").is_some_and(|v| v == "1");
+            let path = req.query.get("path").ok_or_else(|| anyhow!("Missing ?path="))?
+                .split(',').map(str::parse::<u32>).collect::<std::result::Result<Vec<_>,_>>()?;
+            if path.len() > 128 { bail!("Marker path exceeds 128 entries"); }
+            let offset = req.query.get("offset").map_or(Ok(0), |v| v.parse::<usize>())?;
+            let limit = req.query.get("limit").map_or(Ok(100), |v| v.parse::<usize>())?.clamp(1,500);
+            json_ok(&detail_path_metadata(&session, &filter, tid, &path, inverted, offset, limit))
+        }
+
         ("GET", "/api/cpu/swimlanes") => {
             let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
             let sess = state.load_raw(id)?;
@@ -1143,7 +1234,9 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 .ok_or_else(|| anyhow!("Missing ?focus=<marker>"))?;
             let sess = state.load_raw(id)?;
             let filter = build_cpu_filter_from_query(&req.query)?;
-            let rep = build_sandwich_view(&sess, &filter, focus);
+            let thread = req.query.get("tid").map(|v| v.parse::<u64>()).transpose()?;
+            let marker = req.query.get("marker").map(|v| v.parse::<u32>()).transpose()?;
+            let rep = build_sandwich_view_scoped(&sess, &filter, focus, thread, marker);
             json_ok(&rep)
         }
 

@@ -1,0 +1,712 @@
+//! Project-specific CPU budget and persisted, RAW-independent summary evaluation.
+use super::profiler::{is_marker_wait, is_profiler_overhead_name, CpuProfileSession, ProfilerFrame, ProfilerThread};
+use crate::store::sha256_hex;
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, fs, path::Path};
+
+const ALGORITHM: &str = "exclusive-cpu-self-v2";
+const MAX_DEFINITIONS: usize = 200;
+pub const TIERS: [&str; 4] = ["extreme", "high", "medium", "low"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CpuBudgetConfig {
+    pub projects: BTreeMap<String, ProjectConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectConfig {
+    pub models: Vec<ModelRule>,
+    pub hardware: Vec<HardwareRule>,
+    pub tiers: BTreeMap<String, DeviceBudget>,
+    pub metrics: Vec<ModuleMetric>,
+    pub record_devices: BTreeMap<String, RecordDevice>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordDevice {
+    pub model: Option<String>,
+    pub tier: Option<String>,
+    pub soc: Option<String>,
+    pub cpu: Option<String>,
+    pub captured_at_utc: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRule {
+    pub platform: String,
+    pub model: String,
+    pub tier: String,
+    pub budget: Option<DeviceBudget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HardwareRule {
+    pub platform: String,
+    pub soc: Option<String>,
+    pub cpu: Option<String>,
+    pub tier: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeviceBudget {
+    pub target_fps: Option<f64>,
+    pub limits: Vec<MetricLimit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricLimit {
+    pub metric: String,
+    pub stat: Statistic,
+    pub op: LimitOp,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Statistic { Min, Max, Mean, P95 }
+
+impl Statistic {
+    const ALL: [Self; 4] = [Self::Min, Self::Max, Self::Mean, Self::P95];
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitOp { Lte, Gte }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleMetric {
+    pub id: String,
+    pub label: String,
+    pub markers: Vec<MarkerRule>,
+    #[serde(default = "all_stats")]
+    pub stats: Vec<Statistic>,
+}
+
+fn all_stats() -> Vec<Statistic> { Statistic::ALL.into() }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkerRule {
+    pub name: String,
+    pub thread: Option<String>,
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuBudgetSummary {
+    pub identity: RawDeviceIdentity,
+    pub modules: BTreeMap<String, StoredModule>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RawDeviceIdentity {
+    pub model: Option<String>,
+    pub soc: Option<String>,
+    pub cpu: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredModule {
+    pub rule_version: String,
+    pub values: ModuleStatistics,
+    pub complete_frames: usize,
+    pub frame_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModuleStatistics {
+    min: Option<f64>,
+    max: Option<f64>,
+    mean: Option<f64>,
+    p95: Option<f64>,
+}
+
+impl ModuleStatistics {
+    fn from_values(mut values: Vec<f64>) -> Self {
+        if values.is_empty() { return Self::default(); }
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        values.sort_by(f64::total_cmp);
+        let rank = (values.len() - 1) as f64 * 0.95;
+        let rank_lo = rank.floor() as usize;
+        let rank_hi = rank.ceil() as usize;
+        let p95 = values[rank_lo] + (values[rank_hi] - values[rank_lo]) * rank.fract();
+        Self { min: values.first().copied(), max: values.last().copied(), mean: Some(mean), p95: Some(p95) }
+    }
+
+    pub fn get(&self, stat: Statistic) -> Option<f64> {
+        match stat { Statistic::Min => self.min, Statistic::Max => self.max, Statistic::Mean => self.mean, Statistic::P95 => self.p95 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetricStatus { Pass, Fail, NotEvaluated, InsufficientData, Pending }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BudgetMetric {
+    pub id: String,
+    pub label: String,
+    pub unit: &'static str,
+    pub stat: Statistic,
+    pub value: Option<f64>,
+    pub budget: Option<f64>,
+    pub op: Option<LimitOp>,
+    pub status: MetricStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered_frames: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_frames: Option<usize>,
+    /// Exploratory statistic over available frames, not eligible for a gate or trend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_value: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceMatch {
+    pub platform: String,
+    pub device_model: Option<String>,
+    pub tier: Option<String>,
+    pub match_source: &'static str,
+    pub target_fps: Option<f64>,
+    pub captured_at_utc: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    limits: Vec<MetricLimit>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FrameMetricPoint {
+    pub frame_index: u32,
+    pub value: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModuleFrames {
+    pub id: String,
+    pub values: Vec<FrameMetricPoint>,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize)]
+pub struct Accounting {
+    pub attributed_ms: f64,
+    pub wait_ms: f64,
+    pub unattributed_ms: f64,
+    pub conflict_ms: f64,
+}
+
+impl CpuBudgetConfig {
+    pub fn load(repo_root: &Path) -> Result<Self> {
+        let path = repo_root.join("cpu-budget.json");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
+        };
+        Self::from_bytes(&bytes).with_context(|| format!("invalid CPU budget config {}", path.display()))
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let config: Self = serde_json::from_slice(bytes)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (project, rules) in &self.projects {
+            if project.trim().is_empty() { bail!("empty project name"); }
+            if rules.metrics.len() > MAX_DEFINITIONS { bail!("{project}: too many metric definitions"); }
+            let mut known = BTreeSet::from(["fps", "frame_time"]);
+            for module in &rules.metrics {
+                if module.id.is_empty() || !known.insert(module.id.as_str()) || module.label.trim().is_empty() ||
+                    !module.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
+                    bail!("{project}: invalid or duplicate metric ID {}", module.id);
+                }
+                if module.markers.is_empty() || module.stats.is_empty() || module.markers.iter().any(|r| r.name.trim().is_empty()) {
+                    bail!("{project}: {} must specify markers and statistics", module.id);
+                }
+                if module.stats.iter().collect::<BTreeSet<_>>().len() != module.stats.len() {
+                    bail!("{project}: {} repeats a statistic", module.id);
+                }
+            }
+            let valid_tier = |t: &str| TIERS.contains(&t);
+            if rules.tiers.keys().any(|t| !valid_tier(t))
+                || rules.models.iter().any(|m| !valid_tier(&m.tier) || m.model.trim().is_empty() || m.platform.trim().is_empty())
+                || rules.hardware.iter().any(|h| !valid_tier(&h.tier)
+                    || !matches!((normal_platform(&h.platform).as_str(), h.soc.as_deref(), h.cpu.as_deref()),
+                        ("Android", Some(_), None) | ("Windows", None, Some(_))))
+                || rules.record_devices.values().any(|m| m.tier.as_deref().is_some_and(|t| !valid_tier(t))) {
+                bail!("{project}: invalid tier or hardware matcher");
+            }
+            for budget in rules.tiers.values().chain(rules.models.iter().filter_map(|m| m.budget.as_ref())) {
+                if budget.target_fps.is_some_and(|x| !x.is_finite() || x <= 0.0) {
+                    bail!("{project}: target_fps must be positive");
+                }
+                let mut seen = BTreeSet::new();
+                for limit in &budget.limits {
+                    if !known.contains(limit.metric.as_str()) || !limit.value.is_finite() || limit.value < 0.0
+                        || (limit.metric == "fps" && limit.stat != Statistic::Mean)
+                        || !seen.insert((&limit.metric, limit.stat)) {
+                        bail!("{project}: invalid or repeated limit for {}", limit.metric);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn normal_platform(s: &str) -> String {
+    match s {
+        "IPhonePlayer" | "iOS" | "ios" => "iOS".into(),
+        "Android" | "android" => "Android".into(),
+        "WindowsPlayer" | "WindowsEditor" | "Windows" | "windows" => "Windows".into(),
+        "OSXEditor" | "OSXPlayer" | "macOS" => "macOS".into(),
+        _ => s.into(),
+    }
+}
+
+pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact: &str, identity: Option<&RawDeviceIdentity>) -> DeviceMatch {
+    let platform = normal_platform(platform);
+    let record = project.and_then(|p| p.record_devices.get(artifact));
+    let raw_model = identity.and_then(|id| id.model.as_deref());
+    let model = raw_model.or_else(|| record.and_then(|r| r.model.as_deref()));
+    let mut result = DeviceMatch {
+        platform: platform.clone(),
+        device_model: model.map(str::to_owned),
+        tier: None,
+        match_source: "unclassified",
+        target_fps: None,
+        captured_at_utc: record.and_then(|r| r.captured_at_utc),
+        limits: vec![],
+    };
+    let Some(project) = project else { return result; };
+    let mut device_override = None;
+    if let Some(tier) = record.and_then(|r| r.tier.as_ref()) {
+        result.tier = Some(tier.clone());
+        result.match_source = "manual_tier";
+    } else {
+        let exact = model.into_iter().flat_map(|name| project.models.iter().filter(move |m| m.model == name))
+            .filter(|m| normal_platform(&m.platform) == platform).collect::<Vec<_>>();
+        if exact.len() > 1 { result.match_source = "conflict"; return result; }
+        if let Some(rule) = exact.first() {
+            result.tier = Some(rule.tier.clone());
+            result.match_source = if raw_model.is_some() { "exact_model" } else { "manual_model" };
+            device_override = rule.budget.as_ref();
+        } else {
+            let soc = identity.and_then(|id| id.soc.as_deref()).or_else(|| record.and_then(|r| r.soc.as_deref()));
+            let cpu = identity.and_then(|id| id.cpu.as_deref()).or_else(|| record.and_then(|r| r.cpu.as_deref()));
+            let hardware = project.hardware.iter().filter(|r| normal_platform(&r.platform) == platform && (
+                platform == "Android" && r.soc.as_deref().is_some_and(|s| Some(s) == soc) ||
+                platform == "Windows" && r.cpu.as_deref().is_some_and(|s| Some(s) == cpu)
+            )).collect::<Vec<_>>();
+            if hardware.len() > 1 { result.match_source = "conflict"; return result; }
+            if let Some(rule) = hardware.first() {
+                result.tier = Some(rule.tier.clone());
+                result.match_source = if platform == "Android" {
+                    if identity.and_then(|id| id.soc.as_ref()).is_some() { "soc" } else { "manual_soc" }
+                } else if identity.and_then(|id| id.cpu.as_ref()).is_some() { "cpu" } else { "manual_cpu" };
+            }
+        }
+    }
+    for b in result.tier.as_ref().and_then(|t| project.tiers.get(t)).into_iter().chain(device_override) {
+        if b.target_fps.is_some() { result.target_fps = b.target_fps; }
+        for l in &b.limits {
+            result.limits.retain(|old| old.metric != l.metric || old.stat != l.stat);
+            result.limits.push(l.clone());
+        }
+    }
+    result
+}
+
+impl DeviceMatch {
+    pub fn metric(&self, id: &str, label: &str, unit: &'static str, stat: Statistic, value: Option<f64>, pending: bool) -> BudgetMetric {
+        let limit = self.limits.iter().find(|l| l.metric == id && l.stat == stat).map(|l| (l.op, l.value))
+            .or_else(|| (id == "fps" && stat == Statistic::Mean).then(|| self.target_fps.map(|v| (LimitOp::Gte, v))).flatten());
+        let status = match (pending, value, limit) {
+            (true, _, _) => MetricStatus::Pending,
+            (_, None, _) => MetricStatus::InsufficientData,
+            (_, Some(_), None) => MetricStatus::NotEvaluated,
+            (_, Some(v), Some((LimitOp::Lte, n))) if v <= n => MetricStatus::Pass,
+            (_, Some(v), Some((LimitOp::Gte, n))) if v >= n => MetricStatus::Pass,
+            _ => MetricStatus::Fail,
+        };
+        BudgetMetric { id: id.into(), label: label.into(), unit, stat, value, budget: limit.map(|l| l.1), op: limit.map(|l| l.0), status, covered_frames: None, expected_frames: None, observed_value: None }
+    }
+}
+
+/// Partitioning of self time depends on every module's membership rules, not just its own.
+/// Labels, selected statistics, and thresholds deliberately do not affect this version.
+pub fn rule_version(config: Option<&ProjectConfig>) -> String {
+    let rules: BTreeMap<_, _> = config.into_iter().flat_map(|p| p.metrics.iter()).map(|m| {
+        let normalized: BTreeSet<_> = m.markers.iter().cloned().collect();
+        (&m.id, normalized)
+    }).collect();
+    let mut data = ALGORITHM.as_bytes().to_vec();
+    data.extend(serde_json::to_vec(&rules).expect("serializing strings is infallible"));
+    format!("{ALGORITHM}:{}", sha256_hex(&data))
+}
+
+fn thread_matches(scope: Option<&str>, tid: u64, thread: Option<&ProfilerThread>, main: u64) -> bool {
+    match scope {
+        None => true,
+        Some("main") => tid == main,
+        Some("render") => tid != main && thread.is_some_and(|t| {
+            matches!(t.group.as_str(), "RenderThread" | "Render Thread" | "Graphics" | "GfxDevice")
+                || matches!(t.name.as_str(), "UnityGfxDeviceWorker" | "RenderThread" | "Render Thread" | "GfxDeviceWorker")
+        }),
+        Some(name) => thread.is_some_and(|t| t.full_name() == name || t.name == name),
+    }
+}
+
+/// Single pass over the selected frames, de-duplicating nested attribution by sample occurrence.
+/// Coverage is conservative: missing target lanes and malformed ancestry do not become zero.
+pub fn calculate_modules(
+    session: &CpuProfileSession,
+    frames: &[&ProfilerFrame],
+    config: Option<&ProjectConfig>,
+    include_series: bool,
+) -> (BTreeMap<String, StoredModule>, Vec<ModuleFrames>, Accounting) {
+    let Some(config) = config.filter(|p| !p.metrics.is_empty()) else { return (BTreeMap::new(), vec![], Accounting::default()); };
+    let modules = &config.metrics;
+    let mut rules: HashMap<&str, Vec<(usize, &MarkerRule)>> = HashMap::new();
+    for (i, m) in modules.iter().enumerate() {
+        for r in &m.markers {
+            rules.entry(&r.name).or_default().push((i, r));
+        }
+    }
+    let rule_epoch = rule_version(Some(config));
+    let marker_known: BTreeSet<&str> = session.markers.values().map(|m| m.name.as_str()).collect();
+    let definitions_observed: Vec<bool> = modules.iter().map(|m| m.markers.iter().any(|r| marker_known.contains(r.name.as_str()))).collect();
+    let mut values = vec![Vec::new(); modules.len()];
+    let mut series = if include_series { modules.iter().map(|m| ModuleFrames {id:m.id.clone(),values:Vec::with_capacity(frames.len())}).collect() } else { Vec::<ModuleFrames>::new() };
+    let mut accounts = [0u64; 4]; // attributed / wait / unclassified / ambiguous
+    let main = session.header.main_thread_id;
+    let unscoped = modules.iter().map(|m| m.markers.iter().any(|r| r.thread.is_none())).collect::<Vec<_>>();
+    // An unscoped rule considers every lane where it was actually observed
+    // in this recording. An unrelated auxiliary stream cannot make that
+    // metric incomplete just because it starts mid-sample.
+    let mut observed_lanes = vec![BTreeSet::<u64>::new(); modules.len()];
+    if unscoped.iter().any(|x| *x) {
+        for frame in &session.frames {
+            for (&tid, lane) in &frame.threads {
+                for sample in &lane.samples {
+                    let Some(marker) = session.markers.get(&sample.marker_id) else { continue; };
+                    let parent = sample.parent_marker_id.and_then(|id| session.markers.get(&id)).map(|m| m.name.as_str());
+                    for &(i, rule) in rules.get(marker.name.as_str()).into_iter().flatten() {
+                        if rule.thread.is_none() && rule.parent.as_deref().is_none_or(|p| Some(p) == parent) {
+                            observed_lanes[i].insert(tid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let relevant = |i: usize, tid: u64, th: Option<&ProfilerThread>| {
+        observed_lanes[i].contains(&tid) || modules[i].markers.iter().any(|r| {
+            r.thread.is_some() && thread_matches(r.thread.as_deref(), tid, th, main)
+        })
+    };
+
+    for frame in frames {
+        let mut sums = vec![0u64; modules.len()];
+        let covered = modules.iter().enumerate().map(|(i,m)| {
+            let lane_available = |tid: &u64| frame.threads.get(tid).is_some_and(|l| !l.samples.is_empty());
+            // Each explicit scope must be represented, along with the measured
+            // lanes for unscoped rules. Unknown coverage cannot become zero.
+            (!unscoped[i] || !observed_lanes[i].is_empty())
+                && observed_lanes[i].iter().all(lane_available)
+                && m.markers.iter().filter(|r| r.thread.is_some()).all(|rule| {
+                    frame.threads.iter().any(|(&tid, lane)| !lane.samples.is_empty()
+                        && thread_matches(rule.thread.as_deref(), tid, session.threads.get(&tid), main))
+                })
+        }).collect::<Vec<_>>();
+        let mut ambiguous = vec![false; modules.len()];
+        for (&tid, lane) in &frame.threads {
+            if lane.samples.is_empty() { continue; }
+            let th = session.threads.get(&tid);
+            // Same-start siblings/children: shallow samples are visited first. Actual
+            // parent ID + nesting/time protect against a prior sibling at the same depth.
+            let mut samples: Vec<_> = lane.samples.iter().collect();
+            samples.sort_by_key(|s| (s.start_ns, s.depth, std::cmp::Reverse(s.duration_ns)));
+            #[derive(Clone, Copy)]
+            enum Owner { Module(usize), None, Conflict, Wait, Overhead }
+            let mut stack = Vec::<(_, Owner)>::new();
+            for sample in samples {
+                while stack.last().is_some_and(|(p, _): &(&super::profiler::CompletedSample, Owner)| p.depth >= sample.depth) {
+                    stack.pop();
+                }
+                let marker = session.markers.get(&sample.marker_id);
+                let parent_name = sample.parent_marker_id.and_then(|id| session.markers.get(&id)).map(|m| m.name.as_str());
+                let valid_parent = stack.last().is_some_and(|(p, _): &(&super::profiler::CompletedSample, Owner)| {
+                    p.depth.checked_add(1) == Some(sample.depth) && Some(p.marker_id) == sample.parent_marker_id
+                        && p.start_ns.saturating_add(p.duration_ns) >= sample.start_ns.saturating_add(sample.duration_ns)
+                });
+                let inherited = if sample.depth > 0 && valid_parent { stack.last().map(|(_, o)| *o).unwrap_or(Owner::None) } else { Owner::None };
+                if (sample.depth > 0 && !valid_parent) || marker.is_none() {
+                    for (i, incomplete) in ambiguous.iter_mut().enumerate() {
+                        if relevant(i, tid, th) { *incomplete = true; }
+                    }
+                    // Reset incomplete ancestry so subsequent correctly nested slices can
+                    // still supply evidence, but cannot turn this frame into a clean total.
+                    stack.clear();
+                }
+                let matches: BTreeSet<_> = marker.and_then(|m| rules.get(m.name.as_str())).into_iter().flatten()
+                    .filter(|(_, r)| thread_matches(r.thread.as_deref(), tid, th, main) && r.parent.as_deref().is_none_or(|p| Some(p) == parent_name))
+                    .map(|(i, _)| *i).collect();
+                let owner = if marker.is_some_and(|m| is_profiler_overhead_name(&m.name)) { Owner::Overhead }
+                    else if is_marker_wait(marker, &session.categories) { Owner::Wait }
+                    else if matches.len() > 1 {
+                        for &i in &matches { ambiguous[i] = true; }
+                        if let Owner::Module(i) = inherited { ambiguous[i] = true; }
+                        Owner::Conflict
+                    } else if let Some(i) = matches.first() {
+                        if matches!(inherited, Owner::Wait | Owner::Overhead) { inherited } else { Owner::Module(*i) }
+                    } else { inherited };
+                stack.push((sample, owner));
+                let weight = sample.self_ns();
+                match owner {
+                    Owner::Module(i) => { sums[i] = sums[i].saturating_add(weight); accounts[0] = accounts[0].saturating_add(weight); }
+                    Owner::Wait => accounts[1] = accounts[1].saturating_add(weight),
+                    Owner::None => accounts[2] = accounts[2].saturating_add(weight),
+                    Owner::Conflict => accounts[3] = accounts[3].saturating_add(weight),
+                    Owner::Overhead => {}
+                }
+            }
+        }
+        for i in 0..modules.len() {
+            let point = (definitions_observed[i] && covered[i] && !ambiguous[i]).then_some(sums[i] as f64 / 1e6);
+            if let Some(v) = point { values[i].push(v); }
+            if include_series { series[i].values.push(FrameMetricPoint {frame_index: frame.frame_index,value:point}); }
+        }
+    }
+
+    let summaries = modules.iter().zip(values).map(|(m, v)| (m.id.clone(), StoredModule {
+        rule_version: rule_epoch.clone(), complete_frames: v.len(), frame_count: frames.len(), values: ModuleStatistics::from_values(v)
+    })).collect();
+    let accounting = Accounting { attributed_ms: accounts[0] as f64 / 1e6, wait_ms: accounts[1] as f64 / 1e6,
+        unattributed_ms: accounts[2] as f64 / 1e6, conflict_ms: accounts[3] as f64 / 1e6 };
+    (summaries, series, accounting)
+}
+
+pub fn render_module_metrics(project: Option<&ProjectConfig>, device: &DeviceMatch, records: Option<&BTreeMap<String, StoredModule>>) -> Vec<BudgetMetric> {
+    let Some(project) = project else { return vec![]; };
+    let epoch = rule_version(Some(project));
+    project.metrics.iter().flat_map(|m| {
+        let stored = records.and_then(|r| r.get(&m.id)).filter(|s| s.rule_version == epoch);
+        m.stats.iter().map(move |&stat| {
+            let value = stored.filter(|s| s.complete_frames == s.frame_count).and_then(|s| s.values.get(stat));
+            let mut metric = device.metric(&m.id, &m.label, "ms", stat, value, stored.is_none());
+            if let Some(s) = stored {
+                metric.covered_frames = Some(s.complete_frames);
+                metric.expected_frames = Some(s.frame_count);
+                if value.is_none() {
+                    metric.observed_value = s.values.get(stat);
+                }
+            }
+            metric
+        })
+    }).collect()
+}
+
+/// In verified iOS Player captures, Unity's Profiler.SessionMetadata record
+/// has (Id: blob UUID, Tag: int, Data: blob); platform metadata UUID tag 15
+/// carries the device model. Only the typed record is read, not arbitrary text.
+pub fn raw_device_identity(session: &CpuProfileSession) -> RawDeviceIdentity {
+    use super::profiler::{SampleMetadataPhase, SampleMetadataValue};
+    const PLAYER_INFO: [u8; 16] = [0xf2,0x22,0x71,0xf2,0x13,0x56,0xb7,0x4f,0xb1,0x38,0xb5,0x36,0x27,0x6a,0x22,0xd1];
+    let mut result = RawDeviceIdentity::default();
+    if session.header.platform_id != 8 { return result; }
+    let marker_ids: BTreeSet<_> = session.markers.iter().filter(|(_, marker)| {
+        marker.name == "Profiler.SessionMetadata" && marker.metadata_descs.len() == 3
+            && marker.metadata_descs.iter().map(|m| m.name.as_str()).eq(["Id", "Tag", "Data"])
+    }).map(|(&id, _)| id).collect();
+    for sample in session.frames.iter().flat_map(|f| f.threads.values()).flat_map(|lane| &lane.samples) {
+        if !marker_ids.contains(&sample.marker_id) { continue; }
+        let get = |slot, tag| sample.metadata.iter().find(|m| m.slot == slot && m.tag == tag && m.phase == SampleMetadataPhase::Begin).map(|m| &m.value);
+        if !matches!(get(0,11), Some(SampleMetadataValue::Bytes(id)) if id.as_slice() == PLAYER_INFO)
+            || !matches!(get(1, 2), Some(SampleMetadataValue::Int64(15))) { continue; }
+        let Some(SampleMetadataValue::Bytes(data)) = get(2,11) else { continue; };
+        let Ok(model) = std::str::from_utf8(data) else { continue; };
+        if !valid_ios_model(model) { continue; }
+        match result.model.as_deref() {
+            Some(prior) if prior != model => return RawDeviceIdentity::default(),
+            Some(_) => {},
+            None => result.model = Some(model.to_owned()),
+        }
+    }
+    result
+}
+
+fn valid_ios_model(model: &str) -> bool {
+    let no_prefix = ["iPhone", "iPad", "iPod"].into_iter().find_map(|s| model.strip_prefix(s));
+    no_prefix.and_then(|s| s.split_once(',')).is_some_and(|(a,b)| {
+        !a.is_empty() && !b.is_empty() && a.len() <= 3 && b.len() <= 3
+            && a.bytes().all(|x| x.is_ascii_digit()) && b.bytes().all(|x| x.is_ascii_digit())
+    })
+}
+
+impl CpuBudgetSummary {
+    pub fn from_session(session: &CpuProfileSession, project: Option<&ProjectConfig>) -> Self {
+        let frames = session.frames.iter().collect::<Vec<_>>();
+        let (modules, _, _) = calculate_modules(session, &frames, project, false);
+        Self { identity: raw_device_identity(session), modules }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::profiler::{CompletedSample, MarkerMetadataDesc, Pd3uStreamHeader, ProfilerMarker,
+        SampleMetadataEntry, SampleMetadataPhase, SampleMetadataValue, ThreadFrameSlice};
+
+    fn config(text: &str) -> CpuBudgetConfig {
+        CpuBudgetConfig::from_bytes(text.as_bytes()).unwrap()
+    }
+
+    fn base_config() -> CpuBudgetConfig {
+        config(r#"{"projects":{"Game":{
+            "models":[{"platform":"iOS","model":"iPhone10,3","tier":"low","budget":{"target_fps":30}},
+                {"platform":"Android","model":"X","tier":"high"}],
+            "hardware":[{"platform":"Android","soc":"chip","tier":"medium"},{"platform":"Windows","cpu":"desktop","tier":"high"}],
+            "record_devices":{"manual":{"model":"X","soc":"chip"},"soc":{"soc":"chip"},"win":{"cpu":"desktop"},"override":{"tier":"extreme"}},
+            "tiers":{"low":{"target_fps":60,"limits":[{"metric":"frame_time","stat":"p95","op":"lte","value":34}]}},
+            "metrics":[{"id":"a","label":"Module A","markers":[{"name":"A","thread":"main"}]},
+                {"id":"b","label":"Module B","markers":[{"name":"B","thread":"main"}]}]
+        }}}"#)
+    }
+
+    fn sample(marker_id: u32, parent_marker_id: Option<u32>, depth: u16, start_ms: u64, total_ms: u64, child_ms: u64) -> CompletedSample {
+        CompletedSample {marker_id, parent_marker_id, depth, start_ns:start_ms*1_000_000,duration_ns:total_ms*1_000_000,
+            children_ns:child_ms*1_000_000, instance_id:None, gc_alloc_bytes:0, metadata:vec![] }
+    }
+
+    fn frame(index: u32, samples: Vec<CompletedSample>) -> ProfilerFrame {
+        let threads = if samples.is_empty() { BTreeMap::new() } else {
+            BTreeMap::from([(1,ThreadFrameSlice {thread_id:1,samples,..Default::default()})])
+        };
+        ProfilerFrame {
+            frame_index:index, session_start_ns:Some(0),session_end_ns:Some(16_000_000), duration_ns:16_000_000,
+            main_thread_busy_ns:0,main_thread_wait_ns:0,render_thread_busy_ns:0,worker_threads_busy_ns:0,
+            gc_alloc_bytes:0,gc_alloc_count:0, threads, counters:HashMap::new()
+        }
+    }
+
+    fn session(frames: Vec<ProfilerFrame>) -> CpuProfileSession {
+        CpuProfileSession {
+            source_name:"synthetic".into(), raw_byte_len:0, header:Pd3uStreamHeader {
+                is_little_endian:true,platform_id:8,platform_name:"IPhonePlayer".into(),data_version:0x2026_0108,
+                tick_numer:1,tick_denom:1,main_thread_id:1,unity_version:None,
+            },
+            categories:HashMap::new(), markers:[(1,"A"),(2,"B"),(3,"Unassigned"),(4,"WaitForTargetFPS")]
+                .into_iter().map(|(id,name)|(id,ProfilerMarker {id,name:name.into(),flags:0,category_id:0,metadata_descs:vec![]})).collect(),
+            threads:BTreeMap::new(),native_types:HashMap::new(),unity_objects:HashMap::new(),frames,total_blocks:0,
+        }
+    }
+
+    #[test]
+    fn nested_a_b_a_and_sibling_b_conserve_self_time() {
+        let s = session(vec![frame(7, vec![
+            sample(1,Some(2),2,2,2,0), sample(2,Some(1),1,1,6,2), sample(1,None,0,0,10,6),
+            sample(2,None,0,10,3,0), sample(4,None,0,13,2,0), sample(3,None,0,15,1,0),
+        ])]);
+        let c = base_config();
+        let (m, _, totals) = calculate_modules(&s, &[&s.frames[0]], c.projects.get("Game"), false);
+        assert_eq!(m["a"].values.get(Statistic::Mean), Some(6.0));
+        assert_eq!(m["b"].values.get(Statistic::Mean), Some(7.0));
+        assert_eq!((totals.attributed_ms,totals.wait_ms,totals.unattributed_ms,totals.conflict_ms),(13.0,2.0,1.0,0.0));
+    }
+
+    #[test]
+    fn absence_is_zero_only_in_covered_frame() {
+        let s = session(vec![frame(1,vec![sample(1,None,0,0,2,0)]),frame(3,vec![])]);
+        let c = base_config();
+        let p = c.projects.get("Game");
+        let (m, series, _) = calculate_modules(&s, &s.frames.iter().collect::<Vec<_>>(), p, true);
+        assert_eq!(series[1].values[0].value,Some(0.0));
+        assert_eq!(series[1].values[1].value,None);
+        assert_eq!(m["b"].complete_frames,1);
+        let device = resolve_device(p,"iOS","none",None);
+        assert!(render_module_metrics(p,&device,Some(&m)).iter().all(|m| m.status==MetricStatus::InsufficientData && m.value.is_none()));
+    }
+
+    #[test]
+    fn unscoped_marker_ignores_unrelated_incomplete_lane() {
+        let mut s = session(vec![frame(1, vec![sample(1, None, 0, 0, 2, 0)])]);
+        s.frames[0].threads.insert(17, ThreadFrameSlice {
+            thread_id: 17, samples: vec![sample(3,Some(3),1,0,1,0)], ..Default::default()
+        });
+        let mut c = base_config();
+        let p = c.projects.get_mut("Game").unwrap();
+        p.metrics[0].markers[0].thread = None;
+        let (m, _, _) = calculate_modules(&s,&[&s.frames[0]],Some(p),false);
+        assert_eq!(m["a"].complete_frames, 1);
+        assert_eq!(m["a"].values.get(Statistic::Mean), Some(2.0));
+    }
+
+    #[test]
+    fn conflict_is_not_a_budget_pass_and_canonical_reordering_is_stable() {
+        let mut c = base_config();
+        let p = c.projects.get_mut("Game").unwrap();
+        let v = rule_version(Some(p));
+        p.metrics.reverse();
+        p.metrics[0].label="new name".into();
+        assert_eq!(v,rule_version(Some(p)));
+        p.metrics[0].markers.push(MarkerRule {name:"A".into(),thread:Some("main".into()),parent:None});
+        assert_ne!(v,rule_version(Some(p)));
+        let s = session(vec![frame(1,vec![sample(1,None,0,0,2,0)])]);
+        let (m,_,acc) = calculate_modules(&s,&[&s.frames[0]],Some(p),false);
+        assert_eq!(acc.conflict_ms,2.0);
+        assert_eq!(m["a"].complete_frames,0);
+        assert_eq!(m["b"].complete_frames,0);
+    }
+
+    #[test]
+    fn device_precedence_and_limit_direction() {
+        let mut c = base_config();
+        let p = c.projects.get_mut("Game").unwrap();
+        let raw = RawDeviceIdentity {model:Some("iPhone10,3".into()),..Default::default()};
+        let d = resolve_device(Some(p),"IPhonePlayer","none",Some(&raw));
+        assert_eq!((d.tier.as_deref(),d.match_source,d.target_fps),(Some("low"),"exact_model",Some(30.0)));
+        assert_eq!(d.metric("fps","FPS","fps",Statistic::Mean,Some(30.0),false).status, MetricStatus::Pass);
+        assert_eq!(d.metric("frame_time","Frame Time","ms",Statistic::P95,Some(35.0),false).status, MetricStatus::Fail);
+        assert_eq!(resolve_device(Some(p),"Android","manual",None).tier.as_deref(),Some("high"));
+        assert_eq!(resolve_device(Some(p),"Android","soc",None).tier.as_deref(),Some("medium"));
+        assert_eq!(resolve_device(Some(p),"WindowsPlayer","win",None).tier.as_deref(),Some("high"));
+        assert_eq!(resolve_device(Some(p),"Android","win",None).tier,None);
+        assert_eq!(resolve_device(Some(p),"WindowsPlayer","override",None).match_source,"manual_tier");
+        let duplicate = p.models[0].clone();
+        p.models.push(duplicate);
+        assert_eq!(resolve_device(Some(p),"iOS","none",Some(&raw)).match_source,"conflict");
+    }
+
+    #[test]
+    fn verifies_player_identity_schema_not_free_text_and_rejects_conflict() {
+        fn metadata(slot: usize, tag: u8, value: SampleMetadataValue) -> SampleMetadataEntry {
+            SampleMetadataEntry {slot,tag,phase:SampleMetadataPhase::Begin,value}
+        }
+        let packet = |model: &str| {
+            let mut x=sample(9,None,0,0,0,0);
+            x.metadata=vec![
+                metadata(0,11,SampleMetadataValue::Bytes(vec![0xf2,0x22,0x71,0xf2,0x13,0x56,0xb7,0x4f,0xb1,0x38,0xb5,0x36,0x27,0x6a,0x22,0xd1])),
+                metadata(1,2,SampleMetadataValue::Int64(15)),
+                metadata(2,11,SampleMetadataValue::Bytes(model.as_bytes().to_vec()))];
+            x
+        };
+        let mut s = session(vec![frame(1,vec![packet("iPhone10,3")])]);
+        assert_eq!(raw_device_identity(&s).model, None);
+        s.markers.insert(9,ProfilerMarker {id:9,flags:0,category_id:24,name:"Profiler.SessionMetadata".into(),
+            metadata_descs:[("Id",11),("Tag",2),("Data",11)].into_iter().map(|(name,data_type)|MarkerMetadataDesc{name:name.into(),data_type,unit:0}).collect()});
+        assert_eq!(raw_device_identity(&s).model.as_deref(), Some("iPhone10,3"));
+        s.frames.push(frame(2,vec![packet("iPhone11,2")]));
+        assert_eq!(raw_device_identity(&s).model, None);
+    }
+}

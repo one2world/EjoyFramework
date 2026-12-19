@@ -142,7 +142,7 @@ pub enum SampleMetadataValue {
     UInt64(u64),
     Float64(f64),
     Text(String),
-    Bytes(usize),
+    Bytes(Vec<u8>),
 }
 
 impl SampleMetadataValue {
@@ -165,6 +165,22 @@ impl SampleMetadataValue {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleMetadataPhase {
+    Begin,
+    End,
+    Point,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SampleMetadataEntry {
+    pub slot: usize,
+    pub tag: u8,
+    pub phase: SampleMetadataPhase,
+    pub value: SampleMetadataValue,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CompletedSample {
     pub marker_id: u32,
@@ -175,6 +191,8 @@ pub struct CompletedSample {
     pub children_ns: u64,
     pub instance_id: Option<i64>,
     pub gc_alloc_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<SampleMetadataEntry>,
 }
 
 impl CompletedSample {
@@ -351,15 +369,31 @@ struct OpenSample {
     children_ns: u64,
     instance_id: Option<i64>,
     gc_alloc_bytes: u64,
+    metadata: Vec<SampleMetadataEntry>,
+}
+
+#[derive(Clone, Copy)]
+enum MetadataTarget {
+    Open(usize),
+    Completed { frame_index: u32, sample_index: usize },
 }
 
 #[derive(Default)]
 struct PendingMetadataContinuation {
     remaining_items: usize,
-    partial_blob_remaining: usize,
+    next_slot: usize,
+    partial: Option<PartialMetadata>,
     target_marker_id: u32,
     is_counter_event: bool,
-    attach_to_open_stack: bool,
+    target: Option<MetadataTarget>,
+    phase: Option<SampleMetadataPhase>,
+}
+
+struct PartialMetadata {
+    tag: u8,
+    bytes: Vec<u8>,
+    // Blob length prefix can itself be split over blocks.
+    value_len: Option<usize>,
 }
 
 struct ThreadParseState {
@@ -419,7 +453,7 @@ pub fn is_marker_wait(
     cat_name.eq_ignore_ascii_case("VSync")
 }
 
-fn is_render_thread_info(t: Option<&ProfilerThread>) -> bool {
+pub(crate) fn is_render_thread_info(t: Option<&ProfilerThread>) -> bool {
     let Some(info) = t else {
         return false;
     };
@@ -769,9 +803,7 @@ impl CpuProfileSession {
             let mut cur = BinCursor::new(payload, is_le);
 
             // Drain any cross-block metadata continuation first (`m_RemainingMetadataCount > 0`)
-            if state.pending_meta.remaining_items > 0
-                || state.pending_meta.partial_blob_remaining > 0
-            {
+            if state.pending_meta.remaining_items > 0 {
                 if consume_metadata_items(
                     &mut cur,
                     state,
@@ -908,7 +940,12 @@ impl CpuProfileSession {
                             let meta_cnt = cur.read_u8()? as usize;
                             let is_counter =
                                 markers.get(&marker_id).is_some_and(|m| m.is_counter());
-                            let attach_to_open = if opcode == 0x002B {
+                            let phase = match opcode {
+                                0x002A => SampleMetadataPhase::Begin,
+                                0x002B => SampleMetadataPhase::End,
+                                _ => SampleMetadataPhase::Point,
+                            };
+                            let target = if opcode == 0x002B {
                                 handle_end_sample(
                                     state,
                                     &mut frames_map,
@@ -916,10 +953,8 @@ impl CpuProfileSession {
                                     &markers,
                                     marker_id,
                                     ts_ns,
-                                );
-                                false
+                                )
                             } else {
-                                let has_end = opcode == 0x002A;
                                 handle_begin_or_point_sample(
                                     state,
                                     &mut frames_map,
@@ -927,17 +962,17 @@ impl CpuProfileSession {
                                     marker_id,
                                     ts_ns,
                                     None,
-                                    has_end,
-                                );
-                                has_end
+                                    opcode == 0x002A,
+                                )
                             };
                             if meta_cnt > 0 {
                                 state.pending_meta = PendingMetadataContinuation {
                                     remaining_items: meta_cnt,
-                                    partial_blob_remaining: 0,
                                     target_marker_id: marker_id,
                                     is_counter_event: opcode != 0x002B && is_counter,
-                                    attach_to_open_stack: attach_to_open,
+                                    target,
+                                    phase: Some(phase),
+                                    ..Default::default()
                                 };
                                 consume_metadata_items(
                                     &mut cur,
@@ -1134,7 +1169,8 @@ fn handle_begin_or_point_sample<F>(
     ts_ns: u64,
     instance_id: Option<i64>,
     has_end: bool,
-) where
+) -> Option<MetadataTarget>
+where
     F: Fn(u64) -> Option<u32>,
 {
     if state.current_frame_index.is_none() {
@@ -1147,7 +1183,9 @@ fn handle_begin_or_point_sample<F>(
             children_ns: 0,
             instance_id,
             gc_alloc_bytes: 0,
+            metadata: Vec::new(),
         });
+        Some(MetadataTarget::Open(state.open_stack.len() - 1))
     } else if let Some(fidx) = state.current_frame_index {
         let depth = state.open_stack.len().min(u16::MAX as usize) as u16;
         let parent_marker_id = state.open_stack.last().map(|p| p.marker_id);
@@ -1172,6 +1210,7 @@ fn handle_begin_or_point_sample<F>(
                 thread_id: state.thread_id,
                 ..Default::default()
             });
+        let sample_index = ts_slice.samples.len();
         ts_slice.samples.push(CompletedSample {
             marker_id,
             depth,
@@ -1181,7 +1220,11 @@ fn handle_begin_or_point_sample<F>(
             children_ns: 0,
             instance_id,
             gc_alloc_bytes: 0,
+            metadata: Vec::new(),
         });
+        Some(MetadataTarget::Completed { frame_index: fidx, sample_index })
+    } else {
+        None
     }
 }
 
@@ -1191,12 +1234,11 @@ fn pop_one_open_sample<F>(
     lookup_frame_by_ns: &F,
     markers: &HashMap<u32, ProfilerMarker>,
     end_ns: u64,
-) where
+) -> Option<MetadataTarget>
+where
     F: Fn(u64) -> Option<u32>,
 {
-    let Some(popped) = state.open_stack.pop() else {
-        return;
-    };
+    let popped = state.open_stack.pop()?;
     let dur_ns = end_ns.saturating_sub(popped.start_ns);
     let depth = state.open_stack.len().min(u16::MAX as usize) as u16;
     let parent_marker_id = state.open_stack.last().map(|p| p.marker_id);
@@ -1207,9 +1249,7 @@ fn pop_one_open_sample<F>(
     let fidx = state
         .current_frame_index
         .or_else(|| lookup_frame_by_ns(end_ns));
-    let Some(fidx) = fidx else {
-        return;
-    };
+    let fidx = fidx?;
 
     let f = frames_map.entry(fidx).or_insert_with(|| ProfilerFrame {
         frame_index: fidx,
@@ -1248,6 +1288,7 @@ fn pop_one_open_sample<F>(
         ts_slice.active_root_ns = ts_slice.active_root_ns.saturating_add(dur_ns);
     }
 
+    let sample_index = ts_slice.samples.len();
     ts_slice.samples.push(CompletedSample {
         marker_id: popped.marker_id,
         depth,
@@ -1257,7 +1298,9 @@ fn pop_one_open_sample<F>(
         children_ns: popped.children_ns,
         instance_id: popped.instance_id,
         gc_alloc_bytes: popped.gc_alloc_bytes,
+        metadata: popped.metadata,
     });
+    Some(MetadataTarget::Completed { frame_index: fidx, sample_index })
 }
 
 fn handle_end_sample<F>(
@@ -1267,11 +1310,12 @@ fn handle_end_sample<F>(
     markers: &HashMap<u32, ProfilerMarker>,
     end_marker_id: u32,
     end_ns: u64,
-) where
+) -> Option<MetadataTarget>
+where
     F: Fn(u64) -> Option<u32>,
 {
     if state.open_stack.is_empty() {
-        return;
+        return None;
     }
     // Match Unity `ThreadDeserializer::EndProfilerSample` (`0x1005773b0`):
     // - `u32::MAX` (or `0` when `0` is not a registered marker) pops top of `open_stack`.
@@ -1280,16 +1324,18 @@ fn handle_end_sample<F>(
     let is_wildcard =
         end_marker_id == u32::MAX || (end_marker_id == 0 && !markers.contains_key(&0));
     if is_wildcard {
-        pop_one_open_sample(state, frames_map, lookup_frame_by_ns, markers, end_ns);
+        return pop_one_open_sample(state, frames_map, lookup_frame_by_ns, markers, end_ns);
     } else if let Some(target_pos) = state
         .open_stack
         .iter()
         .rposition(|s| s.marker_id == end_marker_id)
     {
-        while state.open_stack.len() > target_pos {
+        while state.open_stack.len() > target_pos + 1 {
             pop_one_open_sample(state, frames_map, lookup_frame_by_ns, markers, end_ns);
         }
+        return pop_one_open_sample(state, frames_map, lookup_frame_by_ns, markers, end_ns);
     }
+    None
 }
 
 fn close_all_open_samples<F>(
@@ -1345,118 +1391,140 @@ fn consume_metadata_items(
     frames_map: &mut BTreeMap<u32, ProfilerFrame>,
     gc_alloc_marker_ids: &std::collections::HashSet<u32>,
 ) -> Result<()> {
-    // Finish any partial string/byte-array blob that spanned across a block boundary
-    if state.pending_meta.partial_blob_remaining > 0 {
-        let take = cur.remaining().min(state.pending_meta.partial_blob_remaining);
-        cur.skip(take)?;
-        state.pending_meta.partial_blob_remaining -= take;
-        if state.pending_meta.partial_blob_remaining > 0 {
-            return Ok(());
-        }
-        state.pending_meta.remaining_items =
-            state.pending_meta.remaining_items.saturating_sub(1);
+    fn append_available(cur: &mut BinCursor<'_>, dst: &mut Vec<u8>, len: usize) {
+        let take = cur.remaining().min(len.saturating_sub(dst.len()));
+        dst.extend_from_slice(&cur.buf[cur.pos..cur.pos + take]);
+        cur.pos += take;
     }
 
-    let mut item_idx = 0usize;
     while state.pending_meta.remaining_items > 0 {
-        if cur.remaining() == 0 {
-            return Ok(());
-        }
-        let tag = cur.read_u8()?;
-        let val: Option<SampleMetadataValue> = match tag {
-            1 => {
-                let iid = cur.read_i32()? as i64;
-                attach_instance_id(state, frames_map, iid);
-                Some(SampleMetadataValue::Int64(iid))
+        let mut partial = if let Some(partial) = state.pending_meta.partial.take() {
+            partial
+        } else if cur.remaining() > 0 {
+            let tag = cur.read_u8()?;
+            PartialMetadata {
+                tag,
+                bytes: Vec::new(),
+                value_len: match tag {
+                    1..=3 | 6 => Some(4),
+                    4 | 5 | 7 | 12 | 13 => Some(8),
+                    8 | 9 | 11 => None,
+                    other => bail!("Unknown ReadMetadata type tag {other}"),
+                },
             }
-            2 => Some(SampleMetadataValue::Int64(cur.read_i32()? as i64)),
-            3 => Some(SampleMetadataValue::UInt64(cur.read_u32()? as u64)),
-            4 => Some(SampleMetadataValue::Int64(cur.read_i64()?)),
-            5 => Some(SampleMetadataValue::UInt64(cur.read_u64()?)),
-            6 => Some(SampleMetadataValue::Float64(cur.read_f32()? as f64)),
-            7 => Some(SampleMetadataValue::Float64(cur.read_f64()?)),
-            8 | 9 | 11 => {
-                let byte_len = cur.read_u32()? as usize;
-                if cur.remaining() < byte_len {
-                    let avail = cur.remaining();
-                    cur.skip(avail)?;
-                    state.pending_meta.partial_blob_remaining = byte_len - avail;
-                    return Ok(());
-                }
-                cur.skip(byte_len)?;
-                Some(SampleMetadataValue::Bytes(byte_len))
-            }
-            12 => Some(SampleMetadataValue::UInt64(cur.read_u64()?)),
-            13 => {
-                let eid = cur.read_i64()?;
-                attach_instance_id(state, frames_map, eid);
-                Some(SampleMetadataValue::Int64(eid))
-            }
-            other => bail!("Unknown ReadMetadata type tag {other}"),
+        } else {
+            break;
         };
 
-        if item_idx == 0 {
-            if let Some(v) = &val {
-                if state.pending_meta.is_counter_event {
-                    if let (Some(fidx), Some(num)) = (state.current_frame_index, v.as_f64()) {
-                        if let Some(f) = frames_map.get_mut(&fidx) {
-                            f.counters.insert(state.pending_meta.target_marker_id, num);
-                        }
-                    }
-                } else if gc_alloc_marker_ids.contains(&state.pending_meta.target_marker_id) {
-                    if let Some(sz) = v.as_u64() {
-                        if state.pending_meta.attach_to_open_stack {
-                            // `0x002A` (`BeginSample` on `GC.Alloc`): `open_stack.last()` IS the `GC.Alloc` sample
-                            record_gc_alloc(state, frames_map, sz);
-                        } else if sz > 0 {
-                            // `0x002B` (`EndSample`) or `0x002C` (`SingleSample`): `GC.Alloc` is already in `ts.samples.last_mut()`,
-                            // while `open_stack.last()` is its caller — attach ONLY to `ts.samples.last_mut()` to avoid double-counting!
-                            if let Some(fidx) = state.current_frame_index {
-                                if let Some(f) = frames_map.get_mut(&fidx) {
-                                    let ts = f.threads.entry(state.thread_id).or_insert_with(|| {
-                                        ThreadFrameSlice {
-                                            thread_id: state.thread_id,
-                                            ..Default::default()
-                                        }
-                                    });
-                                    ts.gc_alloc_bytes = ts.gc_alloc_bytes.saturating_add(sz);
-                                    ts.gc_alloc_count += 1;
-                                    if let Some(last_s) = ts.samples.last_mut() {
-                                        last_s.gc_alloc_bytes =
-                                            last_s.gc_alloc_bytes.saturating_add(sz);
-                                    }
-                                }
-                            }
-                        }
+        if partial.value_len.is_none() {
+            append_available(cur, &mut partial.bytes, 4);
+            if partial.bytes.len() < 4 {
+                state.pending_meta.partial = Some(partial);
+                break;
+            }
+            let mut prefix = BinCursor::new(&partial.bytes, cur.is_le);
+            partial.value_len = Some(prefix.read_u32()? as usize);
+            partial.bytes.clear();
+        }
+        let len = partial.value_len.expect("metadata length resolved");
+        append_available(cur, &mut partial.bytes, len);
+        if partial.bytes.len() < len {
+            state.pending_meta.partial = Some(partial);
+            break;
+        }
+
+        let tag = partial.tag;
+        let mut val = BinCursor::new(&partial.bytes, cur.is_le);
+        let value = match tag {
+            1 | 2 => SampleMetadataValue::Int64(val.read_i32()? as i64),
+            3 => SampleMetadataValue::UInt64(val.read_u32()? as u64),
+            4 | 13 => SampleMetadataValue::Int64(val.read_i64()?),
+            5 | 12 => SampleMetadataValue::UInt64(val.read_u64()?),
+            6 => SampleMetadataValue::Float64(val.read_f32()? as f64),
+            7 => SampleMetadataValue::Float64(val.read_f64()?),
+            8 => match String::from_utf8(partial.bytes) {
+                Ok(s) => SampleMetadataValue::Text(s.trim_end_matches('\0').to_owned()),
+                Err(e) => SampleMetadataValue::Bytes(e.into_bytes()),
+            },
+            9 if len % 2 == 0 => {
+                let utf16: Vec<u16> = partial.bytes.chunks_exact(2).map(|p| {
+                    if cur.is_le { u16::from_le_bytes([p[0], p[1]]) }
+                    else { u16::from_be_bytes([p[0], p[1]]) }
+                }).collect();
+                match String::from_utf16(&utf16) {
+                    Ok(s) => SampleMetadataValue::Text(s.trim_end_matches('\0').to_owned()),
+                    Err(_) => SampleMetadataValue::Bytes(partial.bytes),
+                }
+            }
+            9 | 11 => SampleMetadataValue::Bytes(partial.bytes),
+            _ => unreachable!(),
+        };
+
+        let slot = state.pending_meta.next_slot;
+        let target = state.pending_meta.target;
+        let marker_id = state.pending_meta.target_marker_id;
+        let frame_index = match target {
+            Some(MetadataTarget::Completed { frame_index, .. }) => Some(frame_index),
+            Some(MetadataTarget::Open(_)) => state.current_frame_index,
+            None => None,
+        };
+        let mut gc = 0;
+        if slot == 0 {
+            if state.pending_meta.is_counter_event {
+                if let (Some(frame), Some(number)) = (frame_index, value.as_f64()) {
+                    if let Some(f) = frames_map.get_mut(&frame) {
+                        f.counters.insert(marker_id, number);
                     }
                 }
+            } else if gc_alloc_marker_ids.contains(&marker_id) && target.is_some() {
+                gc = value.as_u64().unwrap_or(0);
+            }
+        }
+
+        let iid = match (&value, tag) {
+            (SampleMetadataValue::Int64(v), 1 | 13) => Some(*v),
+            _ => None,
+        };
+        let entry = SampleMetadataEntry {
+            slot,
+            tag,
+            phase: state.pending_meta.phase.expect("metadata phase set"),
+            value,
+        };
+        match target {
+            Some(MetadataTarget::Open(index)) => {
+                if let Some(sample) = state.open_stack.get_mut(index) {
+                    sample.instance_id = iid.or(sample.instance_id);
+                    sample.metadata.push(entry);
+                    sample.gc_alloc_bytes = sample.gc_alloc_bytes.saturating_add(gc);
+                }
+            }
+            Some(MetadataTarget::Completed { frame_index, sample_index }) => {
+                if let Some(sample) = frames_map.get_mut(&frame_index)
+                    .and_then(|f| f.threads.get_mut(&state.thread_id))
+                    .and_then(|thread| thread.samples.get_mut(sample_index)) {
+                    sample.instance_id = iid.or(sample.instance_id);
+                    sample.metadata.push(entry);
+                    sample.gc_alloc_bytes = sample.gc_alloc_bytes.saturating_add(gc);
+                }
+            }
+            None => {}
+        }
+        if gc > 0 {
+            if let Some(f) = frame_index.and_then(|idx| frames_map.get_mut(&idx)) {
+                let ts = f.threads.entry(state.thread_id).or_insert_with(|| ThreadFrameSlice {
+                    thread_id: state.thread_id,
+                    ..Default::default()
+                });
+                ts.gc_alloc_bytes = ts.gc_alloc_bytes.saturating_add(gc);
+                ts.gc_alloc_count += 1;
             }
         }
 
         state.pending_meta.remaining_items -= 1;
-        item_idx += 1;
+        state.pending_meta.next_slot += 1;
     }
     Ok(())
-}
-
-fn attach_instance_id(
-    state: &mut ThreadParseState,
-    frames_map: &mut BTreeMap<u32, ProfilerFrame>,
-    eid: i64,
-) {
-    if state.pending_meta.attach_to_open_stack {
-        if let Some(top) = state.open_stack.last_mut() {
-            top.instance_id = Some(eid);
-        }
-    } else if let Some(fidx) = state.current_frame_index {
-        if let Some(f) = frames_map.get_mut(&fidx) {
-            if let Some(ts) = f.threads.get_mut(&state.thread_id) {
-                if let Some(last_s) = ts.samples.last_mut() {
-                    last_s.instance_id = Some(eid);
-                }
-            }
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2503,4 +2571,122 @@ pub fn build_synthetic_pd3u_stream(frame_count: u32) -> Vec<u8> {
     }
 
     stream
+}
+
+#[cfg(test)]
+mod tests_sample_metadata {
+    use super::*;
+
+    #[test]
+    fn metadata_continuations_keep_exact_target_slot_type_and_value() {
+        let mut state = ThreadParseState::new(7);
+        let mut frames = BTreeMap::new();
+        let frame_at = |_: u64| Some(100);
+        let markers = HashMap::new();
+        let gc_ids = std::collections::HashSet::new();
+        let target = handle_begin_or_point_sample(
+            &mut state, &mut frames, &frame_at, 3, 4, None, true,
+        );
+        state.pending_meta = PendingMetadataContinuation {
+            remaining_items: 3,
+            target_marker_id: 3,
+            phase: Some(SampleMetadataPhase::Begin),
+            target,
+            ..Default::default()
+        };
+        // A string byte length split over block boundaries, UTF-16 data split mid-code-unit,
+        // and a binary field with its value split independently.
+        let mut payload = vec![9, 4, 0, 0, 0, 0x2d, 0x4e, 0, 0, 11, 3, 0, 0, 0, 0, 0xff, 3, 5];
+        payload.extend_from_slice(&u64::MAX.to_le_bytes());
+        for chunk in payload.chunks(2) {
+            let mut cur = BinCursor::new(chunk, true);
+            consume_metadata_items(&mut cur, &mut state, &mut frames, &gc_ids).unwrap();
+            assert_eq!(cur.remaining(), 0);
+        }
+        assert_eq!(state.pending_meta.remaining_items, 0);
+        let target = handle_end_sample(
+            &mut state, &mut frames, &frame_at, &markers, 3, 10,
+        );
+        state.pending_meta = PendingMetadataContinuation {
+            remaining_items: 1,
+            target_marker_id: 3,
+            phase: Some(SampleMetadataPhase::End),
+            target,
+            ..Default::default()
+        };
+        let end = [1, 0x34, 0x12, 0, 0];
+        consume_metadata_items(&mut BinCursor::new(&end, true), &mut state, &mut frames, &gc_ids)
+            .unwrap();
+
+        // Unmatched ends must not attach metadata to the previous completed node.
+        let target = handle_end_sample(
+            &mut state, &mut frames, &frame_at, &markers, 999, 20,
+        );
+        assert!(target.is_none());
+        state.pending_meta = PendingMetadataContinuation {
+            remaining_items: 1,
+            target_marker_id: 999,
+            phase: Some(SampleMetadataPhase::End),
+            target,
+            ..Default::default()
+        };
+        let orphan = [1, 1, 0, 0, 0];
+        consume_metadata_items(&mut BinCursor::new(&orphan, true), &mut state, &mut frames, &gc_ids)
+            .unwrap();
+
+        let parsed = &frames[&100].threads[&7].samples[0];
+        assert_eq!(parsed.instance_id, Some(0x1234));
+        assert_eq!(parsed.metadata.len(), 4);
+        assert!(matches!(&parsed.metadata[0].value, SampleMetadataValue::Text(v) if v == "中"));
+        assert!(matches!(&parsed.metadata[1].value, SampleMetadataValue::Bytes(v) if v == &[0, 0xff, 3]));
+        assert!(matches!(parsed.metadata[2].value, SampleMetadataValue::UInt64(u64::MAX)));
+        assert_eq!(parsed.metadata[2].slot, 2);
+        assert_eq!(parsed.metadata[3].phase, SampleMetadataPhase::End);
+        assert!(matches!(parsed.metadata[3].value, SampleMetadataValue::Int64(0x1234)));
+    }
+
+    #[test]
+    #[ignore = "provide an iPhone PD3U capture via UNITY_PROFILER_TEST_IPHONE_RAW"]
+    fn verifies_real_pd3u_metadata_and_detail() {
+        use crate::cpu_analysis::{
+            detail_flame, detail_marker_series, detail_path_metadata, detail_threads, CpuQueryFilter,
+        };
+
+        let path = std::env::var("UNITY_PROFILER_TEST_IPHONE_RAW").unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let session = CpuProfileSession::from_bytes("real-iPhone", &bytes).unwrap();
+        assert_eq!(session.frames.len(), 118);
+        let filters = CpuQueryFilter { exclude_wait_and_overhead: false, ..Default::default() };
+        let threads = detail_threads(&session);
+        assert!(threads.iter().any(|t| t.role == "main"));
+        assert!(threads.iter().any(|t| t.role == "render"));
+        let mut camera_count = 0;
+        for t in threads.iter().filter(|t| matches!(t.role, "main" | "render")) {
+            let tid = t.id.parse::<u64>().unwrap();
+            let forward = detail_flame(&session, &filters, tid, false);
+            let inverted = detail_flame(&session, &filters, tid, true);
+            assert!(forward.total_ms > 0.0);
+            assert!((forward.total_ms - inverted.total_ms).abs() < 0.00001);
+            let camera = session.markers.values().find(|m| m.name == "Camera.Render").unwrap();
+            let series = detail_marker_series(&session, &filters, tid, camera.id);
+            assert_eq!(series.len(), 118);
+            camera_count += series.iter().filter_map(|p| p.calls).sum::<usize>();
+            let report = detail_path_metadata(&session, &filters, tid, &[camera.id], true, 0, 4);
+            assert!(report.matched_calls > 0);
+            assert!(report.records.iter().all(|r| r.marker_id == camera.id && r.thread_key == t.id));
+        }
+        // Cross-thread aggregate seen before the redesign was 236; exact-thread totals agree.
+        assert_eq!(camera_count, 236);
+
+        let sample = session.frames.iter().flat_map(|f| f.threads.values())
+            .flat_map(|t| t.samples.iter())
+            .find(|sample| {
+                session.markers[&sample.marker_id].name == "Profiler.SessionMetadata"
+                    && sample.metadata.iter().any(|m| matches!(&m.value,
+                        SampleMetadataValue::Bytes(v) if v == b"iPhone10,3"))
+            }).expect("typed iPhone machine ID metadata");
+        assert!(sample.metadata.iter().any(|m| {
+            m.slot == 1 && matches!(m.value, SampleMetadataValue::Int64(15))
+        }));
+    }
 }

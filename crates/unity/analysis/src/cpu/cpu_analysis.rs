@@ -6,6 +6,10 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[path = "cpu_detail.rs"]
+mod detail;
+pub use detail::*;
+
 /// Multi-dimensional query & slicing filter matching Unity `Profile Analyzer` + `pprof`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CpuQueryFilter {
@@ -160,6 +164,10 @@ pub struct MarkerStatisticalRow {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FlameTreeNode {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<u32>,
     pub category: String,
     pub total_ms: f64,
     pub self_ms: f64,
@@ -200,6 +208,9 @@ pub struct SandwichReport {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineSpan {
+    pub frame_index: u32,
+    pub sample_index: usize,
+    pub marker_id: u32,
     pub start_ms: f64,
     pub duration_ms: f64,
     pub self_ms: f64,
@@ -215,6 +226,8 @@ pub struct TimelineSpan {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineThreadLane {
     pub thread_id: u64,
+    /// Decimal identifier avoids precision loss in JavaScript for 64-bit thread IDs.
+    pub thread_key: String,
     pub thread_name: String,
     pub group_name: String,
     pub max_depth: u16,
@@ -844,6 +857,8 @@ fn trie_to_flame(
     let nf = n_frames.max(1) as f64;
     FlameTreeNode {
         name: mname.to_string(),
+        marker_id: Some(node.marker_id),
+        path: Vec::new(),
         category: cname,
         total_ms,
         self_ms,
@@ -979,6 +994,8 @@ pub fn build_left_heavy_flamegraph(
                     });
                 Some(FlameTreeNode {
                     name: t_name,
+                    marker_id: None,
+                    path: Vec::new(),
                     category: "PlayerLoop".to_string(),
                     total_ms: t_tot,
                     self_ms: 0.0,
@@ -1001,6 +1018,8 @@ pub fn build_left_heavy_flamegraph(
 
     FlameTreeNode {
         name: "All Active Threads (CPU Work)".to_string(),
+        marker_id: None,
+        path: Vec::new(),
         category: "Root".to_string(),
         total_ms,
         self_ms: 0.0,
@@ -1064,6 +1083,17 @@ pub fn build_sandwich_view(
     filter: &CpuQueryFilter,
     focus_query: &str,
 ) -> SandwichReport {
+    build_sandwich_view_scoped(session, filter, focus_query, None, None)
+}
+
+/// Exact runtime marker and thread scopes; the legacy text query keeps its prior behavior.
+pub fn build_sandwich_view_scoped(
+    session: &CpuProfileSession,
+    filter: &CpuQueryFilter,
+    focus_query: &str,
+    thread: Option<u64>,
+    marker: Option<u32>,
+) -> SandwichReport {
     let frames = select_frames(session, filter);
     let cleaned_focus = focus_query
         .trim()
@@ -1079,7 +1109,9 @@ pub fn build_sandwich_view(
         .filter(|m| m.name.to_lowercase() == q_low)
         .map(|m| m.id)
         .collect();
-    let target_ids: rustc_hash::FxHashSet<u32> = if !exact_ids.is_empty() {
+    let target_ids: rustc_hash::FxHashSet<u32> = if let Some(id) = marker {
+        session.markers.contains_key(&id).then_some(id).into_iter().collect()
+    } else if !exact_ids.is_empty() {
         exact_ids
     } else {
         session
@@ -1110,7 +1142,8 @@ pub fn build_sandwich_view(
 
     for f in &frames {
         for (&tid, ts) in &f.threads {
-            if !thread_matches(session, tid, filter.thread_filter.as_deref()) {
+            if thread.is_some_and(|exact| exact != tid)
+                || !thread_matches(session, tid, filter.thread_filter.as_deref()) {
                 continue;
             }
             let mut stack_ids: Vec<u32> = Vec::with_capacity(24);
@@ -1346,6 +1379,7 @@ pub fn build_timeline_swimlanes(
 
             let lane = lane_map.entry(tid).or_insert_with(|| TimelineThreadLane {
                 thread_id: tid,
+                thread_key: tid.to_string(),
                 thread_name: tname,
                 group_name: gname,
                 max_depth: 0,
@@ -1356,7 +1390,7 @@ pub fn build_timeline_swimlanes(
             lane.busy_ms += ts.active_root_ns as f64 / 1_000_000.0;
             lane.wait_ms += ts.wait_ns as f64 / 1_000_000.0;
 
-            for s in ts.samples.iter().rev() {
+            for (sample_index, s) in ts.samples.iter().enumerate().rev() {
                 // Skip microscopic sub-2us deep noise when span count is already huge
                 if lane.spans.len() > 12_000 && s.duration_ns < 2_000 && s.depth > 3 {
                     continue;
@@ -1373,6 +1407,9 @@ pub fn build_timeline_swimlanes(
                     .and_then(|iid| session.unity_objects.get(&iid).cloned());
                 lane.max_depth = lane.max_depth.max(s.depth);
                 lane.spans.push(TimelineSpan {
+                    frame_index: f.frame_index,
+                    sample_index,
+                    marker_id: s.marker_id,
                     start_ms,
                     duration_ms,
                     self_ms: s.self_ns() as f64 / 1_000_000.0,
