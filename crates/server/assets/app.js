@@ -315,6 +315,7 @@ function resetArtifactLocalState(mod) {
       focusMarker: null,
       detailViewport: null,
       markerSelection: null,
+      swimRowsByThread: null,
       fullTimelineScale: false,
       budgetExpanded: false,
       threadFilter: "",
@@ -949,7 +950,7 @@ async function renderRawAnalyzeView(container, artId) {
   cpuDetailBandPaint=null;
   if (cpuDetailData.id!==artId) {
     Object.assign(cpuDetailData,{id:artId,full:null,report:null,budget:null,threads:[]});
-    rs.focusFrame=null; rs.detailViewport=null; rs.detailThread=null; rs.markerSelection=null; rs.detailInspect=null; rs.budgetExpanded=false;
+    rs.focusFrame=null; rs.detailViewport=null; rs.detailThread=null; rs.markerSelection=null; rs.swimRowsByThread=null; rs.detailInspect=null; rs.budgetExpanded=false;
   }
   const query = cpuDetailQuery(artId, rs.frameRange);
   const [full,res,budget,threads] = await Promise.all([
@@ -1018,7 +1019,7 @@ async function renderRawAnalyzeView(container, artId) {
       <div id="cpuFlameBox"></div><div id="cpuInspector"></div>
     </div>
     <div class="panel" id="cpuMarkerTimelinePanel">
-      <div class="panel-hdr"><h3 class="panel-title">${t("Marker 逐帧耗时","Marker per-frame timeline")}</h3></div><p id="cpuMarkerSummary" role="status"></p><canvas id="cvMarkerSeries" class="viz" height="180"></canvas>
+      <div class="panel-hdr"><h3 class="panel-title">${t("Marker 逐帧耗时","Marker per-frame timeline")}</h3></div><div id="cpuMarkerSummary" role="status"></div><canvas id="cvMarkerSeries" class="viz" height="180"></canvas>
     </div>
         <div class="grid-equal">
       <div class="panel">
@@ -1209,15 +1210,21 @@ async function renderCpuFlameSubView(artId) {
   cpuInspectEpoch++;document.getElementById("cpuInspector")?.replaceChildren();
   document.querySelectorAll("#cpuFlameSubtabs button").forEach(b=>b.classList.toggle("active",swim ? b.dataset.fm==="swimlanes" : b.dataset.fm==="left_heavy"));
   if(swim) {
-    opt.innerHTML='<button type="button" class="chip" id="swimZoomIn">＋</button><button type="button" class="chip" id="swimZoomOut">－</button><button type="button" class="chip" id="swimReset">↺</button>';
+    opt.innerHTML=`<button type="button" class="chip" id="swimZoomIn" aria-label="${t("放大时间轴","Zoom in time")}">＋</button>
+      <button type="button" class="chip" id="swimZoomOut" aria-label="${t("缩小时间轴","Zoom out time")}">－</button>
+      <button type="button" class="chip" id="swimReset">${t("重置视图","Reset view")}</button>
+      <button type="button" class="chip" id="swimClearMeasure" disabled>${t("清除测量","Clear measurement")}</button>`;
     const sq=cpuDetailQuery(artId,"",{max_frames:"12"});
     const bounds=cpuFrameSelection(ctx.timeline,range);
     if(bounds.length) {sq.set("start",bounds[0].frame_index);sq.set("end",bounds.at(-1).frame_index);}
     const lanes=await apiGet("/api/cpu/swimlanes?"+sq);
     if(!valid())return;
-    box.innerHTML=`<div class="crumb-bar">${t("泳道显示帧","Swimlane window")}: #${lanes.frame_start}–#${lanes.frame_end}</div><div class="scroll-box" style="max-height:480px"><canvas id="cvSwim" class="viz" height="360"></canvas></div>`;
+    box.innerHTML=`<div class="crumb-bar"><strong>${t("泳道显示帧","Swimlane window")}: #${lanes.frame_start}–#${lanes.frame_end}</strong>
+      <output id="swimMeasurement" role="status"></output></div>
+      <p class="cpu-swim-help">${t("左栏分隔线调整下方泳道高度；右侧滚轮缩放时间，Shift + 拖动平移，左键拖动测时，单击查看样本。","Drag a left divider to resize the lane below. Scroll over the track to zoom in time; Shift + drag to pan; drag to measure, click to inspect.")}</p>
+      <div class="scroll-box cpu-swim-scroll" id="cpuSwimScroller"><canvas id="cvSwim" class="viz" height="360" tabindex="0" aria-label="${t("线程泳道与时间测量","Thread timeline and time measurement")}"></canvas><div id="cpuSwimSpacer" aria-hidden="true"></div></div>`;
     mountSwimlaneCanvas(document.getElementById("cvSwim"),lanes,
-      {markerId:rs.focusMarker?.id,thread:rs.focusMarker?.thread,onPick:(span,lane)=>{
+      {rows:rs.swimRowsByThread??=Object.create(null),markerId:rs.focusMarker?.id,thread:rs.focusMarker?.thread,onPick:(span,lane)=>{
         selectCpuDetailMarker(ctx,span.marker_id,lane.thread_key,span.marker_name);
         showCpuSampleInspector(ctx,span,lane).catch(showCpuDetailError);
       }});
@@ -1240,10 +1247,11 @@ async function renderCpuFlameSubView(artId) {
     if(!valid())return;
     box.innerHTML=`<div class="crumb-bar"><div id="flameCrumbs"></div><div class="chip-row">
       <input id="flameSearchInp" aria-label="Highlight Marker" placeholder="${t("搜索高亮","Search highlight")}" value="${esc(rs.flameSearch||"")}" style="width:220px" />
+      <span class="cpu-flame-help">${t("滚轮横向缩放 · Shift 拖动平移","Wheel to zoom X · Shift drag to pan")}</span>
       <button type="button" class="chip" id="flameResetBtn">${t("重置缩放","Reset zoom")}</button></div></div>
       <div class="scroll-box" style="max-height:420px"><canvas id="cvFlame" class="viz" height="320"></canvas></div>`;
     mountInteractiveFlameCanvas(document.getElementById("cvFlame"),tree,false,document.getElementById("flameCrumbs"),document.getElementById("flameResetBtn"),document.getElementById("flameSearchInp"),null,{
-      markerId:rs.focusMarker?.thread===rs.detailThread?rs.focusMarker.id:null,onPick:node=>{
+      horizontal:true,markerId:rs.focusMarker?.thread===rs.detailThread?rs.focusMarker.id:null,onPick:node=>{
         selectCpuDetailMarker(ctx,node.marker_id,rs.detailThread,node.name);
         showCpuPathInspector(ctx,node,rs.detailThread,range,rs.invertedFlame).catch(showCpuDetailError);
       }
@@ -1268,12 +1276,19 @@ async function renderCpuMarkerSeries(ctx) {
   if(ep!==cpuMarkerEpoch||!cv.isConnected)return;
   const points=(series.points||series).map(p=>({frame:p.frame_index,value:p.self_ms,calls:p.calls}));
   cv.hidden=false;
-  let count=0,sum=0,min=Infinity,max=-Infinity;
-  for(const p of points)if(p.value!=null){count++;sum+=p.value;min=Math.min(min,p.value);max=Math.max(max,p.value);}
+  let count=0,activeFrames=0,sum=0,min=Infinity,max=-Infinity;
+  for(const p of points)if(p.value!=null){
+    count++;if(p.calls>0)activeFrames++;sum+=p.value;min=Math.min(min,p.value);max=Math.max(max,p.value);
+  }
   const average=count?sum/count:null;
-  const stat=(label,n)=>label+" "+(Number.isFinite(n)?n.toFixed(3)+" ms":"—");
+  const ms=n=>Number.isFinite(n)?n.toFixed(3)+" ms":"—";
+  const cell=(label,value,sub="")=>`<div class="cpu-marker-stat"><dt>${esc(label)}</dt><dd>${esc(value)}</dd>${sub?`<dd class="cpu-marker-caption">${esc(sub)}</dd>`:""}</div>`;
   const threadName=ctx.threads.find(th=>th.id===thread)?.name||thread;
-  summary.textContent=[name||`#${id}`,threadName,t("自耗时","Self time"),stat(t("平均","Avg"),average),stat(t("最大","Max"),max),stat(t("最小","Min"),min),`${count}/${points.length} ${t("有数据","with data")}`].join(" · ");
+  summary.innerHTML=`<div class="cpu-marker-identity"><strong title="${esc(name||`#${id}`)}">${esc(name||`#${id}`)}</strong><span>${esc(threadName)} · ${t("自耗时","Self time")}</span></div>
+    <dl class="cpu-marker-stats">${cell(t("平均","Average"),ms(average))}
+      ${cell(t("最大","Maximum"),ms(max))}${cell(t("最小","Minimum"),ms(min))}
+      ${cell(t("出现帧占比","Frames with calls"),count?`${(100*activeFrames/count).toFixed(1)}%`:"—",
+        `${activeFrames}/${count} ${t("有数据帧","covered frames")} · ${t("共","of")} ${points.length} ${t("帧","frames")}`)}</dl>`;
   let hover=null;
   let ruler={};
   const draw=()=>{
@@ -3963,13 +3978,17 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
   let stack = [rootNode];
   let boxes = [];
   let lastClickedNode = null;
-  const rowH = 22;
+  const rowH = 22, horizontal=detail?.horizontal===true, pad=horizontal?6:2;
+  const maxZoom=128, clearTargetPx=36;
+  let start=0, span=1, plotW=1, pan=null, suppressClick=false;
+  const clamp=(v,lo,hi)=>Math.min(hi,Math.max(lo,v));
+  const resetView=()=>{start=0;span=1;};
 
   const updateCrumbs = () => {
     if (!crumbsEl) return;
     crumbsEl.innerHTML = stack.map((n, i) => `<span class="crumb-item" data-idx="${i}">${esc(n.name)}</span>`).join(" / ");
     crumbsEl.querySelectorAll(".crumb-item").forEach(el => {
-      el.onclick = () => { hideTip(); stack = stack.slice(0, Number(el.dataset.idx) + 1); render(); };
+      el.onclick = () => { hideTip(); stack = stack.slice(0, Number(el.dataset.idx) + 1); resetView(); render(); };
     });
     const swBtn = document.getElementById(isDiff ? "diffFlameSandwichBtn" : "flameFocusSandwichBtn");
     if (swBtn) {
@@ -3994,24 +4013,27 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     const dynH = Math.max(210, maxD * (rowH + 2) + 14);
     const { ctx, w, h } = setupHiDpiCanvas(cv, dynH);
     boxes = [];
+    plotW=Math.max(1,w-2*pad);
+    if(horizontal){cv.dataset.xZoom=String(1/span);cv.dataset.xStart=String(start);cv.dataset.xPadding=String(pad);}
     const hl = isDiff ? "" : (STATE.raw.flameSearch || "").trim().toLowerCase();
     const totVal = n => isDiff ? Math.max(n.right_avg_ms, n.left_avg_ms, 0.0001) : Math.max(n.total_ms, 0.0001);
 
     function walk(node, x, width, depth) {
       const y = depth * (rowH + 2) + 4;
-      if (y > h || width < 1.2) return;
+      if (y > h || width < 1.2 || x+width<=pad || x>=w-pad) return;
+      const drawX=Math.max(x,pad), pixelWidth=Math.min(x+width,w-pad)-drawX;
       ctx.fillStyle = flameColor(node, isDiff, hl);
-      ctx.fillRect(x, y, Math.max(1, width - 1), rowH);
+      ctx.fillRect(drawX, y, Math.max(0, pixelWidth - 1), rowH);
       if ((hl && node.name.toLowerCase().includes(hl)) || (detail?.markerId!=null && detail.markerId===node.marker_id)) {
-        ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, width - 2), rowH - 1);
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.strokeRect(drawX + 0.5, y + 0.5, Math.max(0, pixelWidth - 2), rowH - 1);
       }
-      if (width > 40) {
+      if (pixelWidth > 40) {
         ctx.fillStyle = "#f8fafc"; ctx.font = "11px sans-serif";
         const lbl = isDiff ? `${node.name} (${node.delta_avg_ms >= 0 ? '+' : ''}${node.delta_avg_ms.toFixed(2)}ms)` : `${node.name} (${node.avg_frame_ms.toFixed(2)}ms/f)`;
-        const fit = fitCanvasText(ctx, lbl, width - 8);
-        if (fit) ctx.fillText(fit, x + 4, y + 15);
+        const fit = fitCanvasText(ctx, lbl, pixelWidth - 8);
+        if (fit) ctx.fillText(fit, drawX + 4, y + 15);
       }
-      boxes.push({ node, x, y, w: width, h: rowH });
+      boxes.push({ node, x:drawX, y, w:pixelWidth, sourceWidth:width, h: rowH });
       let cx = x;
       const pTot = totVal(node);
       for (const ch of (node.children || [])) {
@@ -4020,12 +4042,12 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
         cx += childPx;
       }
     }
-    walk(cur, 2, w - 4, 0);
+    walk(cur, pad-start*plotW/span, plotW/span, 0);
   };
   render();
   window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
 
-  if (resetBtn) resetBtn.onclick = () => { hideTip(); stack = [rootNode]; render(); };
+  if (resetBtn) resetBtn.onclick = () => { hideTip(); stack = [rootNode]; resetView(); render(); };
   if (searchInp) searchInp.oninput = () => { STATE.raw.flameSearch = searchInp.value; render(); };
 
   const hit = ev => {
@@ -4033,7 +4055,33 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     const mx = ev.clientX - r.left, my = ev.clientY - r.top;
     return boxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
   };
+  if(horizontal){
+    cv.onwheel=ev=>{
+      if(ev.deltaY===0||ev.shiftKey)return;
+      ev.preventDefault();
+      const b=hit(ev), ratio=clamp((ev.clientX-cv.getBoundingClientRect().left-pad)/plotW,0,1);
+      // At a narrow Marker, cap the zoom once its box is selectable.
+      // Over an already-wide region or background the global cap still applies.
+      const narrow=b&&b.node.marker_id!=null&&b.sourceWidth*span<clearTargetPx;
+      const floor=b&&narrow?Math.max(1/maxZoom,b.sourceWidth*span/clearTargetPx):1/maxZoom;
+      const next=ev.deltaY<0?Math.min(span,clamp(span*.78,floor,1)):clamp(span*1.28,1/maxZoom,1);
+      const anchor=start+ratio*span;
+      start=clamp(anchor-ratio*next,0,1-next);span=next;hideTip();render();
+    };
+    cv.onpointerdown=ev=>{
+      if(!(ev.button===1||ev.button===0&&ev.shiftKey))return;
+      ev.preventDefault();cv.setPointerCapture?.(ev.pointerId);
+      pan={x:ev.clientX,start};suppressClick=true;hideTip();
+    };
+    cv.onpointermove=ev=>{
+      if(!pan)return;
+      start=clamp(pan.start-(ev.clientX-pan.x)*span/plotW,0,1-span);render();
+    };
+    const finish=()=>{pan=null;setTimeout(()=>{suppressClick=false;},0);};
+    cv.onpointerup=cv.onpointercancel=cv.onlostpointercapture=finish;
+  }
   cv.onmousemove = ev => {
+    if(pan)return;
     const b = hit(ev);
     if (!b) return hideTip();
     const n = b.node;
@@ -4045,12 +4093,14 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
   };
   cv.onmouseleave = hideTip;
   cv.onclick = ev => {
+    if(suppressClick||horizontal&&ev.shiftKey)return;
     hideTip();
     const b = hit(ev);
     if (!b) return;
     if (b.node !== rootNode) {lastClickedNode = b.node; detail?.onPick?.(b.node);}
     if (b.node !== stack[stack.length - 1] && b.node.children && b.node.children.length) {
       stack.push(b.node);
+      resetView();
       render();
     } else if (b.node !== rootNode && onLeafOrDblClick) {
       onLeafOrDblClick(b.node);
@@ -4065,111 +4115,192 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     else if (onLeafOrDblClick) onLeafOrDblClick(target);
     else if (!isDiff) jumpRawToSandwich(target.name);
   };
-  cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); render(); } };
+  cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); resetView(); render(); } };
 }
 
 function mountSwimlaneCanvas(cv, data, detail=null) {
-  if (!cv || !data.lanes.length) return;
-  let viewStart = 0, viewDur = Math.max(data.total_duration_ms, 0.5);
-  let dragging = false, lastX = 0, spanBoxes = [];
-
-  const render = () => {
-    const fullH=data.lanes.reduce((n,l)=>n+Math.min(l.max_depth+1,26)*16+14,18);
-    const { ctx, w, h } = setupHiDpiCanvas(cv,Math.max(160,fullH));
-    spanBoxes = [];
-    const labelW = 148, pw = w - labelW - 8;
-    const xOf = ms => labelW + ((ms - viewStart) / viewDur) * pw;
-
-    for (const fb of data.frame_boundaries) {
-      const fx = xOf(fb.start_ms);
-      if (fx >= labelW && fx <= w) {
-        ctx.strokeStyle = "rgba(148,163,184,0.28)";
-        ctx.beginPath(); ctx.moveTo(fx, 0); ctx.lineTo(fx, h); ctx.stroke();
-        ctx.fillStyle = "#94a3b8"; ctx.font = "10px sans-serif";
-        ctx.fillText(`#${fb.frame_index}`, fx + 3, 11);
-      }
-    }
-
-    let yCursor = 18;
-    for (const lane of data.lanes) {
-      const depthRows = Math.min(lane.max_depth + 1, 26);
-      const laneH = depthRows * 16 + 10;
-      if (yCursor > h) break;
-      ctx.fillStyle = "rgba(30,41,59,0.65)";
-      ctx.fillRect(0, yCursor, labelW - 4, laneH - 2);
-      ctx.fillStyle = "#f8fafc"; ctx.font = "bold 11px sans-serif";
-      ctx.fillText(lane.thread_name.slice(0, 19), 6, yCursor + 15);
-      ctx.fillStyle = "#94a3b8"; ctx.font = "10px sans-serif";
-      ctx.fillText(`Busy ${lane.busy_ms.toFixed(1)}ms`, 6, yCursor + 29);
-
-      for (const sp of lane.spans) {
-        if (sp.depth >= depthRows) continue;
-        const x1 = xOf(sp.start_ms), x2 = xOf(sp.start_ms + sp.duration_ms);
-        if (x2 < labelW || x1 > w) continue;
-        const bx = Math.max(labelW, x1), bw = Math.max(1.2, Math.min(w, x2) - bx);
-        const by = yCursor + sp.depth * 16 + 2;
-        ctx.fillStyle = sp.is_wait ? "rgba(100,116,139,0.35)" : (CAT_PALETTE[sp.category] || "#3b82f6");
-        ctx.fillRect(bx, by, bw, 14);
-        if(detail?.markerId!=null&&detail.markerId===sp.marker_id&&detail.thread===lane.thread_key){ctx.strokeStyle="#fef08a";ctx.lineWidth=1.2;ctx.strokeRect(bx,by,bw,14);}
-        if (bw > 44) {
-          ctx.fillStyle = "#fff"; ctx.font = "10px sans-serif";
-          const fit = fitCanvasText(ctx, sp.marker_name, bw - 6);
-          if (fit) ctx.fillText(fit, bx + 3, by + 11);
+  if(!cv||!data.lanes.length)return;
+  const scroller=cv.parentElement, spacer=document.getElementById("cpuSwimSpacer");
+  const output=document.getElementById("swimMeasurement"), clear=document.getElementById("swimClearMeasure");
+  const labelW=148, rulerH=30, rowH=16, gripH=8, maxViewport=480;
+  const total=Math.max(.001,data.total_duration_ms), minDuration=Math.min(.02,total);
+  const rowPrefs=detail?.rows??Object.create(null);
+  const clamp=(v,lo,hi)=>Math.min(hi,Math.max(lo,v));
+  const maxRows=lane=>Math.max(1,lane.max_depth+1);
+  let viewStart=0,viewDur=total,measure=null,gesture=null,spanBoxes=[],grips=[];
+  let width=1,plotW=1;
+  const xOf=ms=>labelW+(ms-viewStart)/viewDur*plotW;
+  const timeAt=x=>clamp(viewStart+(x-labelW)/plotW*viewDur,0,total);
+  const setView=(start,duration)=>{
+    viewDur=clamp(duration,minDuration,total);
+    viewStart=clamp(start,0,Math.max(0,total-viewDur));
+  };
+  const readableDuration=n=>n.toFixed(3)+" ms";
+  const chooseTick=duration=>{
+    const ideal=duration/Math.max(2,Math.floor(plotW/105)), power=10**Math.floor(Math.log10(ideal));
+    return ([1,2,5,10].find(x=>x*power>=ideal)||10)*power;
+  };
+  const makeLanes=()=>{
+    let y=rulerH;
+    return data.lanes.map(lane=>{
+      const rowCount=clamp(rowPrefs[lane.thread_key]??Math.min(12,maxRows(lane)),1,maxRows(lane));
+      const height=rowCount*rowH+gripH+8;
+      const item={lane,rowCount,y,height}; y+=height; return item;
+    });
+  };
+  const render=()=>{
+    const lanes=makeLanes(), last=lanes.at(-1), totalHeight=last.y+last.height+2;
+    const viewportLimit=Number.parseFloat(getComputedStyle(scroller).maxHeight)||maxViewport;
+    const viewport=Math.min(viewportLimit,Math.max(105,totalHeight));
+    const {ctx,w,h}=setupHiDpiCanvas(cv,viewport);
+    width=w;plotW=Math.max(1,w-labelW-8);
+    spacer.style.height=Math.max(0,totalHeight-viewport)+"px";
+    const scroll=scroller.scrollTop;
+    spanBoxes=[];grips=[];
+    ctx.clearRect(0,0,w,h);
+    ctx.fillStyle="#0b1220";ctx.fillRect(0,0,w,h);
+    ctx.save();
+    ctx.beginPath();ctx.rect(0,rulerH,w,h-rulerH);ctx.clip();
+    for(const {lane,rowCount,y,height} of lanes){
+      const top=y-scroll;
+      if(top+height<=rulerH||top>=h)continue;
+      ctx.fillStyle="#121e32";ctx.fillRect(0,top,labelW-1,height);
+      ctx.fillStyle="#32415c";ctx.fillRect(0,top,labelW-1,gripH);
+      ctx.fillStyle="#93a8c6";ctx.fillRect(labelW/2-13,top+3,26,2);
+      grips.push({lane,rowCount,y:top});
+      ctx.fillStyle="#f8fafc";ctx.font="bold 11px sans-serif";
+      ctx.fillText(fitCanvasText(ctx,lane.thread_name,labelW-14),8,top+gripH+13);
+      ctx.fillStyle="#9fb1c9";ctx.font="10px sans-serif";
+      ctx.fillText(`${rowCount}/${maxRows(lane)} ${t("层","levels")}`,8,top+gripH+27);
+      ctx.strokeStyle="#26344c";ctx.beginPath();ctx.moveTo(labelW,top+.5);ctx.lineTo(w,top+.5);ctx.stroke();
+      for(const sp of lane.spans){
+        if(sp.depth>=rowCount)continue;
+        const x1=xOf(sp.start_ms),x2=xOf(sp.start_ms+sp.duration_ms);
+        if(x2<labelW||x1>w-8)continue;
+        const x=Math.max(labelW,x1),bw=Math.min(w-8-x,Math.max(1.2,x2-x));
+        if(bw<=0)continue;
+        const y=top+gripH+sp.depth*rowH+2;
+        ctx.fillStyle=sp.is_wait?"#35455e":(CAT_PALETTE[sp.category]||"#3b82f6");ctx.fillRect(x,y,bw,14);
+        if(detail?.markerId===sp.marker_id&&detail.thread===lane.thread_key){
+          ctx.strokeStyle="#fef08a";ctx.lineWidth=1.2;ctx.strokeRect(x,y,bw,14);ctx.lineWidth=1;
         }
-        spanBoxes.push({ sp, lane, x: bx, y: by, w: bw, h: 14 });
+        if(bw>44){ctx.fillStyle="#fff";ctx.font="10px sans-serif";ctx.fillText(fitCanvasText(ctx,sp.marker_name,bw-6),x+3,y+11);}
+        spanBoxes.push({sp,lane,x,y,w:bw,h:14});
       }
-      yCursor += laneH + 4;
     }
+    ctx.strokeStyle="rgba(156,177,210,.24)";
+    for(const frame of data.frame_boundaries){
+      const x=xOf(frame.start_ms);if(x<labelW||x>w-8)continue;
+      ctx.beginPath();ctx.moveTo(x,rulerH);ctx.lineTo(x,h);ctx.stroke();
+      ctx.fillStyle="#b9c9df";ctx.font="10px sans-serif";ctx.fillText(`#${frame.frame_index}`,x+4,rulerH+11);
+    }
+    const range=measure?[Math.min(...measure),Math.max(...measure)]:null;
+    const lo=range?xOf(range[0]):0, hi=range?xOf(range[1]):0;
+    const lx=clamp(lo,labelW,w-8),hx=clamp(hi,labelW,w-8);
+    if(range&&hx>lx){
+      ctx.fillStyle="rgba(241,185,74,.22)";ctx.fillRect(lx,rulerH,hx-lx,h-rulerH);
+      ctx.strokeStyle="#e5ab49";
+      for(const x of [lo,hi])if(x>=labelW&&x<=w-8){ctx.beginPath();ctx.moveTo(x,rulerH);ctx.lineTo(x,h);ctx.stroke();}
+    }
+    ctx.restore();
+    ctx.fillStyle="#17243a";ctx.fillRect(0,0,w,rulerH);
+    ctx.fillStyle="#b8cbe4";ctx.font="bold 11px sans-serif";ctx.fillText(t("线程 / 深度","Thread / depth"),8,18);
+    ctx.fillStyle="#cbd5e1";ctx.font="10px sans-serif";
+    const step=chooseTick(viewDur),digits=Math.max(0,Math.min(4,-Math.floor(Math.log10(step))));
+    for(let i=Math.ceil(viewStart/step); i*step<=viewStart+viewDur+step*1e-8;i++){
+      const ms=i*step,x=xOf(ms);
+      ctx.fillRect(x,22,1,8);
+      if(x+58<=w)ctx.fillText(ms.toFixed(digits)+" ms",x+4,18);
+    }
+    if(range&&hx>lx){
+      ctx.fillStyle="#dca95b";ctx.fillRect(lx,0,hx-lx,3);
+      const label="Δ "+readableDuration(range[1]-range[0]);
+      ctx.font="bold 11px sans-serif";
+      const size=ctx.measureText(label).width+12;
+      const x=clamp((lx+hx-size)/2,labelW,Math.max(labelW,w-size-8));
+      ctx.fillStyle="#493720";ctx.fillRect(x,4,size,18);
+      ctx.fillStyle="#ffe0a3";ctx.fillText(label,x+6,17);
+    }
+    output.textContent=range?`${readableDuration(range[0])} → ${readableDuration(range[1])} · Δ ${readableDuration(range[1]-range[0])}`:"";
+    clear.disabled=!range;
+    cv.dataset.viewStart=String(viewStart);cv.dataset.viewDuration=String(viewDur);
+    cv.dataset.measureMs=range?String(range[1]-range[0]):"";
+    cv.dataset.laneRows=JSON.stringify(lanes.map(({lane,rowCount})=>[lane.thread_key,rowCount]));
   };
-  render();
-  window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
-
-  const btnIn = document.getElementById("swimZoomIn"), btnOut = document.getElementById("swimZoomOut"), btnRst = document.getElementById("swimReset");
-  if (btnIn) btnIn.onclick = () => { viewDur = Math.max(0.05, viewDur * 0.65); render(); };
-  if (btnOut) btnOut.onclick = () => { viewDur = Math.min(data.total_duration_ms * 1.1, viewDur * 1.45); render(); };
-  if (btnRst) btnRst.onclick = () => { viewStart = 0; viewDur = Math.max(data.total_duration_ms, 0.5); render(); };
-
-  cv.onwheel = ev => {
-    ev.preventDefault();
-    const factor = ev.deltaY < 0 ? 0.8 : 1.25;
-    const r = cv.getBoundingClientRect();
-    const ratio = Math.max(0, (ev.clientX - r.left - 148) / Math.max(1, cv.clientWidth - 156));
-    const anchor = viewStart + ratio * viewDur;
-    viewDur = Math.max(0.02, Math.min(data.total_duration_ms * 1.1, viewDur * factor));
-    viewStart = Math.max(0, anchor - ratio * viewDur);
-    render();
+  const pos=ev=>{const r=cv.getBoundingClientRect();return {x:ev.clientX-r.left,y:ev.clientY-r.top};};
+  const gripAt=p=>p.x>=0&&p.x<labelW&&p.y>=rulerH?grips.find(g=>p.y>=g.y&&p.y<=g.y+gripH):null;
+  const spanAt=p=>p.y>=rulerH&&spanBoxes.find(b=>p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h);
+  const zoom=(factor,ratio)=>{
+    const anchor=viewStart+ratio*viewDur, duration=clamp(viewDur*factor,minDuration,total);
+    setView(anchor-ratio*duration,duration);hideTip();render();
   };
-  let dragMoved = false;
-  cv.onmousedown = ev => { if (ev.button !== 0) return; dragging = true; dragMoved = false; lastX = ev.clientX; };
-  registerWindowListener("mouseup", () => { dragging = false; });
-  cv.onmousemove = ev => {
-    if (dragging) {
-      const dx = ev.clientX - lastX; lastX = ev.clientX;
-      if (Math.abs(dx) > 2) dragMoved = true;
-      viewStart = Math.max(0, viewStart - (dx / Math.max(1, cv.clientWidth - 156)) * viewDur);
-      render();
+  document.getElementById("swimZoomIn").onclick=()=>zoom(.65,.5);
+  document.getElementById("swimZoomOut").onclick=()=>zoom(1.45,.5);
+  document.getElementById("swimReset").onclick=()=>{setView(0,total);measure=null;hideTip();render();};
+  clear.onclick=()=>{measure=null;render();};
+  cv.onkeydown=ev=>{if(ev.key==="Escape"&&measure){ev.preventDefault();measure=null;render();}};
+  cv.onwheel=ev=>{
+    const {x}=pos(ev);
+    if(ev.deltaY===0)return;
+    if(x<labelW||ev.shiftKey){
+      if(scroller.scrollHeight>scroller.clientHeight){
+        ev.preventDefault();
+        const scale=ev.deltaMode===1?rowH:ev.deltaMode===2?scroller.clientHeight:1;
+        scroller.scrollTop+=ev.deltaY*scale;
+      }
       return;
     }
-    const r = cv.getBoundingClientRect();
-    const mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    const hit = spanBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
-    if (hit) {
-      const s = hit.sp;
-      showTip(ev, `${s.marker_name} [${s.category}]\nStart: +${s.start_ms.toFixed(3)} ms · Dur: ${s.duration_ms.toFixed(3)} ms (Self ${s.self_ms.toFixed(3)} ms)${s.gc_alloc_bytes ? "\nGC.Alloc: " + fmtBytes(s.gc_alloc_bytes) : ""}${s.related_object ? "\nObject: " + s.related_object : ""}\n(Click span to inspect Sandwich)`);
-    } else hideTip();
+    ev.preventDefault();zoom(ev.deltaY<0?.8:1.25,clamp((x-labelW)/plotW,0,1));
   };
-  cv.onclick = ev => {
-    if (dragMoved) return;
-    const r = cv.getBoundingClientRect();
-    const mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    const hit = spanBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
-    if (hit && hit.sp && hit.sp.marker_name) {
-      hideTip();
-      if(detail)detail.onPick?.(hit.sp,hit.lane);
-      else jumpRawToSandwich(hit.sp.marker_name);
+  cv.onpointerdown=ev=>{
+    if(ev.button!==0&&ev.button!==1)return;
+    const p=pos(ev),grip=ev.button===0&&gripAt(p);
+    const kind=grip?"resize":p.x<labelW?null:(ev.shiftKey||ev.button===1)?"pan":"measure";
+    if(!kind)return;
+    ev.preventDefault();hideTip();cv.focus({preventScroll:true});
+    cv.setPointerCapture?.(ev.pointerId);
+    gesture={kind,grip,start:p,time:timeAt(p.x),viewStart,previous:measure,moved:false};
+  };
+  cv.onpointermove=ev=>{
+    const p=pos(ev);
+    if(gesture){
+      const dx=p.x-gesture.start.x,dy=p.y-gesture.start.y;
+      gesture.moved||=Math.abs(gesture.kind==="resize"?dy:dx)>=4;
+      if(!gesture.moved)return;
+      if(gesture.kind==="resize"){
+        const {lane,rowCount}=gesture.grip;
+        rowPrefs[lane.thread_key]=clamp(rowCount+Math.round(dy/rowH),1,maxRows(lane));
+      }else if(gesture.kind==="pan"){
+        setView(gesture.viewStart-dx/plotW*viewDur,viewDur);
+      }else{
+        measure=[gesture.time,timeAt(p.x)];
+      }
+      render();return;
+    }
+    cv.style.cursor=gripAt(p)?"ns-resize":p.x<labelW?"default":ev.shiftKey?"grab":"crosshair";
+    const hit=spanAt(p);
+    if(hit){
+      const sp=hit.sp;
+      showTip(ev,`${sp.marker_name} [${sp.category}]\n${t("起点","Start")}: +${readableDuration(sp.start_ms)} · ${t("耗时","Duration")}: ${readableDuration(sp.duration_ms)} (${t("自耗时","Self")} ${readableDuration(sp.self_ms)})`);
+    }else hideTip();
+  };
+  cv.onpointerup=ev=>{
+    if(!gesture)return;
+    const g=gesture,p=pos(ev);gesture=null;
+    if(g.kind==="measure"){
+      if(g.moved){measure=[g.time,timeAt(p.x)];render();}
+      else{const hit=spanAt(p);if(hit&&detail?.onPick)detail.onPick(hit.sp,hit.lane);}
     }
   };
-  cv.onmouseleave = hideTip;
+  cv.onpointercancel=cv.onlostpointercapture=()=>{
+    if(!gesture)return;
+    if(gesture.kind==="measure")measure=gesture.previous;
+    gesture=null;render();
+  };
+  cv.onpointerleave=hideTip;
+  cv.oncontextmenu=ev=>ev.preventDefault();
+  scroller.onscroll=()=>{hideTip();render();};
+  render();window.__canvasRedraws.push(()=>{if(cv.isConnected)render();});
 }
 
 function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick) {
