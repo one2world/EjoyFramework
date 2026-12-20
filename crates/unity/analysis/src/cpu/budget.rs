@@ -329,11 +329,11 @@ impl CpuBudgetConfig {
                 if module.markers.is_empty() || module.stats.is_empty() || module.markers.iter().any(|r| r.name.trim().is_empty()) {
                     bail!("{project}: {} must specify markers and statistics", module.id);
                 }
-                if module.wait_only && module.markers.iter().any(|r| r.thread.as_deref() != Some("main")
+                if module.wait_only && module.markers.iter().any(|r| r.thread.as_deref().is_none_or(|thread| thread.trim().is_empty())
                     || matches!(r.name.as_str(), "WaitForTargetFPS" | "Idle" | "Sleep" | "Semaphore.WaitForSignal"
                         | "Gfx.WaitForPresentOnGfxThread" | "Gfx.WaitForPresent" | "Gfx.WaitForRenderThread"
                         | "Gfx.WaitForCommands" | "Gfx.WaitForGfxCommandsFromMainThread")) {
-                    bail!("{project}: {} requires an explicit main-thread synchronization marker, not pacing, present or a generic wait", module.id);
+                    bail!("{project}: {} requires an explicit thread and synchronization marker, not pacing, present or a generic wait", module.id);
                 }
                 if module.stats.iter().collect::<BTreeSet<_>>().len() != module.stats.len() {
                     bail!("{project}: {} repeats a statistic", module.id);
@@ -832,6 +832,39 @@ mod tests {
         assert_eq!(m["gpu"].values.get(Statistic::Mean),Some(1.5));
         assert_eq!(m["unknown"].complete_frames,0);
         assert_eq!((acc.attributed_ms,acc.wait_ms,acc.unattributed_ms),(20.0,10.0,2.0));
+    }
+
+    #[test]
+    fn execution_and_wait_budgets_follow_the_configured_thread() {
+        let mut f = frame(1, vec![sample(1,None,0,0,2,0),sample(5,None,0,2,3,0)]);
+        for (tid, work, wait) in [(2,4,5),(3,6,7)] {
+            f.threads.insert(tid,ThreadFrameSlice {thread_id:tid,
+                samples:vec![sample(1,None,0,0,work,0),sample(5,None,0,work,wait,0)], ..Default::default()});
+        }
+        let mut s = session(vec![f]);
+        s.markers.insert(5,ProfilerMarker {id:5,name:"WaitForJobGroupID".into(),flags:0,category_id:0,metadata_descs:vec![]});
+        for (tid,name,group) in [(2,"Render Thread",""),(3,"Worker 0","Job")] {
+            s.threads.insert(tid,ProfilerThread {thread_id:tid,os_thread_id:tid,index:tid as u32,name:name.into(),group:group.into()});
+        }
+        let c = config(r#"{"projects":{"Game":{"metrics":[
+            {"id":"main_execution","label":"Main execution","markers":[{"name":"A","thread":"main"}]},
+            {"id":"render_execution","label":"Render execution","markers":[{"name":"A","thread":"render"}]},
+            {"id":"worker_execution","label":"Worker execution","markers":[{"name":"A","thread":"Job.Worker 0"}]},
+            {"id":"main_wait","label":"Main wait","wait_only":true,"markers":[{"name":"WaitForJobGroupID","thread":"main"}]},
+            {"id":"render_wait","label":"Render wait","wait_only":true,"markers":[{"name":"WaitForJobGroupID","thread":"render"}]},
+            {"id":"worker_wait","label":"Worker wait","wait_only":true,"markers":[{"name":"WaitForJobGroupID","thread":"Job.Worker 0"}]}
+        ]}}}"#);
+        let p = c.projects.get("Game");
+        let (m, _, totals) = calculate_modules(&s,&[&s.frames[0]],p,false);
+        for (id,expected) in [("main_execution",2.0),("render_execution",4.0),("worker_execution",6.0),
+            ("main_wait",3.0),("render_wait",5.0),("worker_wait",7.0)] {
+            assert_eq!(m[id].values.get(Statistic::Mean),Some(expected),"{id}");
+        }
+        assert_eq!((totals.attributed_ms,totals.wait_ms,totals.conflict_ms),(12.0,15.0,0.0));
+        s.frames[0].threads.remove(&2);
+        let (m, _, _) = calculate_modules(&s,&[&s.frames[0]],p,false);
+        assert_eq!(m["render_wait"].complete_frames,0);
+        assert_eq!(m["main_wait"].values.get(Statistic::Mean),Some(3.0));
     }
 
     #[test]
