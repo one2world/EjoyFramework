@@ -94,6 +94,66 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void Scope_TransferMovesOwnershipExactlyOnce()
+        {
+            using var root = m_Manager.CreateScope("root");
+            var previous = root.CreateChild("previous");
+            var next = root.CreateChild("next");
+            var handle = previous.LoadAsset("shared");
+            Assert.Throws<InvalidOperationException>(() => previous.TransferTo(handle, next));
+            m_Loader.CompleteNext();
+            previous.TransferTo(handle, next);
+            Assert.Throws<InvalidOperationException>(() => previous.TransferTo(handle, next));
+            previous.Dispose();
+            Assert.AreEqual(0, m_Loader.UnloadCalls);
+            next.Dispose();
+            Assert.AreEqual(1, m_Loader.UnloadCalls);
+        }
+
+        [Test]
+        public async System.Threading.Tasks.Task Scope_ReleaseDrainsLateReadsAndKeepsSiblingAlive()
+        {
+            using var root = m_Manager.CreateScope("root");
+            var lobby = root.CreateChild("lobby");
+            var match = root.CreateChild("match");
+            var region = match.CreateChild("region");
+            var a = lobby.LoadAsset("shared");
+            var b = region.LoadAsset("shared");
+            m_Loader.CompleteNext();
+            var closing = match.ReleaseAsync();
+            Assert.AreSame(closing, match.ReleaseAsync());
+            Assert.IsFalse(closing.IsCompleted);
+            Assert.AreEqual(LoadAssetStatus.Cancelled, b.Status);
+            var owners = new List<ResourceOwnerInfo>();
+            root.GetPendingReleases(owners);
+            Assert.AreEqual(1, owners.Count);
+            Assert.AreEqual(region.Id, owners[0].ScopeId);
+            Assert.Throws<ObjectDisposedException>(() => region.LoadAsset("other"));
+            m_Loader.CompleteNext();
+            await closing;
+            root.GetPendingReleases(owners);
+            Assert.IsEmpty(owners);
+            Assert.AreEqual(LoadAssetStatus.Done, a.Status);
+            Assert.AreEqual(1, m_Loader.UnloadCalls);
+            await root.ReleaseAsync();
+            Assert.AreEqual(2, m_Loader.UnloadCalls);
+        }
+
+        [Test]
+        public async System.Threading.Tasks.Task Scope_WorkerCancellationCompletesOnOwnerThread()
+        {
+            using var scope = m_Manager.CreateScope("match");
+            using var token = new System.Threading.CancellationTokenSource();
+            var task = scope.LoadAssetAsync<object>("a", token.Token);
+            await System.Threading.Tasks.Task.Run(() => token.Cancel());
+            try { await task; Assert.Fail("Cancellation expected"); }
+            catch (OperationCanceledException) { }
+            m_Loader.CompleteNext();
+            await scope.ReleaseAsync();
+            Assert.AreEqual(1, m_Loader.UnloadCalls);
+        }
+
+        [Test]
         public void UnderCapacity_DispatchesSynchronously()
         {
             m_Manager.MaxConcurrentRequests = 2;

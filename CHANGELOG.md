@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Resource lifecycle and content delivery
+
+- Added hierarchical resource scopes, bundle leases, owner snapshots and awaitable release. Merged reads reserve references before delivering callbacks. Delayed unloads verify handle identity and generation.
+- Added scene activation gating and serialized transitions through SceneSlot. A retired load cannot publish a successful scene selection.
+- Added signed content catalogs, on-demand dependency resolution, version pins, atomic release selection, rollback and disk budgeting. See the [integration guide](docs/ResourceLifecycle.md).
+
 ### Migration (breaking changes)
 
 - Update interface implementations and named arguments using the [API migration table](docs/DirectoryConventions.md#naming-migration). Frame callbacks use Unity time terminology. Gameplay durations, network timing and input frame limits now include their units.

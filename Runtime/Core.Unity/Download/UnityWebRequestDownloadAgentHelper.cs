@@ -21,6 +21,8 @@ namespace EjoyFramework.Core.Unity
     /// </summary>
     public sealed class UnityWebRequestDownloadAgentHelper : IDownloadAgentHelper
     {
+        internal bool DisableRedirects { get; set; }
+        internal int TimeoutSeconds { get; set; }
         private UnityWebRequest m_UnityWebRequest;
         private UnityWebRequestAsyncOperation m_Operation;
         private bool m_Disposed;
@@ -44,6 +46,9 @@ namespace EjoyFramework.Core.Unity
             try
             {
                 m_UnityWebRequest = new UnityWebRequest(downloadUri, UnityWebRequest.kHttpVerbGET);
+                m_Disposed = false;
+                if (DisableRedirects) m_UnityWebRequest.redirectLimit = 0;
+                m_UnityWebRequest.timeout = TimeoutSeconds;
                 // 新任务必须截断可能残留的半文件；仅续传请求才追加。
                 DownloadHandlerFile handler = new DownloadHandlerFile(
                     savePath,
@@ -61,7 +66,6 @@ namespace EjoyFramework.Core.Unity
 
                 m_Operation = m_UnityWebRequest.SendWebRequest();
                 m_LastReportedBytes = 0UL;
-                m_Disposed = false;
             }
             catch (Exception ex)
             {

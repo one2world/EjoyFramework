@@ -1,0 +1,327 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
+
+namespace EjoyFramework.Core.Resource
+{
+    /// <summary>Optional loader capability. The returned pin owns the entire dependency closure.</summary>
+    public interface IBundleProvider
+    {
+        Task<IDisposable> PinBundleAsync(string name, IProgress<float> progress);
+        bool ContainsAsset(string bundle, string asset);
+        void GetBundleSnapshots(List<BundleSnapshot> results);
+        bool DependsOn(string bundle, string dependency);
+        string GetBundleName(string asset);
+    }
+
+    public readonly struct BundleSnapshot
+    {
+        public readonly string Name;
+        public readonly long SizeBytes;
+        public readonly int References, Readers, Waiters;
+        public readonly bool IsLoading, PendingUnload;
+        public BundleSnapshot(string name, long sizeBytes, int references, int readers, int waiters, bool loading, bool pendingUnload = false)
+        {
+            Name = name;
+            SizeBytes = sizeBytes;
+            References = references;
+            Readers = readers;
+            Waiters = waiters;
+            IsLoading = loading;
+            PendingUnload = pendingUnload;
+        }
+    }
+
+    public readonly struct ResourceOwnerInfo
+    {
+        public readonly long ScopeId;
+        public readonly string ScopePath, AssetName, BundleName, ContentVersion;
+        public readonly int RequestId;
+        public readonly float Progress;
+        public readonly bool IsDependency, PendingRelease;
+        public readonly double AgeSeconds;
+        internal ResourceOwnerInfo(ResourceScope scope, IAssetLoadHandle handle, string bundle,
+            bool dependency, bool pending, double started)
+        {
+            ScopeId = scope.Id;
+            ScopePath = scope.Path;
+            ContentVersion = scope.ContentVersion;
+            AssetName = handle?.AssetName;
+            RequestId = handle?.Id ?? 0;
+            Progress = handle?.Progress ?? scope.BundleProgress;
+            BundleName = bundle;
+            IsDependency = dependency;
+            PendingRelease = pending;
+            AgeSeconds = Utility.Timestamp.Seconds - started;
+        }
+    }
+
+    public static class ResourceScopeExtensions
+    {
+        public static ResourceScope CreateScope(this IResourceManager resources, string name)
+            => new ResourceScope(resources, name);
+
+        // Register on the owner thread. CancellationToken callbacks may run on any thread.
+        public static CancellationTokenRegistration RegisterMainThreadCancellation(
+            this CancellationToken token, Action cancel)
+        {
+            if (!token.CanBeCanceled) return default;
+            var context = SynchronizationContext.Current;
+            if (context?.GetType() == typeof(SynchronizationContext)) context = null;
+            int owner = Thread.CurrentThread.ManagedThreadId;
+            var dispatcher = context == null ? Framework.GetModule<IMainThreadDispatcher>() : null;
+            return token.Register(() =>
+            {
+                if (Thread.CurrentThread.ManagedThreadId == owner) cancel();
+                else if (context != null) context.Post(_ => cancel(), null);
+                else dispatcher.Post(cancel);
+            });
+        }
+    }
+
+    /// <summary>Main-thread lifetime tree. Assets returned to callers are borrowed until release.</summary>
+    public sealed class ResourceScope : IDisposable
+    {
+        private static long s_NextId;
+        private readonly IResourceManager m_Resources;
+        private readonly IBundleProvider m_Provider;
+        private readonly ResourceScope m_Parent;
+        private readonly List<ResourceScope> m_Children = new List<ResourceScope>();
+        private readonly List<Entry> m_Entries = new List<Entry>();
+        private readonly double m_Started = Utility.Timestamp.Seconds;
+        private readonly string m_Bundle;
+        private Task<IDisposable> m_Pin;
+        private TaskCompletionSource<bool> m_Release;
+        private readonly Action m_OnReleased;
+
+        private sealed class Entry
+        {
+            public IAssetLoadHandle Handle;
+            public double Started = Utility.Timestamp.Seconds;
+            public Task Drained => Handle is ResourceManager.AssetLoadHandle h ? h.Drained : Task.CompletedTask;
+        }
+
+        internal ResourceScope(IResourceManager resources, string name, ResourceScope parent = null,
+            string bundle = null, string version = null, Action onReleased = null)
+        {
+            Framework.EnsureMainThread(nameof(ResourceScope));
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Scope name required.", nameof(name));
+            m_Resources = resources ?? throw new ArgumentNullException(nameof(resources));
+            m_Provider = (resources as ResourceManager)?.Loader as IBundleProvider ?? resources as IBundleProvider;
+            m_Parent = parent;
+            m_Bundle = bundle;
+            m_OnReleased = onReleased;
+            ContentVersion = parent?.ContentVersion ?? version;
+            Path = parent == null ? name : parent.Path + "/" + name;
+            parent?.m_Children.Add(this);
+        }
+
+        public long Id { get; } = Interlocked.Increment(ref s_NextId);
+        public string Path { get; }
+        public string ContentVersion { get; }
+        public bool IsDisposed => m_Release != null;
+        internal float BundleProgress { get; private set; }
+        private sealed class BundleProgressObserver : IProgress<float>
+        {
+            private readonly ResourceScope m_Scope;
+            private readonly IProgress<float> m_Progress;
+            internal BundleProgressObserver(ResourceScope scope, IProgress<float> progress)
+            {
+                m_Scope = scope;
+                m_Progress = progress;
+            }
+
+            public void Report(float value)
+            {
+                if (m_Scope.IsDisposed) return;
+                m_Scope.BundleProgress = value;
+                m_Progress?.Report(value);
+            }
+        }
+
+        private void EnsureOpen()
+        {
+            Framework.EnsureMainThread(nameof(ResourceScope));
+            if (IsDisposed) throw new ObjectDisposedException(Path);
+        }
+
+        public ResourceScope CreateChild(string name)
+        {
+            EnsureOpen();
+            return new ResourceScope(m_Resources, name, this);
+        }
+
+        public IAssetLoadHandle LoadAsset(string name, Type type = null, int priority = 0)
+        {
+            EnsureOpen();
+            if (m_Bundle != null && !m_Provider.ContainsAsset(m_Bundle, name))
+                throw new ArgumentException("Asset is not in bundle " + m_Bundle, nameof(name));
+            var handle = m_Resources.LoadAssetWithHandle(name, type, priority, this);
+            if (IsDisposed)
+            {
+                if (handle.Status == LoadAssetStatus.Done) m_Resources.UnloadAsset(handle.Asset);
+                else handle.Cancel();
+                throw new ObjectDisposedException(Path);
+            }
+            m_Entries.Add(new Entry { Handle = handle });
+            return handle;
+        }
+
+        /// <summary>Move an already delivered reference without unloading and reacquiring it.</summary>
+        public void TransferTo(IAssetLoadHandle handle, ResourceScope destination)
+        {
+            EnsureOpen();
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+            destination.EnsureOpen();
+            if (!ReferenceEquals(m_Resources, destination.m_Resources))
+                throw new InvalidOperationException("Cannot move a reference across resource managers.");
+            int index = m_Entries.FindIndex(entry => ReferenceEquals(entry.Handle, handle));
+            if (index < 0 || handle.Status != LoadAssetStatus.Done)
+                throw new InvalidOperationException("Transfer requires a delivered reference owned by this scope.");
+            destination.m_Entries.Add(m_Entries[index]);
+            m_Entries.RemoveAt(index);
+        }
+
+        public Task<T> LoadAssetAsync<T>(string name, CancellationToken cancellationToken = default,
+            int priority = 0) where T : class
+        {
+            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<T>(cancellationToken);
+            var handle = LoadAsset(name, typeof(T), priority);
+            var completion = new TaskCompletionSource<T>();
+            var registration = cancellationToken.RegisterMainThreadCancellation(handle.Cancel);
+            handle.Completed += result =>
+            {
+                registration.Dispose();
+                if (cancellationToken.IsCancellationRequested && result.Status == LoadAssetStatus.Done && !IsDisposed)
+                {
+                    m_Entries.RemoveAll(entry => ReferenceEquals(entry.Handle, result));
+                    m_Resources.UnloadAsset(result.Asset);
+                    completion.TrySetCanceled(cancellationToken);
+                }
+                else if (IsDisposed || result.Status == LoadAssetStatus.Cancelled)
+                    completion.TrySetCanceled();
+                else if (result.Status == LoadAssetStatus.Done && result.Asset is T typed)
+                    completion.TrySetResult(typed);
+                else completion.TrySetException(new FrameworkException(result.ErrorMessage ?? "Unexpected asset type: " + name));
+            };
+            return completion.Task;
+        }
+
+        public async Task<BundleLease> AcquireBundleAsync(string name, CancellationToken cancellationToken = default,
+            IProgress<float> progress = null)
+        {
+            EnsureOpen();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (m_Provider == null) throw new NotSupportedException("The current loader does not support bundles.");
+            var child = new ResourceScope(m_Resources, name, this, name);
+            try
+            {
+                using var registration = cancellationToken.RegisterMainThreadCancellation(child.Dispose);
+                // The coroutine can report progress synchronously, including a reentrant parent release.
+                var pin = new TaskCompletionSource<IDisposable>();
+                child.m_Pin = pin.Task;
+                try { pin.SetResult(await m_Provider.PinBundleAsync(name, new BundleProgressObserver(child, progress))); }
+                catch (Exception error) { pin.SetException(error); }
+                await child.m_Pin;
+                if (child.IsDisposed || cancellationToken.IsCancellationRequested)
+                    throw new OperationCanceledException(cancellationToken);
+                return new BundleLease(child);
+            }
+            catch
+            {
+                child.Dispose();
+                throw;
+            }
+        }
+
+        public void GetBundleSnapshots(List<BundleSnapshot> results)
+        {
+            results.Clear();
+            m_Provider?.GetBundleSnapshots(results);
+        }
+
+        public void GetResourceOwners(string bundle, List<ResourceOwnerInfo> results)
+        {
+            results.Clear();
+            Collect(bundle, false, results);
+        }
+
+        public void GetPendingReleases(List<ResourceOwnerInfo> results)
+        {
+            results.Clear();
+            Collect(null, true, results);
+        }
+
+        private void Collect(string filter, bool pendingOnly, List<ResourceOwnerInfo> results)
+        {
+            if (m_Release?.Task.IsCompleted == true) return;
+            void Add(IAssetLoadHandle handle, string owner, bool pending, double started)
+            {
+                if (pendingOnly && !pending) return;
+                bool indirect = filter != null && filter != owner;
+                if (indirect && (owner == null || !m_Provider.DependsOn(owner, filter))) return;
+                results.Add(new ResourceOwnerInfo(this, handle, owner, indirect, pending, started));
+            }
+            if (m_Bundle != null) Add(null, m_Bundle, IsDisposed, m_Started);
+            foreach (var entry in m_Entries)
+            {
+                var h = entry.Handle;
+                bool draining = !entry.Drained.IsCompleted;
+                if (draining || (!IsDisposed && (h.Status == LoadAssetStatus.Done || !h.IsDone)))
+                    Add(h, m_Provider?.GetBundleName(h.AssetName), draining, entry.Started);
+            }
+            foreach (var child in m_Children) child.Collect(filter, pendingOnly, results);
+        }
+
+        public void Dispose() => _ = ReleaseAsync();
+
+        public Task ReleaseAsync()
+        {
+            Framework.EnsureMainThread(nameof(ReleaseAsync));
+            if (m_Release != null) return m_Release.Task;
+            m_Release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = DrainAsync();
+            return m_Release.Task;
+        }
+
+        private async Task DrainAsync()
+        {
+            try
+            {
+                var pending = new List<Task>();
+                foreach (var child in m_Children.ToArray()) pending.Add(child.ReleaseAsync());
+                foreach (var entry in m_Entries)
+                {
+                    var handle = entry.Handle;
+                    if (!handle.IsDone) handle.Cancel();
+                    if (handle.Status == LoadAssetStatus.Done) m_Resources.UnloadAsset(handle.Asset);
+                    if (!entry.Drained.IsCompleted) pending.Add(entry.Drained);
+                }
+                await Task.WhenAll(pending);
+                if (m_Pin != null)
+                {
+                    try { await m_Pin; }
+                    catch { /* Acquisition reports the failure. No pin was acquired. */ }
+                    if (m_Pin.Status == TaskStatus.RanToCompletion) m_Pin.Result.Dispose();
+                }
+                m_Entries.Clear();
+                m_Parent?.m_Children.Remove(this);
+                m_OnReleased?.Invoke();
+                m_Release.TrySetResult(true);
+            }
+            catch (Exception error) { m_Release.TrySetException(error); }
+        }
+    }
+
+    public sealed class BundleLease : IDisposable
+    {
+        private readonly ResourceScope m_Scope;
+        internal BundleLease(ResourceScope scope) => m_Scope = scope;
+        public Task<T> LoadAssetAsync<T>(string name, CancellationToken cancellationToken = default,
+            int priority = 0) where T : class => m_Scope.LoadAssetAsync<T>(name, cancellationToken, priority);
+        public Task ReleaseAsync() => m_Scope.ReleaseAsync();
+        public void Dispose() => m_Scope.Dispose();
+    }
+}

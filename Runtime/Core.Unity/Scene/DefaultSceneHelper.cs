@@ -46,7 +46,7 @@ namespace EjoyFramework.Core.Unity
             if (m_ResourceManager == null || !m_ResourceManager.IsInitialized)
             {
                 // 无资源管理器：直接挂载，未持有任何 bundle 引用，失败时无需补偿卸载。
-                m_Coroutines.Run(MountSceneCoroutine(sceneAssetName, onProgress, onSuccess, onFailure, releaseBundleOnFailure: false),
+                m_Coroutines.Run(MountSceneCoroutine(sceneAssetName, userData as SceneLease, onProgress, onSuccess, onFailure, releaseBundleOnFailure: false),
                     tag: "Scene/Load/" + sceneAssetName, owner: this);
                 return;
             }
@@ -73,7 +73,9 @@ namespace EjoyFramework.Core.Unity
                     asset =>
                     {
                         m_BundleLoading.Remove(asset);
-                        if (m_ResourceManager.ForceSynchronousLoad)
+                        var lease = userData as SceneLease;
+                        if (m_ResourceManager.ForceSynchronousLoad && (lease == null ||
+                            (lease.ActivationRequested && !lease.IsCancellationRequested)))
                         {
                             try
                             {
@@ -89,7 +91,7 @@ namespace EjoyFramework.Core.Unity
                             return;
                         }
                         m_Coroutines.Run(
-                            MountSceneCoroutine(asset,
+                            MountSceneCoroutine(asset, userData as SceneLease,
                                 p => onProgress?.Invoke(0.5f + p * 0.5f),
                                 onSuccess,
                                 onFailure,
@@ -123,12 +125,23 @@ namespace EjoyFramework.Core.Unity
                 tag: "Scene/Unload/" + sceneAssetName, owner: this);
         }
 
-        private IEnumerator MountSceneCoroutine(string sceneAssetName,
+        private IEnumerator MountSceneCoroutine(string sceneAssetName, SceneLease lease,
             Action<float> onProgress,
             Action<string> onSuccess,
             Action<string, string> onFailure,
             bool releaseBundleOnFailure)
         {
+            // Gate before starting native work. Holding allowSceneActivation at 0.9 blocks Unity's queue.
+            while (lease != null && !lease.ActivationRequested && !lease.IsCancellationRequested)
+                yield return null;
+            if (lease != null && lease.IsCancellationRequested)
+            {
+                if (releaseBundleOnFailure)
+                    m_ResourceManager.UnloadScene(sceneAssetName,
+                        _ => onFailure?.Invoke(sceneAssetName, "Scene cancelled before activation."), onFailure, lease);
+                else onFailure?.Invoke(sceneAssetName, "Scene cancelled before activation.");
+                yield break;
+            }
             AsyncOperation op;
             try
             {

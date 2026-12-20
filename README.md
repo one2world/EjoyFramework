@@ -2,6 +2,8 @@
 
 独立 Unity Package Manager 包，最低声明版本为 Unity 6000.4。下方安装示例依赖对应 Git 标签已发布，详见[包迁移记录](docs/PackageMigration.md)。
 
+[资源作用域、场景切换与独立内容发布](docs/ResourceLifecycle.md) 包含接入示例、所有权规则、发布格式及回滚流程。
+
 **从 3.0.0 升级到当前开发分支**时，请先阅读[公共 API 命名与升级对照](docs/DirectoryConventions.md#naming-migration)。接口实现、命名实参及存档删除结果需要同步调整。
 
 ```json

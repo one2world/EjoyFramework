@@ -8,6 +8,7 @@ using System.Collections;
 using System.IO;
 using System.Security.Cryptography;
 using EjoyFramework.Core.Coroutines;
+using EjoyFramework.Core.Patch;
 using EjoyFramework.Core.Resource;
 using EjoyFramework.Core.Unity.Resource;
 using UnityEngine;
@@ -234,6 +235,22 @@ namespace EjoyFramework.Core.Unity
             // Loader.UnloadUnusedAssets 在 performGCCollect 时已执行 Resources.UnloadUnusedAssets() + GC.Collect()，
             // 这里不再重复触发，避免一次调用做两遍 GC（卡顿翻倍）。
             m_ResourceManager.UnloadUnusedAssets(performGCCollect);
+        }
+
+        /// <summary>Creates a lifetime tree on the initialized application loader.</summary>
+        public ResourceScope CreateScope(string name)
+        {
+            if (!IsInitialized) throw new InvalidOperationException("Initialize ResourceComponent before opening a scope.");
+            return m_ResourceManager.CreateScope(name);
+        }
+
+        /// <summary>Opens an isolated signed catalog. Its bundles must not also be mounted by the application loader.</summary>
+        public ResourceScope CreateScope(string name, ContentVersionLease version)
+        {
+            if (version == null) throw new ArgumentNullException(nameof(version));
+            var loader = new AssetBundleLoader(Framework.GetModule<ICoroutineManager>(),
+                m_MaxConcurrentBundleLoads, m_BundleUnloadDelay) { MemoryBudgetBytes = MemoryBudgetBytes };
+            return version.CreateScope(name, loader);
         }
 
         // ===== 批量预载 + 同步获取 =====

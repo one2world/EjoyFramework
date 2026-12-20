@@ -359,7 +359,7 @@ namespace EjoyFramework.Core.Patch
             }
         }
 
-        private static void WriteAllTextAtomic(string path, string text)
+        internal static void WriteAllTextAtomic(string path, string text)
         {
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -368,7 +368,7 @@ namespace EjoyFramework.Core.Patch
             ReplaceFile(temp, path);
         }
 
-        private static void ReplaceFile(string temp, string dst)
+        internal static void ReplaceFile(string temp, string dst)
         {
             if (File.Exists(dst))
             {

@@ -1,67 +1,153 @@
 using System;
+using System.Threading.Tasks;
+
 namespace EjoyFramework.Core.Scene
 {
     public enum SceneLeaseState { Loading, Ready, Releasing, Released, Failed, ReleaseFailed }
 
-    /// <summary>
-    /// Owns one additive scene request. Disposing during a non-cancellable native load
-    /// suppresses delivery and unloads immediately after success. Keep the manager/helper
-    /// alive until Released/Failed; ReleaseFailed retains ownership and Dispose retries.
-    /// UserData identity routes callbacks, so unrelated scene operations cannot settle it.
-    /// </summary>
+    /// <summary>Owns one additive scene. Native operations already started must finish before release.</summary>
     public sealed class SceneLease : IDisposable
     {
         private readonly ISceneManager m_Manager;
-        private bool m_DisposeRequested;
+        private TaskCompletionSource<bool> m_Release;
         public string AssetName { get; }
         public SceneLeaseState State { get; private set; }
         public string Error { get; private set; }
-        public bool IsTerminal => State==SceneLeaseState.Released || State==SceneLeaseState.Failed;
-        public SceneLease(ISceneManager manager,string assetName,int priority=0)
+        public bool IsTerminal => State == SceneLeaseState.Released || State == SceneLeaseState.Failed;
+        public float Progress { get; private set; }
+        public bool IsCancellationRequested { get; private set; }
+        public bool ActivationRequested { get; private set; }
+
+        public SceneLease(ISceneManager manager, string assetName, int priority = 0, bool activateOnLoad = true)
         {
-            m_Manager=manager ?? throw new ArgumentNullException(nameof(manager));
-            if(string.IsNullOrEmpty(assetName))throw new ArgumentException("Scene name required.",nameof(assetName));
-            AssetName=assetName;State=SceneLeaseState.Loading;
-            manager.LoadSceneSuccess+=Loaded;manager.LoadSceneFailure+=LoadFailed;
-            manager.UnloadSceneSuccess+=Unloaded;manager.UnloadSceneFailure+=UnloadFailed;
-            try{manager.LoadScene(assetName,priority,this);}
-            catch(Exception ex){State=SceneLeaseState.Failed;Error=ex.Message;Detach();}
+            m_Manager = manager ?? throw new ArgumentNullException(nameof(manager));
+            if (string.IsNullOrEmpty(assetName)) throw new ArgumentException("Scene name required.", nameof(assetName));
+            AssetName = assetName;
+            ActivationRequested = activateOnLoad;
+            manager.LoadSceneUpdate += Updated;
+            manager.LoadSceneSuccess += Loaded;
+            manager.LoadSceneFailure += LoadFailed;
+            manager.UnloadSceneSuccess += Unloaded;
+            manager.UnloadSceneFailure += UnloadFailed;
+            try { manager.LoadScene(assetName, priority, this); }
+            catch (Exception ex) { Error = ex.Message; Finish(SceneLeaseState.Failed); }
         }
-        private void Loaded(object sender,LoadSceneSuccessEventArgs e)
+
+        public void Activate()
         {
-            if(!ReferenceEquals(e.UserData,this)||State!=SceneLeaseState.Loading)return;
-            State=SceneLeaseState.Ready;if(m_DisposeRequested)Release();
+            if (!IsCancellationRequested && State == SceneLeaseState.Loading) ActivationRequested = true;
         }
-        private void LoadFailed(object sender,LoadSceneFailureEventArgs e)
+
+        private void Updated(object sender, LoadSceneUpdateEventArgs e)
         {
-            if(!ReferenceEquals(e.UserData,this)||State!=SceneLeaseState.Loading)return;
-            Error=e.ErrorMessage;State=SceneLeaseState.Failed;Detach();
+            if (ReferenceEquals(e.UserData, this) && !IsCancellationRequested) Progress = e.Progress;
         }
-        private void Unloaded(object sender,UnloadSceneSuccessEventArgs e)
+
+        private void Loaded(object sender, LoadSceneSuccessEventArgs e)
         {
-            if(!ReferenceEquals(e.UserData,this)||State!=SceneLeaseState.Releasing)return;
-            State=SceneLeaseState.Released;Detach();
+            if (ReferenceEquals(e.UserData, this)) MountCompleted();
         }
-        private void UnloadFailed(object sender,UnloadSceneFailureEventArgs e)
+
+        internal void MountCompleted()
         {
-            if(!ReferenceEquals(e.UserData,this)||State!=SceneLeaseState.Releasing)return;
-            Error=e.ErrorMessage;State=SceneLeaseState.ReleaseFailed;
+            if (State != SceneLeaseState.Loading) return;
+            Progress = 1;
+            State = SceneLeaseState.Ready;
+            if (IsCancellationRequested) Release();
         }
+
+        private void LoadFailed(object sender, LoadSceneFailureEventArgs e)
+        {
+            if (!ReferenceEquals(e.UserData, this) || State != SceneLeaseState.Loading) return;
+            Error = e.ErrorMessage;
+            Finish(IsCancellationRequested ? SceneLeaseState.Released : SceneLeaseState.Failed);
+        }
+
+        private void Unloaded(object sender, UnloadSceneSuccessEventArgs e)
+        {
+            if (ReferenceEquals(e.UserData, this) && State == SceneLeaseState.Releasing)
+                Finish(SceneLeaseState.Released);
+        }
+
+        private void UnloadFailed(object sender, UnloadSceneFailureEventArgs e)
+        {
+            if (ReferenceEquals(e.UserData, this) && State == SceneLeaseState.Releasing)
+                ReleaseFailed(e.ErrorMessage);
+        }
+
+        public void Cancel() => Dispose();
+
         public void Dispose()
         {
-            m_DisposeRequested=true;
-            if(State==SceneLeaseState.Ready || State==SceneLeaseState.ReleaseFailed)Release();
+            IsCancellationRequested = true;
+            if (State == SceneLeaseState.Ready || State == SceneLeaseState.ReleaseFailed) Release();
         }
+
+        public Task ReleaseAsync()
+        {
+            if (IsTerminal) return Task.CompletedTask;
+            if (m_Release == null || m_Release.Task.IsFaulted)
+                m_Release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Dispose();
+            return m_Release.Task;
+        }
+
         private void Release()
         {
-            State=SceneLeaseState.Releasing;Error=null;
-            try{m_Manager.UnloadScene(AssetName,this);}
-            catch(Exception ex){Error=ex.Message;State=SceneLeaseState.ReleaseFailed;}
+            State = SceneLeaseState.Releasing;
+            Error = null;
+            try { m_Manager.UnloadScene(AssetName, this); }
+            catch (Exception ex) { ReleaseFailed(ex.Message); }
         }
-        private void Detach()
+
+        private void ReleaseFailed(string message)
         {
-            m_Manager.LoadSceneSuccess-=Loaded;m_Manager.LoadSceneFailure-=LoadFailed;
-            m_Manager.UnloadSceneSuccess-=Unloaded;m_Manager.UnloadSceneFailure-=UnloadFailed;
+            Error = message;
+            State = SceneLeaseState.ReleaseFailed;
+            m_Release?.TrySetException(new FrameworkException(message));
         }
+
+        private void Finish(SceneLeaseState state)
+        {
+            State = state;
+            m_Manager.LoadSceneUpdate -= Updated;
+            m_Manager.LoadSceneSuccess -= Loaded;
+            m_Manager.LoadSceneFailure -= LoadFailed;
+            m_Manager.UnloadSceneSuccess -= Unloaded;
+            m_Manager.UnloadSceneFailure -= UnloadFailed;
+            m_Release?.TrySetResult(true);
+        }
+    }
+
+    /// <summary>One main-thread transition channel. Only the newest selection may start after cleanup.</summary>
+    public sealed class SceneSlot : IDisposable
+    {
+        private readonly ISceneManager m_Manager;
+        private long m_Selection;
+        public SceneLease Current { get; private set; }
+
+        public SceneSlot(ISceneManager manager) => m_Manager = manager ?? throw new ArgumentNullException(nameof(manager));
+
+        public async Task<SceneLease> SwitchAsync(string assetName, int priority = 0, bool activateOnLoad = true)
+        {
+            long selection = ++m_Selection;
+            if (Current != null) await Current.ReleaseAsync();
+            if (selection != m_Selection) throw new OperationCanceledException();
+            var next = new SceneLease(m_Manager, assetName, priority, activateOnLoad);
+            if (selection != m_Selection)
+            {
+                await next.ReleaseAsync();
+                throw new OperationCanceledException();
+            }
+            return Current = next;
+        }
+
+        public Task ReleaseAsync()
+        {
+            ++m_Selection;
+            return Current?.ReleaseAsync() ?? Task.CompletedTask;
+        }
+
+        public void Dispose() => _ = ReleaseAsync();
     }
 }

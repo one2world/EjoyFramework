@@ -240,8 +240,9 @@ namespace EjoyFramework.Core.Unity
 
             if (cancellationToken.CanBeCanceled && !aref.IsDone)
             {
-                ctr = cancellationToken.Register(() =>
+                ctr = cancellationToken.RegisterMainThreadCancellation(() =>
                 {
+                    if (tcs.Task.IsCompleted) return;
                     aref.Dispose();
                     tcs.TrySetCanceled(cancellationToken);
                 });

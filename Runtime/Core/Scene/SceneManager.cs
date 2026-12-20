@@ -15,7 +15,7 @@ namespace EjoyFramework.Core.Scene
     {
         private readonly HashSet<string> m_LoadedScenes = new HashSet<string>(StringComparer.Ordinal);
         private readonly Dictionary<string, LoadingInfo> m_LoadingScenes = new Dictionary<string, LoadingInfo>(StringComparer.Ordinal);
-        private readonly Dictionary<string, object> m_UnloadingScenes = new Dictionary<string, object>(StringComparer.Ordinal);
+        private readonly Dictionary<string, LoadingInfo> m_UnloadingScenes = new Dictionary<string, LoadingInfo>(StringComparer.Ordinal);
         private ISceneHelper m_Helper;
 
         public event EventHandler<LoadSceneSuccessEventArgs> LoadSceneSuccess;
@@ -75,17 +75,19 @@ namespace EjoyFramework.Core.Scene
             if (m_LoadedScenes.Contains(sceneAssetName)) throw new FrameworkException(Utility.Text.Format("Scene '{0}' already loaded.", sceneAssetName));
             if (m_LoadingScenes.ContainsKey(sceneAssetName)) throw new FrameworkException(Utility.Text.Format("Scene '{0}' is loading.", sceneAssetName));
 
-            m_LoadingScenes.Add(sceneAssetName, new LoadingInfo { UserData = userData, StartTime = NowSeconds() });
+            var request = new LoadingInfo { UserData = userData, StartTime = NowSeconds() };
+            m_LoadingScenes.Add(sceneAssetName, request);
+            bool Current() => m_LoadingScenes.TryGetValue(sceneAssetName, out var current) && current == request;
             try
             {
                 m_Helper.LoadAsync(sceneAssetName, priority, userData,
-                    progress => RaiseUpdate(sceneAssetName, progress, userData),
-                    ok => OnLoaded(sceneAssetName, userData),
-                    (asset, err) => OnLoadFailed(sceneAssetName, err, userData));
+                    progress => { if (Current()) RaiseUpdate(sceneAssetName, progress, userData); },
+                    ok => { if (Current()) OnLoaded(sceneAssetName, userData); },
+                    (asset, err) => { if (Current()) OnLoadFailed(sceneAssetName, err, userData); });
             }
             catch (Exception ex)
             {
-                if (m_LoadingScenes.ContainsKey(sceneAssetName)) OnLoadFailed(sceneAssetName, ex.Message, userData);
+                if (Current()) OnLoadFailed(sceneAssetName, ex.Message, userData);
                 else throw;
             }
         }
@@ -98,16 +100,18 @@ namespace EjoyFramework.Core.Scene
             if (!m_LoadedScenes.Contains(sceneAssetName)) throw new FrameworkException(Utility.Text.Format("Scene '{0}' not loaded.", sceneAssetName));
 
             if (m_UnloadingScenes.ContainsKey(sceneAssetName)) throw new FrameworkException("Scene is already unloading.");
-            m_UnloadingScenes.Add(sceneAssetName, userData);
+            var request = new LoadingInfo { UserData = userData };
+            m_UnloadingScenes.Add(sceneAssetName, request);
+            bool Current() => m_UnloadingScenes.TryGetValue(sceneAssetName, out var current) && current == request;
             try
             {
                 m_Helper.UnloadAsync(sceneAssetName, userData,
-                    ok => OnUnloaded(sceneAssetName, userData),
-                    (asset, err) => OnUnloadFailed(sceneAssetName, err, userData));
+                    ok => { if (Current()) OnUnloaded(sceneAssetName, userData); },
+                    (asset, err) => { if (Current()) OnUnloadFailed(sceneAssetName, err, userData); });
             }
             catch (Exception ex)
             {
-                if (m_UnloadingScenes.ContainsKey(sceneAssetName)) OnUnloadFailed(sceneAssetName, ex.Message, userData);
+                if (Current()) OnUnloadFailed(sceneAssetName, ex.Message, userData);
                 else throw;
             }
         }
@@ -131,6 +135,11 @@ namespace EjoyFramework.Core.Scene
             }
             m_LoadedScenes.Add(asset);
 
+            if (userData is SceneLease lease && lease.IsCancellationRequested)
+            {
+                lease.MountCompleted();
+                return;
+            }
             var h = LoadSceneSuccess;
             if (h != null)
             {
@@ -199,7 +208,7 @@ namespace EjoyFramework.Core.Scene
             return Utility.Timestamp.SecondsF;
         }
 
-        private struct LoadingInfo
+        private sealed class LoadingInfo
         {
             public object UserData;
             public float StartTime;

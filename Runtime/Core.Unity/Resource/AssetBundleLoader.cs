@@ -28,7 +28,7 @@ namespace EjoyFramework.Core.Unity.Resource
     ///   - 热更下载（应由独立 PatchManager + 复制到 ReadWritePath 后再触发 Initialize）
     ///   - 加密/压缩自定义（用 Unity 原生 LZ4/LZMA + AssetBundle 自带）
     /// </summary>
-    public sealed class AssetBundleLoader : IResourceLoader, ISynchronousResourceLoader
+    public sealed partial class AssetBundleLoader : IResourceLoader, ISynchronousResourceLoader
     {
         // 配置：协程驱动由 ICoroutineManager 承担（解耦 MonoBehaviour，便于测试与单元化）
         private const string CoroutineTag = "AssetBundleLoader";
@@ -197,13 +197,23 @@ namespace EjoyFramework.Core.Unity.Resource
             AssetLoadingTask existing;
             if (m_LoadingAssets.TryGetValue(loadKey, out existing))
             {
-                existing.Subscribe(assetType, priority, callbacks, userData);
+                existing.Subscribe(callbacks, userData);
                 return;
             }
 
-            var task = new AssetLoadingTask(assetName, assetInfo, assetType, priority, callbacks, userData);
+            var task = new AssetLoadingTask(assetName, assetInfo, assetType, callbacks, userData);
             m_LoadingAssets.Add(task.Key, task);
-            m_Coroutine.Run(LoadAssetRoutine(task), CoroutineTag, this);
+            try
+            {
+                if (m_Coroutine.Run(LoadAssetRoutine(task), CoroutineTag, this).IsValid) return;
+                m_LoadingAssets.Remove(task.Key);
+                task.FailAll(LoadResourceStatus.NotReady, "Could not start asset load.");
+            }
+            catch
+            {
+                m_LoadingAssets.Remove(task.Key);
+                throw;
+            }
         }
 
         private IEnumerator LoadAssetRoutine(AssetLoadingTask task)
@@ -225,9 +235,9 @@ namespace EjoyFramework.Core.Unity.Resource
             //   因此把本次加载实际引用到的全部 bundle（owner + deps）收集到 refdBundles，
             //   存入 AssetRecord，卸载时按同一集合镜像 RemoveRef，杜绝“依赖永不卸载/提前卸载”。
             var refdBundles = new List<BundleHandle>();
-            yield return EnsureBundleLoadedRoutine(bundleInfo, refdBundles);
+            yield return EnsureBundleLoadedRoutine(bundleInfo, refdBundles, p => task.NotifyProgress(p * 0.5f));
             BundleHandle handle;
-            if (!m_LoadedBundles.TryGetValue(bundleInfo.Name, out handle))
+            if (!m_LoadedBundles.TryGetValue(bundleInfo.Name, out handle) || !refdBundles.Contains(handle))
             {
                 m_LoadingAssets.Remove(task.Key);
                 ReleaseBundleRefs(refdBundles);
@@ -250,12 +260,14 @@ namespace EjoyFramework.Core.Unity.Resource
                 yield break;
             }
 
+            foreach (var held in refdBundles) held.Readers++;
             while (!req.isDone)
             {
-                task.NotifyProgress(req.progress);
+                task.NotifyProgress(0.5f + req.progress * 0.5f);
                 yield return null;
             }
 
+            foreach (var held in refdBundles) held.Readers--;
             UnityEngine.Object asset = req.asset;
             if (asset == null)
             {
@@ -286,23 +298,21 @@ namespace EjoyFramework.Core.Unity.Resource
             // 而非并入这个正在完成、不会再投递的任务）。
             m_LoadingAssets.Remove(task.Key);
 
-            // 逐订阅者类型校验交由 SucceedAll：合并键含类型，故本任务订阅者类型一致，此校验为防御性兜底，
-            // 应对”实际加载到的资源类型与请求类型不符”的异常情况。仅按”成功投递”的订阅者数累加引用，
-            // 不符者收到 TypeError、不持有引用。
-            float duration = Time.realtimeSinceStartup - startTime;
-            int succeeded = task.SucceedAll(asset, duration);
-            rec.RefCount += succeeded;
-
-            // 全部订阅者类型均不符（本次新建的记录又无人成功）→ 回收记录与整套 bundle ref，避免泄漏。
-            if (rec.RefCount <= 0 && !recExisted)
+            // Reserve every delivery before callbacks can cancel or synchronously release a sibling.
+            // The merge key includes type, so the result either matches all subscribers or none.
+            if (task.PrimaryAssetType != null && !task.PrimaryAssetType.IsInstanceOfType(asset))
             {
-                m_LoadedAssets.Remove(asset);
-                ReleaseBundleRefs(rec.RefBundles);
+                if (!recExisted)
+                {
+                    m_LoadedAssets.Remove(asset);
+                    ReleaseBundleRefs(rec.RefBundles);
+                }
+                task.FailAll(LoadResourceStatus.TypeError, "Unexpected asset type: " + task.AssetName);
+                yield break;
             }
-            else if (succeeded > 0)
-            {
-                m_Observer?.OnAssetLoaded(task.AssetName, asset, bundleInfo.Name, rec.RefCount, recExisted, false);
-            }
+            rec.RefCount += task.SubscriberCount;
+            m_Observer?.OnAssetLoaded(task.AssetName, asset, bundleInfo.Name, rec.RefCount, recExisted, false);
+            task.SucceedAll(asset, Time.realtimeSinceStartup - startTime);
         }
 
         private void LoadAssetSync(string assetName, AssetInfo assetInfo, Type assetType, LoadAssetCallbacks callbacks, object userData)
@@ -470,12 +480,12 @@ namespace EjoyFramework.Core.Unity.Resource
         // 加载 info 所属 bundle 及其依赖闭包；对每个成功获取的 bundle +1 ref，
         // 并把对应 handle 追加进 refdBundles（去重：同名只 +1，因 manifest 内依赖列表可能交叉）。
         // 调用方负责后续要么把 refdBundles 交给 AssetRecord 长期持有，要么 ReleaseBundleRefs 全部回收。
-        private IEnumerator EnsureBundleLoadedRoutine(BundleInfo info, List<BundleHandle> refdBundles)
+        private IEnumerator EnsureBundleLoadedRoutine(BundleInfo info, List<BundleHandle> refdBundles, Action<float> progress = null)
         {
-            return EnsureBundleLoadedRoutine(info, refdBundles, new HashSet<string>(StringComparer.Ordinal));
+            return EnsureBundleLoadedRoutine(info, refdBundles, new HashSet<string>(StringComparer.Ordinal), progress);
         }
 
-        private IEnumerator EnsureBundleLoadedRoutine(BundleInfo info, List<BundleHandle> refdBundles, HashSet<string> activeStack)
+        private IEnumerator EnsureBundleLoadedRoutine(BundleInfo info, List<BundleHandle> refdBundles, HashSet<string> activeStack, Action<float> progress = null)
         {
             // 去重：同一次加载里依赖闭包可能多次到达同一 bundle，只 ref 一次。
             for (int i = 0; i < refdBundles.Count; i++)
@@ -538,10 +548,16 @@ namespace EjoyFramework.Core.Unity.Resource
                 BundleLoadingTask loading;
                 if (m_LoadingBundles.TryGetValue(info.Name, out loading))
                 {
-                    while (!loading.IsDone) yield return null;
+                    loading.Waiters++;
+                    while (!loading.IsDone)
+                    {
+                        progress?.Invoke(loading.Progress);
+                        yield return null;
+                    }
                     // 并发加载失败 → 不 ref，直接 yield break；上层据 m_LoadedBundles 缺失判定 DependencyError。
                     if (loading.Failed || loading.Result == null) yield break;
-                    loading.Result.AddRef();
+                    // The producer reserved our reference before publishing IsDone.
+                    loading.Result.Waiters--;
                     refdBundles.Add(loading.Result);
                     yield break;
                 }
@@ -580,7 +596,12 @@ namespace EjoyFramework.Core.Unity.Resource
                     yield break;
                 }
 
-                while (!req.isDone) yield return null;
+                while (!req.isDone)
+                {
+                    newTask.Progress = req.progress;
+                    progress?.Invoke(req.progress);
+                    yield return null;
+                }
 
                 m_ActiveBundleLoads--;
                 m_LoadingBundles.Remove(info.Name);
@@ -595,6 +616,8 @@ namespace EjoyFramework.Core.Unity.Resource
 
                 var handle = new BundleHandle(info, req.assetBundle, this);
                 handle.AddRef();
+                handle.Waiters = newTask.Waiters;
+                for (int i = 0; i < newTask.Waiters; i++) handle.AddRef();
                 m_LoadedBundles.Add(info.Name, handle);
                 m_Budget.OnLoaded(info.Name, info.Size, true);
                 refdBundles.Add(handle);
@@ -678,8 +701,8 @@ namespace EjoyFramework.Core.Unity.Resource
             // 使场景对 Unity *可用*；真正的 UnitySceneManager.LoadSceneAsync 由 DefaultSceneHelper 执行一次。
             // 历史 bug：此处也调用过 LoadSceneAsync(Additive)，与 helper 重复触发，导致场景被加载两次。
             var refdBundles = new List<BundleHandle>();
-            yield return EnsureBundleLoadedRoutine(bundleInfo, refdBundles);
-            if (!m_LoadedBundles.ContainsKey(bundleInfo.Name))
+            yield return EnsureBundleLoadedRoutine(bundleInfo, refdBundles, onProgress);
+            if (refdBundles.Count == 0 || refdBundles[refdBundles.Count - 1].Info != bundleInfo)
             {
                 ReleaseBundleRefs(refdBundles);
                 if (onFailure != null) onFailure(sceneAssetName, "Scene bundle load failed: " + bundleInfo.Name);
@@ -754,7 +777,7 @@ namespace EjoyFramework.Core.Unity.Resource
         private void ReleaseBundleRefs(List<BundleHandle> handles)
         {
             if (handles == null) return;
-            for (int i = 0; i < handles.Count; i++)
+            for (int i = handles.Count - 1; i >= 0; i--)
             {
                 BundleHandle h = handles[i];
                 if (h == null) continue;
@@ -821,7 +844,8 @@ namespace EjoyFramework.Core.Unity.Resource
 
         private void ScheduleBundleUnloadIfUnused(BundleHandle handle)
         {
-            if (handle == null || handle.RefCount > 0) return;
+            if (handle == null || handle.RefCount > 0 ||
+                !m_LoadedBundles.TryGetValue(handle.Info.Name, out var current) || !ReferenceEquals(current, handle)) return;
             if (m_Budget.IsEnabled)
             {
                 // 预算模式：进入温缓存，只在超预算时按 LRU 淘汰（可能淘汰的是别的更久未用的 bundle）。
@@ -831,13 +855,14 @@ namespace EjoyFramework.Core.Unity.Resource
             }
 
             if (m_BundleUnloadDelay <= 0f) { UnloadBundleNow(handle); return; }
-            m_Coroutine.Run(DelayedUnloadRoutine(handle, m_BundleUnloadDelay), CoroutineTag, this);
+            if (!m_Coroutine.Run(DelayedUnloadRoutine(handle, m_BundleUnloadDelay, handle.Generation), CoroutineTag, this).IsValid)
+                UnloadBundleNow(handle);
         }
 
-        private IEnumerator DelayedUnloadRoutine(BundleHandle handle, float delay)
+        private IEnumerator DelayedUnloadRoutine(BundleHandle handle, float delay, long generation)
         {
-            yield return new WaitForSeconds(delay);
-            if (handle.RefCount > 0) yield break;
+            yield return new WaitForSecondsRealtime(delay);
+            if (handle.Generation != generation || handle.RefCount > 0) yield break;
             UnloadBundleNow(handle);
         }
 
@@ -845,7 +870,9 @@ namespace EjoyFramework.Core.Unity.Resource
         {
             if (handle == null) return;
             string name = handle.Info.Name;
-            if (!m_LoadedBundles.Remove(name)) return;
+            if (handle.RefCount != 0 || handle.Readers != 0 || handle.Waiters != 0 || !m_LoadedBundles.TryGetValue(name, out var current) ||
+                !ReferenceEquals(current, handle)) return;
+            m_LoadedBundles.Remove(name);
             m_Budget.OnUnloaded(name);
             m_Observer?.OnBundleUnloaded(name, handle.Bundle, false);
             try { if (handle.Bundle != null) handle.Bundle.Unload(false); }
@@ -871,21 +898,31 @@ namespace EjoyFramework.Core.Unity.Resource
             public BundleInfo Info { get; private set; }
             public AssetBundle Bundle { get; private set; }
             public int RefCount { get; private set; }
+            public int Readers;
+            public int Waiters;
+            public long Generation { get; private set; }
             private readonly AssetBundleLoader m_Owner;
             public BundleHandle(BundleInfo info, AssetBundle bundle, AssetBundleLoader owner)
             { Info = info; Bundle = bundle; m_Owner = owner; }
             public void AddRef()
             {
+                Generation++;
                 RefCount++;
                 if (RefCount == 1) m_Owner.m_Budget.OnReferenced(Info.Name);
             }
 
-            public void RemoveRef() { RefCount = Math.Max(0, RefCount - 1); }
+            public void RemoveRef()
+            {
+                if (RefCount == 0) throw new InvalidOperationException("Unbalanced bundle release: " + Info.Name);
+                RefCount--;
+            }
         }
 
         private sealed class BundleLoadingTask
         {
             public string Name;
+            public int Waiters;
+            public float Progress;
             public bool IsDone;
             public bool Failed;     // 加载失败（Result 为 null）；并发等待者据此向上传播 DependencyError
             public BundleHandle Result;
@@ -912,17 +949,16 @@ namespace EjoyFramework.Core.Unity.Resource
             public int SubscriberCount { get { return m_Subscribers.Count; } }
             private readonly List<Subscriber> m_Subscribers = new List<Subscriber>();
 
-            public AssetLoadingTask(string name, AssetInfo info, Type type, int priority, LoadAssetCallbacks cb, object userData)
+            public AssetLoadingTask(string name, AssetInfo info, Type type, LoadAssetCallbacks cb, object userData)
             {
                 AssetName = name; AssetInfo = info; PrimaryAssetType = type; Key = (name, type);
-                m_Subscribers.Add(new Subscriber { Callbacks = cb, UserData = userData, Priority = priority, ExpectedType = type });
+                m_Subscribers.Add(new Subscriber { Callbacks = cb, UserData = userData });
             }
 
-            public void Subscribe(Type type, int priority, LoadAssetCallbacks cb, object userData)
+            public void Subscribe(LoadAssetCallbacks cb, object userData)
             {
                 // 合并键为 (assetName, assetType)，故并入此任务的订阅者与本任务类型一致（type == PrimaryAssetType）。
-                // ExpectedType 仍逐订阅者保留，SucceedAll 内做一次防御性类型校验，应对实际加载到的资源类型与请求不符的异常。
-                m_Subscribers.Add(new Subscriber { Callbacks = cb, UserData = userData, Priority = priority, ExpectedType = type });
+                m_Subscribers.Add(new Subscriber { Callbacks = cb, UserData = userData });
             }
 
             public void NotifyProgress(float p)
@@ -935,35 +971,13 @@ namespace EjoyFramework.Core.Unity.Resource
                 }
             }
 
-            /// <summary>
-            /// 向全部订阅者投递加载结果，并对每个订阅者做独立的期望类型校验。
-            /// 返回真正成功投递（类型匹配）的订阅者数，供调用方按此数累加资源引用计数，避免类型不符者泄漏引用。
-            /// </summary>
-            public int SucceedAll(UnityEngine.Object asset, float duration)
+            public void SucceedAll(UnityEngine.Object asset, float duration)
             {
-                int succeeded = 0;
-                for (int i = 0; i < m_Subscribers.Count; i++)
+                foreach (var subscriber in m_Subscribers)
                 {
-                    var s = m_Subscribers[i];
-                    // 逐订阅者类型校验：合并请求只加载一次，但每个订阅者期望的类型可能不同。
-                    // 若实际资源不满足某订阅者的期望类型，对该订阅者投递 TypeError 失败，而非静默投递错误类型。
-                    if (s.ExpectedType != null && asset != null && !s.ExpectedType.IsInstanceOfType(asset))
-                    {
-                        var fcb = s.Callbacks != null ? s.Callbacks.LoadAssetFailureCallback : null;
-                        if (fcb != null)
-                        {
-                            string msg = Utility.Text.Format("Asset '{0}' is {1}, expected {2}.",
-                                AssetName, asset.GetType().FullName, s.ExpectedType.FullName);
-                            try { fcb(AssetName, LoadResourceStatus.TypeError, msg, s.UserData); }
-                            catch (Exception ex) { FrameworkLog.Error("LoadAssetFailureCallback threw: {0}", ex); }
-                        }
-                        continue;
-                    }
-                    succeeded++;
-                    var cb = s.Callbacks != null ? s.Callbacks.LoadAssetSuccessCallback : null;
-                    if (cb != null) try { cb(AssetName, asset, duration, s.UserData); } catch (Exception ex) { FrameworkLog.Error("LoadAssetSuccessCallback threw: {0}", ex); }
+                    try { subscriber.Callbacks.LoadAssetSuccessCallback(AssetName, asset, duration, subscriber.UserData); }
+                    catch (Exception ex) { FrameworkLog.Error("LoadAssetSuccessCallback threw: {0}", ex); }
                 }
-                return succeeded;
             }
 
             public void FailAll(LoadResourceStatus status, string msg)
@@ -976,7 +990,7 @@ namespace EjoyFramework.Core.Unity.Resource
                 }
             }
 
-            private struct Subscriber { public LoadAssetCallbacks Callbacks; public object UserData; public int Priority; public Type ExpectedType; }
+            private struct Subscriber { public LoadAssetCallbacks Callbacks; public object UserData; }
         }
     }
 }

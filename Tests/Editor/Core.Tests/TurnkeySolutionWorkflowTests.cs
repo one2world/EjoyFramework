@@ -25,6 +25,9 @@ namespace EjoyFramework.Tests
     {
         private readonly List<UnityEngine.Object> m_CreatedObjects = new List<UnityEngine.Object>();
 
+        [SetUp]
+        public void SetUp() => EjoyFramework.Core.Generated.FrameworkModuleRegistrations.RegisterAll();
+
         [TearDown]
         public void TearDown()
         {

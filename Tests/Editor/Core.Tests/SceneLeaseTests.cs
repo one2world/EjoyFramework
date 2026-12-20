@@ -12,6 +12,40 @@ namespace EjoyFramework.Tests
    public void LoadAsync(string n,int p,object d,Action<float> progress,Action<string> ok,Action<string,string> fail){if(ThrowLoad)throw new InvalidOperationException("load threw");Complete=ok;Fail=fail;}
    public void UnloadAsync(string n,object d,Action<string> ok,Action<string,string> fail){Unloads++;if(ThrowUnload)throw new InvalidOperationException("unload threw");Unloaded=ok;UnloadFail=fail;}
   }
+  [Test]
+  public async System.Threading.Tasks.Task Switch_LatestWinsAndOldCallbacksCannotCompleteReentry()
+  {
+   Framework.MarkMainThread();
+   var manager = new SceneManager();
+   var helper = new Helper();
+   manager.SetHelper(helper);
+   int delivered = 0;
+   manager.LoadSceneSuccess += (_, __) => delivered++;
+   using var slot = new SceneSlot(manager);
+   var first = await slot.SwitchAsync("A");
+   var late = helper.Complete;
+   var skipped = slot.SwitchAsync("B");
+   var latest = slot.SwitchAsync("A", activateOnLoad: false);
+   late("A");
+   Assert.AreEqual(0, delivered);
+   var unloaded = helper.Unloaded;
+   unloaded("A");
+   var current = await latest;
+   try { await skipped; Assert.Fail("B must not start"); }
+   catch (OperationCanceledException) { }
+   late("A");
+   Assert.AreEqual(SceneLeaseState.Loading, current.State);
+   Assert.IsFalse(current.ActivationRequested);
+   current.Activate();
+   helper.Complete("A");
+   Assert.AreEqual(1, delivered);
+   var closing = slot.ReleaseAsync();
+   unloaded("A");
+   Assert.IsFalse(closing.IsCompleted);
+   helper.Unloaded("A");
+   await closing;
+   Assert.IsTrue(first.IsTerminal && current.IsTerminal);
+  }
   [Test]public void CancelPendingWaitsForLateSuccessThenUnloadsExactlyOnce()
   {
    Framework.MarkMainThread();var manager=new SceneManager();var helper=new Helper();manager.SetHelper(helper);

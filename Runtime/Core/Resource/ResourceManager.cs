@@ -4,6 +4,7 @@
 //------------------------------------------------------------
 
 using System;
+using System.Threading.Tasks;
 using System.Collections.Generic;
 
 namespace EjoyFramework.Core.Resource
@@ -15,6 +16,7 @@ namespace EjoyFramework.Core.Resource
     /// </summary>
     internal sealed class ResourceManager : FrameworkModule, IResourceManager
     {
+        internal IResourceLoader Loader => m_Loader;
         private string m_ReadOnlyPath;
         private string m_ReadWritePath;
         private string m_CurrentVariant;
@@ -411,6 +413,7 @@ namespace EjoyFramework.Core.Resource
                 if (cb != null) { try { cb(assetName, asset, duration, request.UserData); } catch (Exception ex) { FrameworkLog.Error("LoadAsset success callback threw: {0}", ex); } }
             }
 
+            request.Handle?.FinishRead();
             ReferencePool.Release(request);
             PumpQueue();
         }
@@ -441,6 +444,7 @@ namespace EjoyFramework.Core.Resource
                 }
             }
 
+            request.Handle?.FinishRead();
             ReferencePool.Release(request);
             PumpQueue();
         }
@@ -467,6 +471,7 @@ namespace EjoyFramework.Core.Resource
             LoadRequest request = handle.Request;
             if (request != null)
             {
+                if (!request.Queued) handle.BeginDrain();
                 request.Cancelled = true;
                 handle.Request = null;
             }
@@ -630,6 +635,12 @@ namespace EjoyFramework.Core.Resource
                 }
                 remove { m_Completed -= value; }
             }
+
+            // Logical cancellation precedes completion of non-interruptible loader work.
+            private TaskCompletionSource<bool> m_Drain;
+            internal Task Drained => m_Drain?.Task ?? Task.CompletedTask;
+            internal void BeginDrain() => m_Drain = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal void FinishRead() => m_Drain?.TrySetResult(true);
 
             public void Cancel()
             {
