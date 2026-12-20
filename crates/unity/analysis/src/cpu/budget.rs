@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet, HashMap}, fs, path::Path};
 
-const ALGORITHM: &str = "exclusive-cpu-self-v2";
+const ALGORITHM: &str = "exclusive-cpu-self-v3";
 const MAX_DEFINITIONS: usize = 200;
 pub const TIERS: [&str; 4] = ["extreme", "high", "medium", "low"];
 
@@ -87,6 +87,9 @@ pub struct ModuleMetric {
     pub id: String,
     pub label: String,
     pub markers: Vec<MarkerRule>,
+    /// Opt in to measuring synchronization instead of execution self time.
+    #[serde(default)]
+    pub wait_only: bool,
     #[serde(default = "mean_stats")]
     pub stats: Vec<Statistic>,
 }
@@ -232,6 +235,12 @@ impl CpuBudgetConfig {
                 if module.markers.is_empty() || module.stats.is_empty() || module.markers.iter().any(|r| r.name.trim().is_empty()) {
                     bail!("{project}: {} must specify markers and statistics", module.id);
                 }
+                if module.wait_only && module.markers.iter().any(|r| r.thread.as_deref() != Some("main")
+                    || matches!(r.name.as_str(), "WaitForTargetFPS" | "Idle" | "Sleep" | "Semaphore.WaitForSignal"
+                        | "Gfx.WaitForPresentOnGfxThread" | "Gfx.WaitForPresent" | "Gfx.WaitForRenderThread"
+                        | "Gfx.WaitForCommands" | "Gfx.WaitForGfxCommandsFromMainThread")) {
+                    bail!("{project}: {} requires an explicit main-thread synchronization marker, not pacing, present or a generic wait", module.id);
+                }
                 if module.stats.iter().collect::<BTreeSet<_>>().len() != module.stats.len() {
                     bail!("{project}: {} repeats a statistic", module.id);
                 }
@@ -357,7 +366,7 @@ impl DeviceMatch {
 pub fn rule_version(config: Option<&ProjectConfig>) -> String {
     let rules: BTreeMap<_, _> = config.into_iter().flat_map(|p| p.metrics.iter()).map(|m| {
         let normalized: BTreeSet<_> = m.markers.iter().cloned().collect();
-        (&m.id, normalized)
+        (&m.id, (m.wait_only, normalized))
     }).collect();
     let mut data = ALGORITHM.as_bytes().to_vec();
     data.extend(serde_json::to_vec(&rules).expect("serializing strings is infallible"));
@@ -394,7 +403,9 @@ pub fn calculate_modules(
     }
     let rule_epoch = rule_version(Some(config));
     let marker_known: BTreeSet<&str> = session.markers.values().map(|m| m.name.as_str()).collect();
-    let definitions_observed: Vec<bool> = modules.iter().map(|m| m.markers.iter().any(|r| marker_known.contains(r.name.as_str()))).collect();
+    let mut definitions_observed: Vec<bool> = modules.iter().map(|m| {
+        !m.wait_only && m.markers.iter().any(|r| marker_known.contains(r.name.as_str()))
+    }).collect();
     let mut values = vec![Vec::new(); modules.len()];
     let mut series = if include_series { modules.iter().map(|m| ModuleFrames {id:m.id.clone(),values:Vec::with_capacity(frames.len())}).collect() } else { Vec::<ModuleFrames>::new() };
     let mut accounts = [0u64; 4]; // attributed / wait / unclassified / ambiguous
@@ -404,15 +415,18 @@ pub fn calculate_modules(
     // in this recording. An unrelated auxiliary stream cannot make that
     // metric incomplete just because it starts mid-sample.
     let mut observed_lanes = vec![BTreeSet::<u64>::new(); modules.len()];
-    if unscoped.iter().any(|x| *x) {
+    if unscoped.iter().any(|x| *x) || modules.iter().any(|m| m.wait_only) {
         for frame in &session.frames {
             for (&tid, lane) in &frame.threads {
                 for sample in &lane.samples {
                     let Some(marker) = session.markers.get(&sample.marker_id) else { continue; };
                     let parent = sample.parent_marker_id.and_then(|id| session.markers.get(&id)).map(|m| m.name.as_str());
                     for &(i, rule) in rules.get(marker.name.as_str()).into_iter().flatten() {
-                        if rule.thread.is_none() && rule.parent.as_deref().is_none_or(|p| Some(p) == parent) {
-                            observed_lanes[i].insert(tid);
+                        if rule.parent.as_deref().is_none_or(|p| Some(p) == parent) {
+                            if rule.thread.is_none() { observed_lanes[i].insert(tid); }
+                            if modules[i].wait_only && thread_matches(rule.thread.as_deref(), tid, session.threads.get(&tid), main) {
+                                definitions_observed[i] = true;
+                            }
                         }
                     }
                 }
@@ -447,7 +461,7 @@ pub fn calculate_modules(
             let mut samples: Vec<_> = lane.samples.iter().collect();
             samples.sort_by_key(|s| (s.start_ns, s.depth, std::cmp::Reverse(s.duration_ns)));
             #[derive(Clone, Copy)]
-            enum Owner { Module(usize), None, Conflict, Wait, Overhead }
+            enum Owner { Module(usize), BudgetedWait(usize), None, Conflict, Wait, Pacing, Overhead }
             let mut stack = Vec::<(_, Owner)>::new();
             for sample in samples {
                 while stack.last().is_some_and(|(p, _): &(&super::profiler::CompletedSample, Owner)| p.depth >= sample.depth) {
@@ -471,20 +485,43 @@ pub fn calculate_modules(
                 let matches: BTreeSet<_> = marker.and_then(|m| rules.get(m.name.as_str())).into_iter().flatten()
                     .filter(|(_, r)| thread_matches(r.thread.as_deref(), tid, th, main) && r.parent.as_deref().is_none_or(|p| Some(p) == parent_name))
                     .map(|(i, _)| *i).collect();
-                let owner = if marker.is_some_and(|m| is_profiler_overhead_name(&m.name)) { Owner::Overhead }
+                let waits: Vec<_> = matches.iter().copied().filter(|&i| modules[i].wait_only).collect();
+                let owner = if matches!(inherited, Owner::Overhead)
+                    || marker.is_some_and(|m| is_profiler_overhead_name(&m.name)) { Owner::Overhead }
+                    else if matches!(inherited, Owner::Pacing)
+                        || marker.is_some_and(|m| matches!(m.name.as_str(), "WaitForTargetFPS" | "Idle" | "Sleep")) { Owner::Pacing }
+                    else if waits.len() > 1 {
+                        for &i in &waits { ambiguous[i] = true; }
+                        if let Owner::BudgetedWait(i) = inherited { ambiguous[i] = true; }
+                        Owner::Conflict
+                    } else if let Some(&i) = waits.first() { Owner::BudgetedWait(i) }
+                    else if marker.is_some_and(|m| matches!(m.name.as_str(), "Semaphore.WaitForSignal" | "WaitForCompleted"))
+                        && matches!(inherited, Owner::BudgetedWait(_)) {
+                        // Generic blocking children are attributable only on a
+                        // contiguous, identified wait branch, never standalone.
+                        inherited
+                    }
                     else if is_marker_wait(marker, &session.categories) { Owner::Wait }
                     else if matches.len() > 1 {
                         for &i in &matches { ambiguous[i] = true; }
                         if let Owner::Module(i) = inherited { ambiguous[i] = true; }
                         Owner::Conflict
                     } else if let Some(i) = matches.first() {
-                        if matches!(inherited, Owner::Wait | Owner::Overhead) { inherited } else { Owner::Module(*i) }
+                        if matches!(inherited, Owner::Wait) { inherited } else { Owner::Module(*i) }
+                    } else if matches!(inherited, Owner::BudgetedWait(_)) {
+                        // A job executed inline while completing a fence is work,
+                        // not wait. Only an explicit module can claim it.
+                        Owner::None
                     } else { inherited };
                 stack.push((sample, owner));
                 let weight = sample.self_ns();
                 match owner {
                     Owner::Module(i) => { sums[i] = sums[i].saturating_add(weight); accounts[0] = accounts[0].saturating_add(weight); }
-                    Owner::Wait => accounts[1] = accounts[1].saturating_add(weight),
+                    Owner::BudgetedWait(i) => {
+                        sums[i] = sums[i].saturating_add(weight);
+                        accounts[1] = accounts[1].saturating_add(weight);
+                    }
+                    Owner::Wait | Owner::Pacing => accounts[1] = accounts[1].saturating_add(weight),
                     Owner::None => accounts[2] = accounts[2].saturating_add(weight),
                     Owner::Conflict => accounts[3] = accounts[3].saturating_add(weight),
                     Owner::Overhead => {}
@@ -634,6 +671,39 @@ mod tests {
         assert_eq!(m["a"].values.get(Statistic::Mean), Some(6.0));
         assert_eq!(m["b"].values.get(Statistic::Mean), Some(7.0));
         assert_eq!((totals.attributed_ms,totals.wait_ms,totals.unattributed_ms,totals.conflict_ms),(13.0,2.0,1.0,0.0));
+    }
+
+    #[test]
+    fn wait_budgets_exclude_pacing_and_inline_work_and_require_observation() {
+        let mut s = session(vec![frame(1, vec![
+            sample(1,None,0,0,16,12),
+            sample(5,Some(1),1,1,6,4), sample(6,Some(5),2,2,2,0), sample(3,Some(5),2,4,2,0),
+            sample(7,Some(1),1,7,3,1), sample(6,Some(7),2,8,1,0),
+            sample(4,Some(1),1,10,3,0),
+        ]),frame(2,vec![sample(1,None,0,0,16,0)])]);
+        for (id,name) in [(5,"WaitForJobGroupID"),(6,"Semaphore.WaitForSignal"),(7,"GPU.ExplicitWait"),(8,"GPU.Unobserved")] {
+            s.markers.insert(id,ProfilerMarker {id,name:name.into(),flags:0,category_id:0,metadata_descs:vec![]});
+        }
+        let c = config(r#"{"projects":{"Game":{"metrics":[
+            {"id":"exec","label":"Execution","markers":[{"name":"A","thread":"main"}]},
+            {"id":"jobs","label":"Job Wait","wait_only":true,"markers":[{"name":"WaitForJobGroupID","thread":"main"}]},
+            {"id":"gpu","label":"GPU Wait","wait_only":true,"markers":[{"name":"GPU.ExplicitWait","thread":"main"}]},
+            {"id":"unknown","label":"Unobserved GPU wait","wait_only":true,"markers":[{"name":"GPU.Unobserved","thread":"main"}]}
+        ]}}}"#);
+        let (m, series, acc) = calculate_modules(&s,&s.frames.iter().collect::<Vec<_>>(),c.projects.get("Game"),true);
+        assert_eq!(series[1].values[0].value,Some(4.0));
+        assert_eq!(series[1].values[1].value,Some(0.0));
+        assert_eq!(m["jobs"].values.get(Statistic::Mean),Some(2.0));
+        assert_eq!(m["gpu"].values.get(Statistic::Mean),Some(1.5));
+        assert_eq!(m["unknown"].complete_frames,0);
+        assert_eq!((acc.attributed_ms,acc.wait_ms,acc.unattributed_ms),(20.0,10.0,2.0));
+    }
+
+    #[test]
+    fn ambiguous_present_is_not_configurable_as_a_wait_root() {
+        let json = br#"{"projects":{"Game":{"metrics":[{"id":"gpu","label":"GPU","wait_only":true,
+          "markers":[{"name":"Gfx.WaitForPresentOnGfxThread","thread":"main"}]}]}}}"#;
+        assert!(CpuBudgetConfig::from_bytes(json).is_err());
     }
 
     #[test]
