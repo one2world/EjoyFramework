@@ -18,7 +18,6 @@ const STATE = {
     categoryFilter: "",
     parentFilter: "",
     flameSearch: "",
-    sandwichFocus: "",
     sortCol: "self_mean_ms",
     sortAsc: false,
     markerSearch: "",
@@ -315,14 +314,13 @@ function resetArtifactLocalState(mod) {
       focusFrame: null,
       focusMarker: null,
       detailViewport: null,
-      markerId: null,
+      markerSelection: null,
       fullTimelineScale: false,
       budgetExpanded: false,
       threadFilter: "",
       categoryFilter: "",
       parentFilter: "",
       flameSearch: "",
-      sandwichFocus: "",
       markerSearch: "",
       swimStart: null,
       swimEnd: null,
@@ -464,7 +462,7 @@ function cpuWorkspaceState() {
   return JSON.parse(JSON.stringify({ filters, excluded, page, baseline, trendFilters, trendExcluded, metric,
     artifact: STATE.raw.activeId, frames: STATE.raw.frameRange, compLeft: STATE.raw.compLeft,
     compRight: STATE.raw.compRight, compFramesA: STATE.raw.compFramesA, compFramesB: STATE.raw.compFramesB,
-    compShowUnchanged: STATE.raw.compShowUnchanged, sandwichFocus: STATE.raw.sandwichFocus,
+    compShowUnchanged: STATE.raw.compShowUnchanged,
     flameMode: STATE.raw.flameMode, purpose: STATE.raw.navigationMetric || "", scrollY: window.scrollY }));
 }
 
@@ -501,7 +499,7 @@ async function navigateCpu(view, { id, frames = "", marker = "", metric = "" } =
     resetArtifactLocalState("raw");
     STATE.raw.activeId = id;
     STATE.raw.frameRange = frames;
-    STATE.raw.sandwichFocus = marker;
+    STATE.raw.flameSearch = marker;
     STATE.raw.navigationMetric = metric;
   }
   hideTip();
@@ -527,7 +525,7 @@ function restoreCpuRoute(snapshot) {
   for (const name of ["filters", "excluded", "page", "baseline", "trendFilters", "trendExcluded", "metric"]) {
     if (snapshot[name] !== undefined) cpuNavigation[name] = snapshot[name];
   }
-  for (const name of ["compLeft", "compRight", "compFramesA", "compFramesB", "compShowUnchanged", "sandwichFocus", "flameMode"]) {
+  for (const name of ["compLeft", "compRight", "compFramesA", "compFramesB", "compShowUnchanged", "flameMode"]) {
     if (snapshot[name] !== undefined) STATE.raw[name] = snapshot[name];
   }
 }
@@ -950,8 +948,8 @@ async function renderRawAnalyzeView(container, artId) {
   const rs=STATE.raw, epoch=++cpuDetailRenderEpoch;
   cpuDetailBandPaint=null;
   if (cpuDetailData.id!==artId) {
-    Object.assign(cpuDetailData,{id:artId,full:null,report:null,budget:null,threads:[],markers:[]});
-    rs.focusFrame=null; rs.detailViewport=null; rs.detailThread=null; rs.markerId=null; rs.markerThread=null; rs.detailInspect=null; rs.budgetExpanded=false;
+    Object.assign(cpuDetailData,{id:artId,full:null,report:null,budget:null,threads:[]});
+    rs.focusFrame=null; rs.detailViewport=null; rs.detailThread=null; rs.markerSelection=null; rs.detailInspect=null; rs.budgetExpanded=false;
   }
   const query = cpuDetailQuery(artId, rs.frameRange);
   const [full,res,budget,threads] = await Promise.all([
@@ -1020,11 +1018,7 @@ async function renderRawAnalyzeView(container, artId) {
       <div id="cpuFlameBox"></div><div id="cpuInspector"></div>
     </div>
     <div class="panel" id="cpuMarkerTimelinePanel">
-      <div class="panel-hdr"><h3 class="panel-title">${t("Marker 逐帧耗时","Marker per-frame timeline")}</h3><div class="chip-row">
-        <label>${t("线程","Thread")} <select id="cpuMarkerThread" aria-label="Marker timeline thread"></select></label>
-        <label>Marker <input id="cpuMarkerSelect" list="cpuMarkers" placeholder="${t("搜索 Marker","Find a marker")}" /></label><datalist id="cpuMarkers"></datalist>
-        <select id="cpuMarkerStat" aria-label="Marker timing"><option value="self_ms">Self Time</option><option value="total_ms">Total Time</option></select>
-      </div></div><p id="cpuMarkerSummary" role="status"></p><canvas id="cvMarkerSeries" class="viz" height="180"></canvas>
+      <div class="panel-hdr"><h3 class="panel-title">${t("Marker 逐帧耗时","Marker per-frame timeline")}</h3></div><p id="cpuMarkerSummary" role="status"></p><canvas id="cvMarkerSeries" class="viz" height="180"></canvas>
     </div>
         <div class="grid-equal">
       <div class="panel">
@@ -1133,7 +1127,6 @@ function bindCpuDetailControls(ctx) {
   });
   drawBrushableFrameTimeline(document.getElementById("cvFrameTimeline"),ctx);
   updateCpuFocusedFrame(ctx);
-  initCpuMarkerSelect(ctx);
 }
 
 function jumpRawToSandwich(markerName) {
@@ -1198,20 +1191,12 @@ function cpuThreadOptions(threads,selected,primaryOnly=false) {
   return threads.filter(th=>!primaryOnly||["main","render"].includes(th.role))
     .map(th=>`<option value="${esc(th.id)}" ${th.id===selected?"selected":""}>${esc(th.name)}</option>`).join("");
 }
-function cpuMarkerName(ctx,id) {
-  return ctx.markers?.find(m=>m.id===id)?.name || "";
-}
-function selectCpuDetailMarker(ctx,id,thread,notify=true) {
-  if(id==null)return;
-  const rs=STATE.raw;
-  if(notify && (rs.markerId!==id||rs.markerThread!==thread)) {
-    rs.markerId=id;
-    rs.markerThread=thread;
-    const inp=document.getElementById("cpuMarkerSelect"), sel=document.getElementById("cpuMarkerThread");
-    if(inp)inp.value=cpuMarkerDisplay(ctx,id);
-    if(sel)sel.value=thread;
-    renderCpuMarkerSeries(ctx).catch(showCpuDetailError);
-  }
+function selectCpuDetailMarker(ctx,id,thread,name) {
+  if(id==null||!thread)return;
+  const rs=STATE.raw, prev=rs.markerSelection;
+  if(prev?.id===id&&prev.thread===thread)return;
+  rs.markerSelection={id,thread,name};
+  renderCpuMarkerSeries(ctx).catch(showCpuDetailError);
 }
 
 async function renderCpuFlameSubView(artId) {
@@ -1233,13 +1218,20 @@ async function renderCpuFlameSubView(artId) {
     box.innerHTML=`<div class="crumb-bar">${t("泳道显示帧","Swimlane window")}: #${lanes.frame_start}–#${lanes.frame_end}</div><div class="scroll-box" style="max-height:480px"><canvas id="cvSwim" class="viz" height="360"></canvas></div>`;
     mountSwimlaneCanvas(document.getElementById("cvSwim"),lanes,
       {markerId:rs.focusMarker?.id,thread:rs.focusMarker?.thread,onPick:(span,lane)=>{
-        selectCpuDetailMarker(ctx,span.marker_id,lane.thread_key);
+        selectCpuDetailMarker(ctx,span.marker_id,lane.thread_key,span.marker_name);
         showCpuSampleInspector(ctx,span,lane).catch(showCpuDetailError);
       }});
   } else {
     opt.innerHTML=`<label>${t("线程","Thread")} <select id="cpuFlameThread" aria-label="Flamegraph thread">${cpuThreadOptions(ctx.threads,rs.detailThread,true)}</select></label>
       <label>${t("方向","Direction")} <select id="cpuFlameDirection" aria-label="Flamegraph direction"><option value="forward">${t("正向","Forward")}</option><option value="inverted" ${rs.invertedFlame?"selected":""}>${t("倒置","Inverted")}</option></select></label>`;
-    document.getElementById("cpuFlameThread").onchange=ev=>{rs.detailThread=ev.target.value;renderCpuFlameSubView(artId).catch(showCpuDetailError);};
+    document.getElementById("cpuFlameThread").onchange=ev=>{
+      rs.detailThread=ev.target.value;
+      if(rs.markerSelection&&rs.markerSelection.thread!==rs.detailThread){
+        rs.markerSelection=null;
+        renderCpuMarkerSeries(ctx).catch(showCpuDetailError);
+      }
+      renderCpuFlameSubView(artId).catch(showCpuDetailError);
+    };
     document.getElementById("cpuFlameDirection").onchange=ev=>{rs.invertedFlame=ev.target.value==="inverted";renderCpuFlameSubView(artId).catch(showCpuDetailError);};
     const hasRender=ctx.threads.some(x=>x.role==="render");
     if(!hasRender)opt.insertAdjacentHTML("beforeend",`<span class="sub">${t("未采到独立渲染线程","No separate render thread captured")}</span>`);
@@ -1252,65 +1244,36 @@ async function renderCpuFlameSubView(artId) {
       <div class="scroll-box" style="max-height:420px"><canvas id="cvFlame" class="viz" height="320"></canvas></div>`;
     mountInteractiveFlameCanvas(document.getElementById("cvFlame"),tree,false,document.getElementById("flameCrumbs"),document.getElementById("flameResetBtn"),document.getElementById("flameSearchInp"),null,{
       markerId:rs.focusMarker?.thread===rs.detailThread?rs.focusMarker.id:null,onPick:node=>{
-        selectCpuDetailMarker(ctx,node.marker_id,rs.detailThread);
+        selectCpuDetailMarker(ctx,node.marker_id,rs.detailThread,node.name);
         showCpuPathInspector(ctx,node,rs.detailThread,range,rs.invertedFlame).catch(showCpuDetailError);
       }
     });
   }
 }
 
-function cpuMarkerDisplay(ctx,id) {
-  const n=cpuMarkerName(ctx,id); if(!n)return "";
-  return (ctx.markerCounts?.get(n)??1)===1?n:`${n} [#${id}]`;
-}
-function initCpuMarkerSelect(ctx) {
-  const rs=STATE.raw, inp=document.getElementById("cpuMarkerSelect"), sel=document.getElementById("cpuMarkerThread"), mode=document.getElementById("cpuMarkerStat");
-  ctx.markers=cpuDetailData.markers||[];
-  const updateMarkers=()=>{
-    const list=document.getElementById("cpuMarkers");
-    if(!list || !list.isConnected || cpuDetailData.ctx!==ctx)return;
-    const dup=new Map();
-    for(const m of ctx.markers)dup.set(m.name,(dup.get(m.name)||0)+1);
-    ctx.markerCounts=dup;
-    list.innerHTML=ctx.markers.map(m=>`<option value="${esc(dup.get(m.name)===1?m.name:`${m.name} [#${m.id}]`)}"></option>`).join("");
-    inp.value=cpuMarkerDisplay(ctx,rs.markerId);
-    const preselect=ctx.markers.find(m=>m.name===rs.sandwichFocus);
-    if(preselect){rs.sandwichFocus="";selectCpuDetailMarker(ctx,preselect.id,rs.markerThread||rs.detailThread);}
-  };
-  if(!ctx.markers.length)apiGet("/api/cpu/markers?"+cpuDetailQuery(ctx.id,"")).then(x=>{
-    if(cpuDetailData.ctx!==ctx)return;
-    ctx.markers=cpuDetailData.markers=x.markers;updateMarkers();
-
-  }).catch(showCpuDetailError);
-  else updateMarkers();
-  const focus=ctx.threads.some(th=>th.id===rs.markerThread) ? rs.markerThread : rs.detailThread;
-  rs.markerThread=focus;
-  sel.innerHTML=cpuThreadOptions(ctx.threads,focus);
-  mode.value=rs.markerStat||"self_ms";
-  sel.onchange=()=>{rs.markerThread=sel.value;renderCpuMarkerSeries(ctx).catch(showCpuDetailError);};
-  mode.onchange=()=>{rs.markerStat=mode.value;renderCpuMarkerSeries(ctx).catch(showCpuDetailError);};
-  inp.onchange=()=>{
-    const found=ctx.markers.find(m=>cpuMarkerDisplay(ctx,m.id)===inp.value);
-    if(found)selectCpuDetailMarker(ctx,found.id,sel.value);
-    else if(!inp.value){rs.markerId=null;renderCpuMarkerSeries(ctx).catch(showCpuDetailError);}
-  };
-}
-
 async function renderCpuMarkerSeries(ctx) {
   const rs=STATE.raw, ep=++cpuMarkerEpoch, cv=document.getElementById("cvMarkerSeries"), summary=document.getElementById("cpuMarkerSummary");
   if(!cv||!summary)return;
-  const id=rs.markerId, thread=rs.markerThread, mode=rs.markerStat||"self_ms";
-  if(id==null||!thread){summary.textContent=t("选择 Marker 查看逐帧耗时。","Choose a marker to inspect per-frame timing.");cv.hidden=true;return;}
-  cv.hidden=false;
+  const selection=rs.markerSelection;
+  cv.hidden=true;
+  cv.onmousemove=cv.onmouseleave=cv.onclick=null;
+  cpuDetailBandPaint=null;
+  if(!selection){
+    summary.textContent=t("在上方火焰图或 Timeline 选择 Marker。","Select a marker in the flamegraph or Timeline above.");
+    return;
+  }
+  const {id,thread,name}=selection;
   summary.textContent=t("读取 Marker 数据…","Loading marker series…");
   const series=await apiGet("/api/cpu/marker-series?"+cpuDetailQuery(ctx.id,rs.frameRange,{tid:thread,marker:id}));
   if(ep!==cpuMarkerEpoch||!cv.isConnected)return;
-  const points=(series.points||series).map(p=>({frame:p.frame_index,value:p[mode],calls:p.calls}));
+  const points=(series.points||series).map(p=>({frame:p.frame_index,value:p.self_ms,calls:p.calls}));
+  cv.hidden=false;
   let count=0,sum=0,min=Infinity,max=-Infinity;
   for(const p of points)if(p.value!=null){count++;sum+=p.value;min=Math.min(min,p.value);max=Math.max(max,p.value);}
   const average=count?sum/count:null;
   const stat=(label,n)=>label+" "+(Number.isFinite(n)?n.toFixed(3)+" ms":"—");
-  summary.textContent=[cpuMarkerName(ctx,id)||`#${id}`,stat(t("平均","Avg"),average),stat(t("最大","Max"),max),stat(t("最小","Min"),min),`${count}/${points.length} ${t("有数据","with data")}`].join(" · ");
+  const threadName=ctx.threads.find(th=>th.id===thread)?.name||thread;
+  summary.textContent=[name||`#${id}`,threadName,t("自耗时","Self time"),stat(t("平均","Avg"),average),stat(t("最大","Max"),max),stat(t("最小","Min"),min),`${count}/${points.length} ${t("有数据","with data")}`].join(" · ");
   let hover=null;
   let ruler={};
   const draw=()=>{
@@ -1387,7 +1350,7 @@ async function showCpuPathInspector(ctx,node,tid,range,inverted) {
   const getPage=offset=>apiGet("/api/cpu/path-metadata?"+cpuDetailQuery(ctx.id,range,{...base,offset}));
   const meta=await getPage(0);
   if(ep!==cpuInspectEpoch||cpuDetailData.ctx!==ctx)return;
-  const focus=cpuMarkerName(ctx,node.marker_id)||node.name;
+  const focus=node.name;
   const b=cpuInspectPanel(focus,`<p>${meta.matched_calls} ${t("次匹配调用","matching calls")}</p>
       <div class="scroll-box" style="max-height:240px"><table class="data"><thead><tr><th>Field</th><th>Coverage</th><th>Unique</th><th>Common values</th></tr></thead><tbody>
       ${meta.fields.map(f=>`<tr><td>${esc(f.name)} · ${esc(f.data_type)} ${esc(f.unit??"")}</td><td>${f.present} / ${meta.matched_calls}</td><td>${f.unique}</td><td>${f.top.map(v=>esc(v.value)+" × "+v.count).join(" · ")}</td></tr>`).join("")}</tbody></table></div>
