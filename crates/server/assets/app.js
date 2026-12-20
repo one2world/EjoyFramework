@@ -1956,8 +1956,12 @@ function omHealthValue(r) {return omFinite(r?.health?.score)?r.health.score.toFi
 function omMetricCards(a,b,deep) {
   const keys=new Map();
   for(const m of [...(a?.metrics||[]),...(b?.metrics||[])]) if(!keys.has(m.id))keys.set(m.id,m);
-  for(const [id,label,field] of [["total_tracked",t("总追踪内存","Total tracked"),"total_tracked_bytes"],["unity_objects",t("Unity 对象","Unity objects"),"unity_objects_bytes"]])
-    if(!keys.has(id) && (omFinite(a?.payload?.[field])||omFinite(b?.payload?.[field])))keys.set(id,{id,label,unit:"bytes",field});
+  for(const [id,label,field] of [
+    ["total_tracked",t("总追踪内存","Total tracked"),"total_tracked_bytes"],
+    ["unity_objects",t("Unity 对象","Unity objects"),"unity_objects_bytes"],
+    ["serialized_files",t("SerializedFile 包头","SerializedFile headers"),"serialized_files_bytes"],
+    ["native_subsystems",t("原生子系统","Native subsystems"),"native_subsystem_bytes"],
+  ]) if(!keys.has(id) && (omFinite(a?.payload?.[field])||omFinite(b?.payload?.[field])))keys.set(id,{id,label,unit:"bytes",field});
   const scoreA=a?.health?.score,scoreB=b?.health?.score;
   const status=r=>r?.health?.status==="insufficient_data"?t("数据不足","Insufficient data"):t("未评估","Not evaluated");
   const cards=[`<div class="kpi" data-om-health><div class="lbl">${t("健康分","Health score")}</div>${b
@@ -1971,13 +1975,12 @@ function omMetricCards(a,b,deep) {
   if(!b && deep?.deep && deep?.report) {
     const d=deep.deep, rep=deep.report;
     cards.push(`<div class="kpi"><div class="lbl">${t("孤儿资产候选","Orphan candidates")}</div><div class="val">${omBytes(d.orphan_native_assets_bytes)}</div><div class="sub">${omInt(d.orphan_native_assets_count)} ${t("项候选","candidates")}</div></div>
-    <div class="kpi"><div class="lbl">${t("疑似重复驻留","Possible duplicate residency")}</div><div class="val">${omInt(rep.duplicate_clusters?.length)}</div><div class="sub">${t("并非已证实可回收字节","Not verified reclaimable bytes")}</div></div>
-    <div class="kpi"><div class="lbl">SerializedFile / Native</div><div class="val">${omBytes(d.serialized_files_bytes)}</div><div class="sub">${t("子系统","Subsystem")} ${omBytes(rep.native_subsystem_bytes)}</div></div>`);
+    <div class="kpi"><div class="lbl">${t("疑似重复驻留","Possible duplicate residency")}</div><div class="val">${omInt(rep.duplicate_clusters?.length)}</div><div class="sub">${t("并非已证实可回收字节","Not verified reclaimable bytes")}</div></div>`);
   }
   return `<div class="kpis om-kpis">${cards.join("")}</div>`;
 }
 function omBudgetDetail(r) {
-  const sourceNames={exact_model:t("机型匹配","Matched model"),manual_model:t("手动机型","Manual model"),soc:t("按 SoC 匹配","Matched by SoC"),manual_soc:t("手动 SoC","Manual SoC"),cpu:t("按 CPU 匹配","Matched by CPU"),manual_cpu:t("手动 CPU","Manual CPU"),manual_tier:t("手动档位","Manual tier"),unclassified:t("未匹配配置","No matching configuration"),conflict:t("匹配冲突","Conflicting matches")};
+  const sourceNames={model_override:t("机型专属配置","Model override"),exact_model:t("机型对应档位","Device tier"),manual_model:t("手动机型","Manual model"),soc:t("按 SoC 匹配","Matched by SoC"),manual_soc:t("手动 SoC","Manual SoC"),cpu:t("按 CPU 匹配","Matched by CPU"),manual_cpu:t("手动 CPU","Manual CPU"),manual_tier:t("手动档位","Manual tier"),unclassified:t("未匹配配置","No matching configuration"),conflict:t("匹配冲突","Conflicting matches")};
   return `<details id="omBudgetDetails" class="panel"><summary>${t("预算明细","Budget detail")}</summary>
     <p>${esc([r.platform,cpuFilterLabel("tier",r.tier||cpuUnknown),r.device_model,sourceNames[r.match_source]||r.match_source].filter(Boolean).join(" · "))}</p>
     <div class="scroll-box"><table class="data"><thead><tr><th>${t("指标","Metric")}</th><th>${t("实测","Actual")}</th><th>${t("上限","Limit")}</th><th>Δ</th><th>${t("结果","Status")}</th></tr></thead><tbody>
