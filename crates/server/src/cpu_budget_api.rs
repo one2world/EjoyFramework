@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use unity_analysis::cpu::budget::{calculate_modules, render_module_metrics, resolve_device, rule_version, Accounting,
-    BudgetMetric, CpuBudgetConfig, DeviceMatch, HealthScore, ModuleFrames, RawDeviceIdentity, Statistic};
+    BudgetMetric, CpuBudgetConfig, DeviceMatch, HealthScore, HealthStatus, ModuleFrames, RawDeviceIdentity, Statistic};
 use unity_analysis::profiler::CpuProfileSession;
 use unity_analysis::store::{ArtifactSummaryPayload, FormatArtifactRecord, RawTier1Metrics};
 use crate::SharedAppState;
@@ -22,6 +22,7 @@ struct WorkbenchRecord<'a> {
     device: DeviceMatch,
     metrics: Vec<BudgetMetric>,
     rule_version: String,
+    metric_versions: std::collections::BTreeMap<&'static str, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     health: Option<HealthScore>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,7 +40,7 @@ fn assemble<'a>(
     let identity: Option<&RawDeviceIdentity> = parsed_identity.as_ref().or_else(|| raw.cpu_budget.as_ref().map(|r| &r.identity));
     let mut device = resolve_device(project, &record.platform, &record.artifact_id, identity);
     if device.captured_at_utc.is_none() { device.captured_at_utc = raw.captured_at_utc; }
-    let (frame_count, metrics, series, accounting) = if let Some((session, start, end)) = selected {
+    let (frame_count, mut metrics, series, accounting) = if let Some((session, start, end)) = selected {
         let frames: Vec<_> = session.frames.iter().filter(|f| start.is_none_or(|a| f.frame_index >= a)
             && end.is_none_or(|b| f.frame_index <= b)).collect();
         let (modules, series, accounting) = calculate_modules(session, &frames, project, true);
@@ -52,14 +53,21 @@ fn assemble<'a>(
     } else {
         let mut metrics = core_from_summary(&device, raw);
         metrics.extend(render_module_metrics(project, &device, raw.cpu_budget.as_ref().map(|s| &s.modules)));
+        metrics.extend(device.stored_special_metrics(raw.cpu_budget.as_ref().and_then(|s| s.special.as_ref())));
         (raw.frame_count, metrics, None, None)
     };
-    let health = selected.is_some().then(|| device.score_health(project, &metrics));
+    let rule_version = rule_version(project);
+    let metric_versions = device.trend_versions(&rule_version);
+    let health = device.score_health(project, &metrics);
+    if !matches!(health.status, HealthStatus::NotEvaluated) {
+        metrics.push(device.metric("health", "Health score", "", Statistic::Mean, health.score, false));
+    }
+    let health = selected.is_some().then_some(health);
     Ok(WorkbenchRecord {
         artifact_id: &record.artifact_id, session_id: &record.session_id, original_filename: &record.original_filename,
         project: &record.project, scene: &record.scene, app_version: &record.app_version, unity_version: &record.unity_version,
         created_at_utc: record.created_at_utc, blob_available: record.blob_available, frame_count, device,
-        health, metrics, rule_version: rule_version(project), module_frames: series, module_accounting: accounting,
+        health, metrics, rule_version, metric_versions, module_frames: series, module_accounting: accounting,
     })
 }
 

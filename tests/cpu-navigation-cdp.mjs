@@ -112,20 +112,20 @@ try {
   assert(!requests.some(({path,method})=>path==='/api/cpu/deep'||path==='/api/cpu/threads'||
     path==='/api/cpu/budget'||path==='/api/compare/cpu'||method==='POST'),
     'Capture-list or trend entered raw analysis/mutation before an explicit action');
+  await check('configured trend cards are visible together without a selector',`!document.querySelector("#cpuTrendMetric") && document.querySelectorAll("[data-cpu-trend-metric]").length>2 && document.querySelector("[data-cpu-trend-metric]").dataset.cpuTrendMetric==="fps"`);
+  const expectedFps=b.metrics.find(m=>m.id==="fps" && m.stat==="mean");
+  await check('FPS point uses budget direction and meaningful shape',`document.querySelector(${js('[data-cpu-trend-metric=fps] '+point)}).classList.contains("budget-fail")===${expectedFps.value<expectedFps.budget}`);
   await shot('cpu-trends.png');
   await evalJs(`document.querySelector(${js(point)}).dispatchEvent(new MouseEvent("click",{bubbles:true}))`);
   await check('trend point leads to original capture and metric',`STATE.raw.view==="analyze" && STATE.raw.activeId===${js(b.artifact_id)} && !!STATE.raw.navigationMetric && !!document.querySelector("#rawBody .kpis")`);
   await evalJs('returnCpu()');
   await check('detail returns to original trend',`STATE.raw.view==="trend" && !!document.querySelector(${js(point)})`);
   await evalJs(`(() => {
-    const picker = document.querySelector('#cpuTrendMetric');
-    const modules = [...picker.options].filter(o => !['fps','frame_time','health'].includes(JSON.parse(o.value)[0]));
-    for (const module of modules) {
-      const activePicker = document.querySelector('#cpuTrendMetric');
-      activePicker.value = module.value;
-      activePicker.dispatchEvent(new Event('change'));
-      const rowOnly = [...document.querySelectorAll(${js(point)})].find(el => JSON.parse(el.dataset.cpuStat)[1] === 'mean');
+    for (const module of document.querySelectorAll('[data-cpu-trend-metric]')) {
+      if (['fps','frame_time','health'].includes(module.dataset.cpuTrendMetric)) continue;
+      const rowOnly = [...module.querySelectorAll(${js(point)})].find(el => JSON.parse(el.dataset.cpuStat)[1] === 'mean' && !!module.querySelector("line.budget"));
       if (rowOnly) {
+        rowOnly.scrollIntoView({block:"center"});
         rowOnly.dispatchEvent(new MouseEvent('click', {bubbles:true}));
         return;
       }
@@ -136,9 +136,9 @@ try {
     "document.querySelector('#cpuBudgetDetails[open] tr.cpu-metric-focus')?.getClientRects().length > 0");
   await evalJs('returnCpu()');
   await check('detail returns to the selected module trend',
-    'STATE.raw.view==="trend" && !["fps","frame_time","health"].includes(JSON.parse(document.querySelector("#cpuTrendMetric").value)[0])');
+    'STATE.raw.view==="trend" && !!document.querySelector("[data-cpu-trend-metric=frame_time]")');
   await evalJs('returnCpu()');
-  await check('trend returns to filters and exclusions',`STATE.raw.view==="archive" && cpuNavigation.filters.platform.includes(${js(first.platform)}) && cpuNavigation.excluded.includes(${js(a.artifact_id)})`);
+  await check('trend returns to filters and exclusions',`STATE.raw.view==="archive" && cpuNavigation.filters.platform.includes(${js(first.platform)}) && cpuNavigation.excluded.includes(${js(a.artifact_id)}) && !!document.querySelector("[data-cpu-compare]")`);
   await click(`[data-cpu-compare=${js(a.artifact_id)}]`);
   await check('first compare click selects baseline',`cpuNavigation.baseline===${js(a.artifact_id)}`);
   await click(`[data-cpu-compare=${js(b.artifact_id)}]`);
@@ -156,6 +156,11 @@ try {
     await click(`[data-cpu-include=${js(a.artifact_id)}]`);
     await click("#cpuViewTrend");
     await check("both real captures appear after re-inclusion",`STATE.raw.view==="trend" && !!document.querySelector(${js(`[data-artifact=${js(a.artifact_id)}]`)}) && !!document.querySelector(${js(`[data-artifact=${js(b.artifact_id)}]`)})`);
+    if (a.health || a.metrics.some(m=>m.id==="health")) {
+      const scored=a.metrics.find(m=>m.id==="health");
+      if (scored?.value!=null) await check("health history has a real stored score",
+        `!!document.querySelector(${js('[data-cpu-trend-metric=health] [data-artifact='+js(a.artifact_id)+']')})`);
+    }
     await shot("cpu-trend-full.png");
   }
   assert.deepEqual(errors,[]);

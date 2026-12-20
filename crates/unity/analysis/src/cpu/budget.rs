@@ -251,6 +251,15 @@ pub struct MarkerRule {
 pub struct CpuBudgetSummary {
     pub identity: RawDeviceIdentity,
     pub modules: BTreeMap<String, StoredModule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub special: Option<StoredSpecial>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StoredSpecial {
+    gc_mean: Option<f64>,
+    jank_percent: Option<f64>,
+    jank_cutoff_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -550,31 +559,62 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
 }
 
 impl DeviceMatch {
-    /// Capture-wide counters are evidence even at zero. Legacy zero-initialized
-    /// event totals alone cannot prove complete allocation coverage.
-    pub fn special_metrics(&self, session: &CpuProfileSession, frames: &[&ProfilerFrame]) -> Vec<BudgetMetric> {
-        let Some(spec) = &self.special else { return vec![]; };
+    fn jank_cutoff_ms(&self) -> Option<f64> {
+        let fps = self.target_fps?;
+        self.special.as_ref()?.jank.as_ref().map(|j| 1000.0 / fps * j.over_target_multiplier)
+    }
+
+    fn measure_special(&self, session: &CpuProfileSession, frames: &[&ProfilerFrame]) -> StoredSpecial {
+        // A capture-wide counter with explicit zero is evidence; absence of an
+        // allocation event alone does not certify coverage of that frame.
         let frame_count = frames.len();
-        let complete = frame_count > 0 && frames.iter().all(|f| f.duration_ns > 0);
+        let jank_cutoff_ms = self.jank_cutoff_ms();
+        if frame_count == 0 || frames.iter().any(|f| f.duration_ns == 0) {
+            return StoredSpecial {jank_cutoff_ms, ..Default::default()};
+        }
+        let mut ids = session.markers.values().filter(|m| m.name == "GC Allocated In Frame").map(|m| m.id);
+        let gc_mean = ids.next().filter(|_| ids.next().is_none()).and_then(|id| frames.iter().try_fold(0.0, |sum, f| {
+            f.counters.get(&id).copied().filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| sum + v).filter(|sum| sum.is_finite())
+        })).map(|sum| sum / frame_count as f64);
+        let jank_percent = jank_cutoff_ms.map(|cutoff|
+            100.0 * frames.iter().filter(|f| f.frame_ms() > cutoff).count() as f64 / frame_count as f64);
+        StoredSpecial {gc_mean, jank_percent, jank_cutoff_ms}
+    }
+
+    pub fn special_metrics(&self, session: &CpuProfileSession, frames: &[&ProfilerFrame]) -> Vec<BudgetMetric> {
+        if self.special.is_none() { return vec![]; }
+        self.stored_special_metrics(Some(&self.measure_special(session, frames)))
+    }
+
+    pub fn stored_special_metrics(&self, stored: Option<&StoredSpecial>) -> Vec<BudgetMetric> {
+        let Some(spec) = &self.special else { return vec![]; };
         let mut metrics = Vec::new();
         if spec.gc_alloc_bytes_per_frame.is_some() {
-            let mut ids = session.markers.values().filter(|m| m.name == "GC Allocated In Frame").map(|m| m.id);
-            let counter = ids.next().filter(|_| ids.next().is_none());
-            let value = if complete {
-                counter.and_then(|id| frames.iter().try_fold(0.0, |sum, f| {
-                    f.counters.get(&id).copied().filter(|v| v.is_finite() && *v >= 0.0).map(|v| sum + v)
-                })).map(|sum| sum / frame_count as f64)
-            } else { None };
-            metrics.push(self.metric("gc_alloc", "GC.Alloc", "B/frame", Statistic::Mean, value, false));
+            metrics.push(self.metric("gc_alloc", "GC.Alloc", "B/frame", Statistic::Mean, stored.and_then(|s| s.gc_mean), stored.is_none()));
         }
-        if let Some(jank) = &spec.jank {
-            let value = self.target_fps.filter(|_| complete).map(|fps| {
-                let cutoff = 1000.0 / fps * jank.over_target_multiplier;
-                100.0 * frames.iter().filter(|f| f.frame_ms() > cutoff).count() as f64 / frame_count as f64
-            });
-            metrics.push(self.metric("jank", "Jank", "%", Statistic::Mean, value, false));
+        if spec.jank.is_some() {
+            let cutoff = self.jank_cutoff_ms();
+            let compatible = stored.filter(|s| s.jank_cutoff_ms == cutoff);
+            metrics.push(self.metric("jank", "Jank", "%", Statistic::Mean,
+                compatible.and_then(|s| s.jank_percent), cutoff.is_some() && compatible.is_none()));
         }
         metrics
+    }
+
+    pub fn trend_versions(&self, module_version: &str) -> BTreeMap<&'static str, String> {
+        let mut versions = BTreeMap::new();
+        if let Some(cutoff) = self.jank_cutoff_ms() {
+            versions.insert("jank", format!("target-interval-v1:{:x}", cutoff.to_bits()));
+        }
+        if self.health.is_some() {
+            let mut limits: Vec<_> = self.limits.iter().collect();
+            limits.sort_by_key(|l| &l.metric);
+            let spec = serde_json::to_vec(&(module_version, self.target_fps, &self.special, &self.health, limits))
+                .expect("validated CPU score rules serialize");
+            versions.insert("health", format!("cpu-health-v1:{}", sha256_hex(&spec)));
+        }
+        versions
     }
 
     pub fn score_health(&self, config: Option<&ProjectConfig>, metrics: &[BudgetMetric]) -> HealthScore {
@@ -882,10 +922,13 @@ fn valid_ios_model(model: &str) -> bool {
 }
 
 impl CpuBudgetSummary {
-    pub fn from_session(session: &CpuProfileSession, project: Option<&ProjectConfig>) -> Self {
+    pub fn from_session(session: &CpuProfileSession, project: Option<&ProjectConfig>, artifact_id: &str) -> Self {
         let frames = session.frames.iter().collect::<Vec<_>>();
         let (modules, _, _) = calculate_modules(session, &frames, project, false);
-        Self { identity: raw_device_identity(session), modules }
+        let identity = raw_device_identity(session);
+        let device = resolve_device(project, &session.header.platform_name, artifact_id, Some(&identity));
+        let special = Some(device.measure_special(session, &frames));
+        Self { identity, modules, special }
     }
 }
 
@@ -974,6 +1017,16 @@ mod tests {
         s.frames[0].counters.clear();
         data.truncate(3);
         data.extend(device.special_metrics(&s, &s.frames.iter().collect::<Vec<_>>()));
+        let observations = device.measure_special(&s, &s.frames.iter().collect::<Vec<_>>());
+        let serialized = serde_json::to_vec(&observations).unwrap();
+        let restored: StoredSpecial = serde_json::from_slice(&serialized).unwrap();
+        let historical = device.stored_special_metrics(Some(&restored));
+        assert_eq!((historical[0].value,historical[1].value),(None,Some(25.0)));
+        let mut changed = device.clone();
+        changed.target_fps = Some(30.0);
+        let mismatched = changed.stored_special_metrics(Some(&restored));
+        assert_eq!(mismatched[1].status, MetricStatus::Pending);
+        assert_ne!(changed.trend_versions("markers"), device.trend_versions("markers"));
         assert_eq!(data[3].value, None);
         assert_eq!(device.score_health(project, &data).score, None);
         assert_eq!(device.special_metrics(&s, &[&s.frames[1]])[0].value, Some(0.0));

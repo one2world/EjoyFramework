@@ -768,24 +768,17 @@ function renderCpuTrend(body) {
   const pickerKey = m => JSON.stringify([m.id,m.unit]);
   function insert(m) {
     if (!keys.has(pickerKey(m))) keys.set(pickerKey(m),new Map());
-    keys.get(pickerKey(m)).set(m.stat,m);
+    const stats = keys.get(pickerKey(m));
+    if (!stats.has(m.stat)) stats.set(m.stat,m.id==="health"?{...m,label:t("健康分","Health score")}:m);
   }
   for (const a of records) for (const m of a.metrics || []) {
     if (m.id !== "frame_time" || m.stat === "mean") insert(m);
   }
-  insert({id:"health",stat:"score",label:t("健康分","Health score"),unit:""});
-  const metricKeys = [...keys.entries()];
-  const order = id => id==="health"?0:id==="fps"?1:id==="frame_time"?2:3;
-  metricKeys.sort((a,b) => order(a[1].values().next().value.id)-order(b[1].values().next().value.id));
-  if (!keys.has(cpuNavigation.metric)) {
-    const fp = metricKeys.find(([,stats]) => stats.values().next().value.id==="fps");
-    cpuNavigation.metric = fp?.[0] || metricKeys[0]?.[0] || "";
-  }
-  const definitions = [...(keys.get(cpuNavigation.metric)?.values() || [])];
-  body.innerHTML = `<div class="panel cpu-trend-panel"><div class="panel-hdr"><h2 class="panel-title">${t("CPU 指标趋势","CPU Trends")}</h2><label>${t("指标","Metric")} <select id="cpuTrendMetric">${metricKeys.map(([key,stats])=>`<option value="${esc(key)}" ${key===cpuNavigation.metric?"selected":""}>${esc(stats.values().next().value.label)}</option>`).join("")}</select></label></div>${cpuNavigation.summaryError ? `<p class="cpu-compare-warning" role="status">${t("预算摘要读取失败，仅展示基础趋势：","Budget summaries unavailable; only core trends are displayed: ")} ${esc(cpuNavigation.summaryError)}</p>` : ""}<div id="cpuTrendPlots"></div></div>`;
-  body.querySelector("#cpuTrendMetric").onchange = ev => {
-    cpuNavigation.metric = ev.target.value; saveCpuRoute(); renderCpuTrend(body);
-  };
+  const order = id => id==="fps"?0:id==="frame_time"?1:id==="health"?2:3;
+  const metricGroups = [...keys.values()].sort((a,b) => order(a.values().next().value.id)-order(b.values().next().value.id));
+  body.innerHTML = `<div class="cpu-trend-panel"><div class="panel cpu-trend-header"><div class="panel-hdr"><h2 class="panel-title">${t("CPU 指标趋势","CPU Trends")}</h2><span class="cpu-date-note">${esc(t(`${records.length} 份采集`,`${records.length} captures`))}</span></div>
+    ${cpuNavigation.summaryError ? `<p class="cpu-compare-warning" role="status">${t("预算摘要读取失败，仅展示基础趋势：","Budget summaries unavailable; only core trends are displayed: ")} ${esc(cpuNavigation.summaryError)}</p>` : ""}
+    <p class="cpu-date-note">${t("虚线：当前预算 · 红色菱形：未达标 · 空缺：未采到或待计算","Dashed: current budget · Red diamond: outside budget · Gap: missing or pending")}</p></div><div id="cpuTrendPlots"></div></div>`;
   const plots = body.querySelector("#cpuTrendPlots");
   const series = new Map();
   for (const a of records) {
@@ -794,11 +787,19 @@ function renderCpuTrend(body) {
     if (!series.has(group)) series.set(group,[]);
     series.get(group).push(a);
   }
-  if (!definitions.length || !series.size) {
+  if (!metricGroups.length || !series.size) {
     plots.textContent = t("没有可用的趋势记录。","No trend records.");
     return;
   }
-  for (const rows of series.values()) renderCpuTrendGroup(plots,rows,definitions);
+  for (const stats of metricGroups) {
+    const definitions = [...stats.values()], first = definitions[0];
+    const block = document.createElement("section");
+    block.className = "panel cpu-trend-metric";
+    block.dataset.cpuTrendMetric = first.id;
+    block.innerHTML = `<h2 class="panel-title">${esc(first.label)}${first.unit ? ` <small>${esc(first.unit)}</small>` : ""}</h2>`;
+    for (const rows of series.values()) renderCpuTrendGroup(block,rows,definitions);
+    plots.appendChild(block);
+  }
 }
 
 function renderCpuTrendGroup(plots,rows,definitions) {
@@ -810,13 +811,13 @@ function renderCpuTrendGroup(plots,rows,definitions) {
     points:rows.map(a => {
       const found = cpuIndicator(a,m.id,m.stat);
       return {a,value:found?.value,budget:found?.budget,op:found?.op,
-        revision:m.id==="fps"||m.id==="frame_time"?"built-in":(found?.version||a.rule_version||null)};
+        revision:m.id==="fps"||m.id==="frame_time"?"built-in":(a.metric_versions?.[m.id]||found?.version||a.rule_version||null)};
     }),
   }));
   const label = [first.project,first.platform,first.device_model||t("未知机型","Unknown device"),cpuFilterLabel("tier",first.tier||cpuUnknown),first.scene||t("未知场景","Unknown scene")].filter(Boolean).join(" · ");
   const present = sets.flatMap(s=>s.points).flatMap(p=>[p.value,p.budget]).filter(cpuMetricNumber);
   if (!present.length) {
-    panel.innerHTML = `<h3>${esc(label)}</h3><p class="cpu-series-empty">${definitions[0].id==="health"?t("健康分规则待确认，未评估。","Health score not evaluated."):t("该指标无可绘制数据。","No data for this metric.")}</p>`;
+    panel.innerHTML = `<h3>${esc(label)}</h3><p class="cpu-series-empty">${t("该指标无可绘制数据。","No data for this metric.")}</p>`;
     plots.appendChild(panel); return;
   }
   const times = rows.map(a=>Date.parse(a.captured_at_utc||""));
@@ -843,11 +844,19 @@ function renderCpuTrendGroup(plots,rows,definitions) {
     ${sets.map(({m,points,color},j)=>points.map((p,i)=>{
       const ok=cpuMetricNumber(p.value), prev=points[i-1];
       const line=ok&&prev&&cpuMetricNumber(prev.value)&&p.revision!==null&&p.revision===prev.revision?`<line class="measured" style="stroke:${color}" x1="${x(i-1)}" y1="${y(prev.value)}" x2="${x(i)}" y2="${y(p.value)}" />`:"";
-      const point=ok?`<circle class="measured-point" style="fill:${color}" cx="${x(i)}" cy="${y(p.value)}" r="5" data-artifact="${esc(p.a.artifact_id)}" data-cpu-stat="${esc(cpuSeriesKey(m))}" ${p.a.blob_available?'role="button" tabindex="0"':""}><title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${esc(cpuFmt(p.value,m.unit))}${p.a.blob_available?"":" · "+t("原文件已清理","Raw file pruned")}</title></circle>`:`<circle class="missing-point" style="stroke:${color}" cx="${x(i)}" cy="${H-B+4*j}" r="3"><title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${t("缺测或待计算","Missing or pending")}</title></circle>`;
+      const evaluated=ok && cpuMetricNumber(p.budget) && (p.op==="lte"||p.op==="gte");
+      const delta=evaluated?(p.op==="gte"?p.budget-p.value:p.value-p.budget):null;
+      const failed=evaluated && delta>0;
+      const cx=x(i), cy=ok?y(p.value):0;
+      const attrs=`data-artifact="${esc(p.a.artifact_id)}" data-cpu-stat="${esc(cpuSeriesKey(m))}" ${p.a.blob_available?'role="button" tabindex="0"':""}`;
+      const tip=ok?`<title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${esc(cpuFmt(p.value,m.unit))}${evaluated?" · "+esc(t("预算 ","Budget ")+cpuFmt(p.budget,m.unit)+(failed?" · "+t("未达标，差额 ","Outside budget by ")+cpuFmt(delta,m.unit):"")):""}${p.a.blob_available?"":" · "+t("原文件已清理","Raw file pruned")}</title>`:"";
+      const point=!ok?`<circle class="missing-point" style="stroke:${color}" cx="${cx}" cy="${H-B+4*j}" r="3"><title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${t("缺测或待计算","Missing or pending")}</title></circle>`
+       :failed?`<path class="measured-point budget-fail" d="M ${cx} ${cy-7} L ${cx+7} ${cy} L ${cx} ${cy+7} L ${cx-7} ${cy} Z" ${attrs}>${tip}</path>`
+       :`<circle class="measured-point" style="fill:${color}" cx="${cx}" cy="${cy}" r="5" ${attrs}>${tip}</circle>`;
       return line+point;
     }).join("")).join("")}
     ${dates}</svg>`;
-  panel.querySelectorAll("circle[role=button]").forEach(el=>{
+  panel.querySelectorAll(".measured-point[role=button]").forEach(el=>{
     const open=()=>openCpuDetails(el.dataset.artifact,"","",el.dataset.cpuStat);
     el.onclick=open;
     el.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open();}};
@@ -995,7 +1004,7 @@ async function renderRawAnalyzeView(container, artId) {
   container.innerHTML=`
     ${budget?.error?`<p role="alert" class="cpu-budget-error">${t("预算读取失败","Could not read budget")}: ${esc(budget.error)}</p>`:""}
     <div class="kpis cpu-core">
-      <div class="kpi" data-cpu-health><div class="lbl">${t("健康分","Health score")}</div><div class="val">${health?.score==null?"—":fmt(health.score)+" / 100"}</div><div class="sub">${health?.score!=null?t("按当前档位预算计算","Based on matched tier budgets"):health?.status==="insufficient_data"?t("数据不足，未评分","Insufficient data"):t("未配置评分","Scoring not configured")}</div></div>
+      <div class="kpi" data-cpu-health data-cpu-budget-metric='["health","mean",""]'><div class="lbl">${t("健康分","Health score")}</div><div class="val">${health?.score==null?"—":fmt(health.score)+" / 100"}</div><div class="sub">${health?.score!=null?t("按当前档位预算计算","Based on matched tier budgets"):health?.status==="insufficient_data"?t("数据不足，未评分","Insufficient data"):t("未配置评分","Scoring not configured")}</div></div>
       <div class="kpi"${metricAttr(fps)}>${cpuStatusStamp(fps)}<div class="lbl">Avg FPS</div><div class="val">${fmt(d.avg_fps)}</div><div class="sub">${target!=null ? t("目标 ","Target ")+target+" FPS" : line(fps)}</div></div>
       <div class="kpi"${metricAttr(frameMean)}>${cpuStatusStamp(frameMean)}<div class="lbl">${t("平均帧耗时","Mean frame time")}</div><div class="val">${fmt(d.mean_ms)} ms</div><div class="sub">${line(frameMean)}</div></div>
       <div class="kpi"><div class="lbl">${t("波动卡顿 / 大卡顿","Diagnostic jank / Big jank")}</div><div class="val">${d.jank_count} / ${d.big_jank_count}</div><div class="sub">${d.frame_count} ${t("有效帧","valid frames")}</div></div>

@@ -395,6 +395,7 @@ fn extract_artifact_summary_with_budget(
                 .map(|m| (m.marker_name.clone(), (m.self_mean_ms * 1000.0).round() as u64))
                 .collect();
 
+            let raw_budget = CpuBudgetSummary::from_session(&sess, cpu_budget, &artifact_id);
             Ok(ArtifactSummary {
                 artifact_id,
                 session_id,
@@ -409,7 +410,7 @@ fn extract_artifact_summary_with_budget(
                 health_score: legacy.health_score,
                 payload: ArtifactSummaryPayload::Raw(RawTier1Metrics {
                     captured_at_utc: None,
-                    cpu_budget: Some(CpuBudgetSummary::from_session(&sess, cpu_budget)),
+                    cpu_budget: Some(raw_budget),
                     frame_count: d.frame_count,
                     total_duration_ms: d.total_duration_ms,
                     avg_fps: d.avg_fps,
@@ -799,7 +800,7 @@ impl UmpRepository {
         let (_, blob) = self.resolve_artifact_blob(artifact_id)?;
         let parsed = CpuProfileSession::load_file(&blob)?;
         let config = CpuBudgetConfig::load(&self.root_dir)?;
-        raw.cpu_budget = Some(CpuBudgetSummary::from_session(&parsed, config.projects.get(&session.project)));
+        raw.cpu_budget = Some(CpuBudgetSummary::from_session(&parsed, config.projects.get(&session.project), artifact_id));
         let dest = self.root_dir.join(&art.summary_rel_path);
         // Temp file in the same directory, unique even under concurrent HTTP requests.
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

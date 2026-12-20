@@ -263,6 +263,10 @@ code { background: #090e1a; padding: 2px 5px; border-radius: 4px; color: #7dd3fc
 .cpu-record-list td small { display:block; color:var(--muted); }
 .cpu-record-list td a { color:var(--accent); font-weight:650; }
 .cpu-pager { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px; }
+#cpuTrendPlots { display:grid; gap:14px; }
+.cpu-trend-metric { min-width:0; }
+.cpu-trend-metric .panel-title small { margin-left:6px; color:var(--muted); }
+.cpu-series-svg .measured-point.budget-fail { fill:#f87171; stroke:#fee2e2; stroke-width:1; }
 .cpu-series { border-top:1px solid var(--border); margin-top:12px; padding-top:10px; }
 .cpu-series h3 { font-size:13px; margin:0 0 6px; }
 .cpu-series-svg { display:block; width:100%; height:auto; color:var(--muted); overflow:visible; }
