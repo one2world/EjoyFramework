@@ -203,12 +203,12 @@ fn reference_tree(snap: &ObjectMemorySnapshot, out: &mut TreeBuilder) -> Result<
             for &idx in members {
                 let e = &snap.entries[idx];
                 let node = out.node(anchor, format!("ref:{}", ordered_key(e)), object_label(e), "reference");
-                out.own(node, e)?;
+                if e.kind == ObjectEntryKind::UnityObject { out.own(node, e)?; }
             }
             anchor
         } else {
             let anchor = out.node(parent, format!("ref:{}", ordered_key(first)), object_label(first), "reference");
-            out.own(anchor, first)?;
+            if first.kind == ObjectEntryKind::UnityObject { out.own(anchor, first)?; }
             anchor
         };
         aggregate_id[c] = anchor;
@@ -232,7 +232,11 @@ pub fn tree(snap: &ObjectMemorySnapshot, kind: TreeKind) -> Result<Tree> {
         TreeKind::Category => category_tree(snap, &mut builder)?,
         TreeKind::References => reference_tree(snap, &mut builder)?,
     }
-    let objects: Vec<_> = snap.entries.iter().filter(|e| included(e)).map(|e| ObjectRow {
+    let keep_object = |e: &ObjectMemoryEntry| match kind {
+        TreeKind::Category => included(e),
+        TreeKind::References => e.kind == ObjectEntryKind::UnityObject,
+    };
+    let objects: Vec<_> = snap.entries.iter().filter(|e| keep_object(e)).map(|e| ObjectRow {
         index: e.index,
         instance_id: (e.instance_id != 0).then(|| e.instance_id.to_string()),
         name: e.name.clone(),
@@ -244,7 +248,22 @@ pub fn tree(snap: &ObjectMemorySnapshot, kind: TreeKind) -> Result<Tree> {
         orphan_candidate: e.kind == ObjectEntryKind::UnityObject && e.reason == LoadedObjectReason::AssetReferencedByNativeCodeOnly
             && snap.incoming_refs[e.index].is_empty() && e.byte_size() > 0,
     }).collect();
-    Ok(Tree { nodes: builder.finish()?, objects, accounting: match kind { TreeKind::Category => "classified capture entries", TreeKind::References => "one longest observed component path per entry; SCCs collapsed; heuristic attribution, not exclusive retention" } })
+    let mut nodes = builder.finish()?;
+    if matches!(kind, TreeKind::References) {
+        // Typed non-object entries may still lead to an object; preserve them
+        // as path anchors, but omit branches that contribute no objects.
+        let mut remap = vec![0; nodes.len()];
+        let mut write = 0;
+        nodes.retain_mut(|node| {
+            if node.data.count == 0 && node.parent_id.is_some() { return false; }
+            remap[node.id] = write;
+            node.id = write;
+            node.parent_id = node.parent_id.map(|p| remap[p]);
+            write += 1;
+            true
+        });
+    }
+    Ok(Tree { nodes, objects, accounting: match kind { TreeKind::Category => "classified capture entries", TreeKind::References => "Unity objects only; one longest observed component path per object; SCCs collapsed; not exclusive retention" } })
 }
 
 #[derive(Debug, Serialize)]
@@ -337,6 +356,20 @@ mod tests {
         assert_eq!(class.label,"Texture2D");
         assert_eq!(t.nodes[class.parent_id.unwrap()].label,"No incoming references");
         assert!(t.nodes.iter().any(|n|n.label=="Cycles without an observed root"));
+    }
+    #[test]
+    fn reference_rollup_excludes_non_object_bytes_but_keeps_real_path() {
+        let mut s=snapshot(&[100, 20, 300],&[(0,1)]);
+        s.entries[0].kind=ObjectEntryKind::NativeSubsystemAllocation;
+        s.entries[2].kind=ObjectEntryKind::RuntimeSummary;
+        let refs=tree(&s,TreeKind::References).unwrap();
+        assert_eq!((refs.nodes[0].data.count,refs.nodes[0].data.total_bytes),(1,20));
+        let leaf=refs.nodes.iter().find(|n| n.data.self_objects==[1]).unwrap();
+        let anchor=&refs.nodes[leaf.parent_id.unwrap()];
+        assert_eq!((anchor.data.self_bytes,anchor.data.child_bytes),(0,20));
+        assert!(!refs.nodes.iter().any(|n|n.label=="n2"));
+        assert_eq!(refs.objects.iter().map(|o|o.index).collect::<Vec<_>>(),[1]);
+        assert_eq!(tree(&s,TreeKind::Category).unwrap().nodes[0].data.total_bytes,420);
     }
     #[test]
     fn category_object_rows_complete_and_not_paired_by_equal_instance_id() {

@@ -2185,7 +2185,7 @@ async function omRenderLens(body,view,a,b,deep){
   };
   const selfWrap=body.querySelector("#omSelfPane"), tabNote=body.querySelector("#omLensNote");
   tabNote.textContent=tab==="references"
-    ?t("每个对象沿一条代表路径计一次。分支占用不是可回收量。","Each object contributes once along a representative path. Branch bytes are not reclaimable bytes.")
+    ?t("仅计 Unity 对象，每个对象沿一条代表路径计一次；不含子系统汇总，也不表示可回收量。","Unity objects only, counted once along a representative path. Excludes subsystem totals; not reclaimable bytes.")
     :tab==="orphans"||tab==="duplicates"?omRetainerHint():"";
   selfWrap.hidden=true;main.textContent=t("正在加载…","Loading…");
   let tree, painter;
