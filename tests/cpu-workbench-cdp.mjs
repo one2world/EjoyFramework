@@ -1,3 +1,4 @@
+import {traceMarkers,checkMarkerPlot} from "./chart-checks.mjs";
 /**
  * Opt-in browser acceptance on a disposable server and a dedicated Chromium profile.
  * UPROF_WEB (default http://127.0.0.1:18767), UPROF_CDP (default http://127.0.0.1:18766).
@@ -94,10 +95,16 @@ try {
   await wait("!document.querySelector('#cpuMarkerTimelinePanel select,#cpuMarkerTimelinePanel input') && document.querySelector('#cvMarkerSeries').getClientRects().length===0","no independent selectors or chart before a pick");
   assert.ok(!network.some(x=>x.includes("/api/cpu/marker-series?")));
   await capture("03a-未选Marker","#cpuMarkerTimelinePanel");
+  await traceMarkers(evalJs);
   await wait(has("#cvFlame"),"aggregate flame loaded after resetting selection");
   await evalJs(`(()=>{const c=document.querySelector('#cvFlame'),r=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+80,clientY:r.top+58}));})()`);
   await wait("STATE.raw.markerSelection?.name==='PlayerLoop' && document.querySelector('#cpuMarkerSummary').innerText.includes('PlayerLoop') && document.querySelector('#cvMarkerSeries').getClientRects().length>0","real flame box drives Marker and thread");
   await wait(has("#cpuInspector h3"),"clicked flame node inspector visible");
+  const markerUrl=new URL(network.find(x=>x.includes("/api/cpu/marker-series?")));
+  const {points}=await get(markerUrl.pathname+markerUrl.search);
+  await checkMarkerPlot(evalJs,[points],true);
+  await evalJs('document.querySelector("#cpuMarkerTimelinePanel").scrollIntoView({block:"center",behavior:"instant"})');
+  await capture("marker-recorded","#cpuMarkerTimelinePanel");
   const inspectLine=()=>evalJs(`(()=>{const c=document.querySelector('#cvMarkerSeries'),r=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width/2}));})()`);
   const markerBefore=network.filter(x=>x.includes("/api/cpu/marker-series?")).length;
   await inspectLine();
@@ -121,12 +128,19 @@ try {
   const li=timeline.lanes.indexOf(ln);
   const top=30+timeline.lanes.slice(0,li).reduce((sum,x)=>sum+Math.min(x.max_depth+1,12)*16+16,0);
   assert.ok(sp.depth<12,"selected test sample fits default lane height");
-  const swimBox=()=>evalJs(`(()=>{const c=document.querySelector('#cvSwim'),p=c.parentElement;
-    p.scrollIntoView({block:'center'});p.scrollTop=0;const r=c.getBoundingClientRect();return {x:r.left,y:r.top,w:c.clientWidth,h:c.clientHeight};})()`);
+  const swimBox=()=>evalJs(`(async()=>{const c=document.querySelector('#cvSwim'),p=c.parentElement;
+    p.scrollIntoView({block:'center',behavior:'instant'});p.scrollTop=0;
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    const r=c.getBoundingClientRect();return {x:r.left,y:r.top,w:c.clientWidth,h:c.clientHeight};})()`);
   const mouse=(type,x,y,params={})=>send("Input.dispatchMouseEvent",{type,x,y,...params});
   const gesture=async(x,y,u,v,mods=0)=>{
-    await mouse("mousePressed",x,y,{button:"left",clickCount:1,modifiers:mods});
-    if(x!==u||y!==v)await mouse("mouseMoved",u,v,{buttons:1,modifiers:mods});
+    await mouse("mouseMoved",x,y,{modifiers:mods});
+    await mouse("mousePressed",x,y,{button:"left",buttons:1,clickCount:1,modifiers:mods});
+    if(x!==u||y!==v){
+      await mouse("mouseMoved",(x+u)/2,(y+v)/2,{buttons:1,modifiers:mods});
+      await mouse("mouseMoved",u,v,{buttons:1,modifiers:mods});
+      await evalJs("new Promise(done=>requestAnimationFrame(()=>done(true)))");
+    }
     await mouse("mouseReleased",u,v,{button:"left",clickCount:1,modifiers:mods});
   };
   let box=await swimBox();

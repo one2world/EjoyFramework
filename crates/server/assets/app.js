@@ -800,6 +800,7 @@ function mountTrendOrder(host, scope) {
   let drag=null;
   const paint=()=>{
     if(!drag?.active)return;
+    drag.preview.style.top=Math.max(0,Math.min(innerHeight-40,drag.y+10))+"px";
     const others=order.filter(id=>id!==drag.id);
     const idx=others.findIndex(id=>{const r=byId.get(id).getBoundingClientRect();return drag.y<r.top+r.height/2;});
     drag.at=idx<0?others.length:idx;
@@ -821,6 +822,7 @@ function mountTrendOrder(host, scope) {
     if(!drag)return;
     const d=drag;drag=null;
     cancelAnimationFrame(d.raf);
+    d.preview?.remove();
     d.target?.classList.remove("trend-drop-before","trend-drop-after");
     byId.get(d.id)?.classList.remove("trend-drag-source");
     if(d.handle.hasPointerCapture(d.pointer))d.handle.releasePointerCapture(d.pointer);
@@ -836,24 +838,32 @@ function mountTrendOrder(host, scope) {
     h.classList.add("trend-order-heading");h.prepend(btn);
     btn.onkeydown=e=>{
       const from=order.indexOf(id), to=({ArrowUp:from-1,ArrowDown:from+1,Home:0,End:order.length-1})[e.key];
-      if(to!==undefined){e.preventDefault();move(id,Math.max(0,Math.min(order.length-1,to)));}
-      else if(e.key==="Escape"){e.preventDefault();finish(false);}
+      if(to!==undefined&&!drag){e.preventDefault();move(id,Math.max(0,Math.min(order.length-1,to)));}
     };
-    btn.onpointerdown=e=>{
-      if(e.button!==0 || drag)return;
-      drag={id,handle:btn,pointer:e.pointerId,y:e.clientY,initial:e.clientY,at:order.indexOf(id)};
-      btn.setPointerCapture(e.pointerId);
+    el.onkeydown=e=>{if(e.key==="Escape")finish(false);};
+    el.onpointerdown=e=>{
+      if(e.target.closest("a,input,select,textarea,[data-artifact],[role=button],button") && !btn.contains(e.target))return;
+      if(e.pointerType==="touch"&&!h.contains(e.target))return;
+      if(e.button!==0 || drag || !e.isPrimary)return;
+      drag={id,handle:el,pointer:e.pointerId,y:e.clientY,initial:e.clientY,at:order.indexOf(id)};
+      el.setPointerCapture(e.pointerId);
     };
-    btn.onpointermove=e=>{
+    el.onpointermove=e=>{
       if(!drag||drag.pointer!==e.pointerId)return;
       drag.y=e.clientY;
       if(!drag.active&&Math.abs(drag.y-drag.initial)>=5){
-        drag.active=true;el.classList.add("trend-drag-source");tick();
+        drag.active=true;
+        btn.focus({preventScroll:true});
+        drag.preview=document.createElement("div");
+        drag.preview.className="trend-preview";
+        drag.preview.textContent=label(id);
+        document.body.append(drag.preview);
+        el.classList.add("trend-drag-source");tick();
       }
       paint();
     };
-    btn.onpointerup=e=>{if(drag?.pointer===e.pointerId){drag.y=e.clientY;paint();finish(true);}};
-    btn.onpointercancel=btn.onlostpointercapture=e=>{if(drag?.pointer===e.pointerId)finish(false);};
+    el.onpointerup=e=>{if(drag?.pointer===e.pointerId){drag.y=e.clientY;paint();finish(true);}};
+    el.onpointercancel=el.onlostpointercapture=e=>{if(drag?.pointer===e.pointerId)finish(false);};
   }
   apply();
 }
@@ -1143,7 +1153,7 @@ async function renderRawAnalyzeView(container, artId) {
       <div id="cpuFlameBox"></div><div id="cpuInspector"></div>
     </div>
     <div class="panel" id="cpuMarkerTimelinePanel">
-      <div class="panel-hdr"><h3 class="panel-title">${t("Marker 逐帧耗时","Marker per-frame timeline")}</h3></div><div id="cpuMarkerSummary" role="status"></div><canvas id="cvMarkerSeries" class="viz" height="180"></canvas>
+      <div class="panel-hdr"><h3 class="panel-title">${t("Marker 逐帧自耗时","Marker self time per frame")}</h3></div><div id="cpuMarkerSummary" class="cpu-marker-summary" role="status"></div><canvas id="cvMarkerSeries" class="viz" height="248"></canvas>
     </div>
         <div class="grid-equal">
       <div class="panel">
@@ -1383,6 +1393,36 @@ async function renderCpuFlameSubView(artId) {
   }
 }
 
+function cpuMarkerStats(points){
+  let count=0,hits=0,sum=0,min=Infinity,max=-Infinity;
+  for(const {self_ms:value,calls} of points){
+    if(!Number.isFinite(value))continue;
+    count++;
+    if(calls>0)hits++;
+    sum+=value;
+    min=Math.min(min,value);
+    max=Math.max(max,value);
+  }
+  return {count,hits,total:points.length,average:count?sum/count:null,min,max};
+}
+
+function cpuMarkerRow(name,stats,{side="",color="",thread=""}={}){
+  const {average,min,max,hits,count,total}=stats;
+  const ms=value=>Number.isFinite(value)?value.toFixed(3)+" ms":"—";
+  const cell=(label,value)=>`<td>${label} <b>${esc(value)}</b></td>`;
+  const rate=count?` (${(hits*100/count).toFixed(1)}%)`:"";
+  return `<tr>
+    ${side?`<th scope="row" style="color:${color}">● ${side}</th>`:""}
+    <td><strong title="${esc(name)}">${esc(name)}</strong></td>
+    ${thread?`<td><span title="${esc(thread)}">${esc(thread)}</span></td>`:""}
+    ${cell(t("平均","Mean"),ms(average))}
+    ${cell(t("峰值","Peak"),ms(max))}
+    ${cell(t("最小","Min"),ms(min))}
+    ${cell(t("出现帧","Active"),count?`${hits}/${count}${rate}`:"—")}
+    ${cell(t("覆盖","Coverage"),`${count}/${total}`)}
+  </tr>`;
+}
+
 async function renderCpuMarkerSeries(ctx) {
   const rs=STATE.raw, ep=++cpuMarkerEpoch, cv=document.getElementById("cvMarkerSeries"), summary=document.getElementById("cpuMarkerSummary");
   if(!cv||!summary)return;
@@ -1400,19 +1440,10 @@ async function renderCpuMarkerSeries(ctx) {
   if(ep!==cpuMarkerEpoch||!cv.isConnected)return;
   const points=(series.points||series).map(p=>({frame:p.frame_index,value:p.self_ms,calls:p.calls}));
   cv.hidden=false;
-  let count=0,activeFrames=0,sum=0,min=Infinity,max=-Infinity;
-  for(const p of points)if(p.value!=null){
-    count++;if(p.calls>0)activeFrames++;sum+=p.value;min=Math.min(min,p.value);max=Math.max(max,p.value);
-  }
-  const average=count?sum/count:null;
-  const ms=n=>Number.isFinite(n)?n.toFixed(3)+" ms":"—";
-  const cell=(label,value,sub="")=>`<div class="cpu-marker-stat"><dt>${esc(label)}</dt><dd>${esc(value)}</dd>${sub?`<dd class="cpu-marker-caption">${esc(sub)}</dd>`:""}</div>`;
-  const threadName=ctx.threads.find(th=>th.id===thread)?.name||thread;
-  summary.innerHTML=`<div class="cpu-marker-identity"><strong title="${esc(name||`#${id}`)}">${esc(name||`#${id}`)}</strong><span>${esc(threadName)} · ${t("自耗时","Self time")}</span></div>
-    <dl class="cpu-marker-stats">${cell(t("平均","Average"),ms(average))}
-      ${cell(t("最大","Maximum"),ms(max))}${cell(t("最小","Minimum"),ms(min))}
-      ${cell(t("出现帧占比","Frames with calls"),count?`${(100*activeFrames/count).toFixed(1)}%`:"—",
-        `${activeFrames}/${count} ${t("有数据帧","covered frames")} · ${t("共","of")} ${points.length} ${t("帧","frames")}`)}</dl>`;
+  const stats=cpuMarkerStats(series.points||series);
+  const {average,max}=stats;
+  const threadName=ctx.threads.find(th=>th.id===selection.thread)?.name||selection.thread;
+  summary.innerHTML=`<table class="cpu-marker-lines"><tbody>${cpuMarkerRow(name||`#${id}`,stats,{thread:threadName})}</tbody></table>`;
   let hover=null;
   let ruler={};
   const draw=()=>{
@@ -1420,11 +1451,17 @@ async function renderCpuMarkerSeries(ctx) {
     const axes=cpuMarkerAxes(g,w,h,points.length,max>0?max:.001,t("采集帧号","Recorded frame"),i=>"#"+points[i].frame);
     const {L,R,T,B,x,y}=axes;
     ruler={L,R};
-    cpuMarkerMean(g,axes,average,"#fbbf24",t("平均","Mean"));
     cv.dataset.xTicks=String(axes.xTicks);cv.dataset.yTicks=String(axes.yTicks);
     cv.dataset.meanSeries=average==null?"0":"1";
     g.strokeStyle="#38bdf8";g.lineWidth=1.5;g.beginPath();let active=false;
     points.forEach((p,i)=>{if(p.value==null){active=false;return;}if(active)g.lineTo(x(i),y(p.value));else g.moveTo(x(i),y(p.value));active=true;});g.stroke();
+    cpuMarkerMean(g,axes,average,"#fbbf24",t("平均","Mean"));
+    g.fillStyle="#38bdf8";
+    points.forEach((p,i)=>{
+      if(p.value!=null&&(points.length<=32||(points[i-1]?.value==null&&points[i+1]?.value==null))){
+        g.beginPath();g.arc(x(i),y(p.value),3,0,Math.PI*2);g.fill();
+      }
+    });
     const focus=points.findIndex(p=>p.frame===rs.focusFrame);
     for(const i of new Set([hover,focus]))if(i!=null&&i>=0&&points[i]){
       g.strokeStyle=i===hover?"#94a3b8":"#fbbf24";g.beginPath();g.moveTo(x(i),T);g.lineTo(x(i),B);g.stroke();
@@ -1437,7 +1474,10 @@ async function renderCpuMarkerSeries(ctx) {
   cv.onclick=ev=>{const p=points[hit(ev)];if(p){focusCpuFrame(ctx,p.frame,{id,thread,calls:p.calls});draw();}};
   cpuDetailBandPaint=draw;
   draw();
-  window.__canvasRedraws.push(()=>{if(cv.isConnected)draw();});
+  if(!cv.redrawMarker){
+    window.__canvasRedraws.push(()=>{if(cv.isConnected&&!cv.hidden)cv.redrawMarker();});
+  }
+  cv.redrawMarker=draw;
 }
 
 function cpuMetadataRows(fields) {
@@ -1620,7 +1660,7 @@ async function renderRawCompareView(container) {
       <p class="sub" id="cpuCompareCoverage"></p>
       <div id="cpuCompareCallView"></div>
     </div>
-    <div class="panel" id="cpuCompareMarker"><h3 class="panel-title">${t("Marker 逐帧自身耗时","Marker self time per frame")}</h3>
+    <div class="panel" id="cpuCompareMarker"><h3 class="panel-title">${t("Marker 逐帧自耗时","Marker self time per frame")}</h3>
       <div id="cpuCompareMarkerPlot"></div></div>`;
   const pick=id=>container.querySelector("#"+id);
   pick("cpuSwapCompare").onclick=()=>{
@@ -1697,7 +1737,7 @@ async function renderRawCompareView(container) {
       box.innerHTML=`<div class="cpu-compare-flame">
         <div class="chip-row" aria-label="${t("火焰图图例","Flame legend")}">
           ${sides.map((side,i)=>`<span style="color:${colors[i]}">● ${i?t("对照 B","Candidate B"):t("基线 A","Baseline A")}</span>`).join("")}
-          <span class="sub">${ui.scale==="total"?t("共用比例尺：总耗时 (ms)","Shared scale: total (ms)"):t("共用比例尺：均帧耗时 (ms/帧)","Shared scale: per frame (ms/frame)")}</span>
+          <span class="sub">${ui.scale==="total"?t("块宽 = A + B · 总耗时 (ms)","Width = A + B · total (ms)"):t("块宽 = A + B · 各自选区均帧耗时 (ms/帧)","Width = A + B · per frame (ms/frame)")}</span>
         </div>
         <div class="scroll-box" style="max-height:350px"><canvas class="viz" id="cvCompareFlame" height="210" aria-label="${t("合并 A/B 火焰图","Unified A/B flame graph")}"></canvas></div></div>`;
       const weight=(n,i)=>{
@@ -1777,11 +1817,11 @@ async function renderRawCompareView(container) {
     try{
       const plots=await Promise.all(sides.map((_,i)=>th[i]?querySide(i,{marker_name:name,category_name:category}):Promise.resolve({points:cpuFrameSelection(sources[i].timeline,getRange(i)).map(p=>({frame_index:p.frame_index,self_ms:null}))})));
       if(ep!==markerRequest||!box.isConnected)return;
-      box.innerHTML=`<p><strong>${esc(name)}</strong> · ${t("横轴为选区内帧序号，右键打开实际帧","X-axis: frame position in selection. Right-click to open a recorded frame.")}</p>${plots.map(({points},i)=>{
-        const known=points.filter(p=>p.self_ms!=null), vals=known.map(p=>p.self_ms), avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null;
-        const low=vals.length?vals.reduce((a,b)=>Math.min(a,b),Infinity):null, hits=known.filter(p=>p.calls>0).length;
-        return `<div class="sub" style="color:${colors[i]}">${sides[i]} · ${t("平均","Mean")} ${cpuCmpNumeric(avg)} ms · ${t("峰值","Peak")} ${cpuCmpNumeric(vals.length?vals.reduce((a,b)=>Math.max(a,b),0):null)} ms · ${t("最小","Min")} ${cpuCmpNumeric(low)} ms · ${t("出现帧","Frames with calls")} ${hits}/${known.length} · ${t("覆盖","Coverage")} ${known.length}/${points.length}</div>`;
-      }).join("")}<canvas id="cvCompareMarker" class="viz" height="185"></canvas><div id="cpuCompareMarkerMenu" class="chip-row" role="group"></div>`;
+      const rows=plots.map(({points},i)=>cpuMarkerRow(name,cpuMarkerStats(points),{
+        side:sides[i],color:colors[i]
+      })).join("");
+      box.innerHTML=`<div class="cpu-marker-summary"><table class="cpu-marker-lines"><tbody>${rows}</tbody></table></div>
+        <canvas id="cvCompareMarker" title="${t("右键打开实际帧","Right-click to open a recorded frame")}" class="viz" height="248"></canvas><div id="cpuCompareMarkerMenu" class="chip-row" role="group"></div>`;
       mountCpuCompareMarker(pick("cvCompareMarker"),plots.map(p=>p.points),colors,(points)=>{
         const menu=pick("cpuCompareMarkerMenu");menu.replaceChildren();
         points.forEach((p,i)=>{
@@ -1800,14 +1840,14 @@ async function renderRawCompareView(container) {
 
 function mountCpuCompareFlame(cv,root,weight,colors,choose,selected){
   const hits=[], rowHeight=34;
-  // An aligned slot encloses both A/B strips AND the shared child slots. If A is
-  // larger in one child and B in another, their two maxima can exceed either parent.
-  // That extra width is neutral layout space; only the colored strips encode time.
+  // Inclusive costs are additive on both sides. A single split block per
+  // path therefore fits its children even when a hot branch changes sides.
   function paired(n){
-    const values=[weight(n,0),weight(n,1)], children=n.children.map(paired).filter(c=>c.slot>0);
-    children.sort((a,b)=>Math.max(b.values[0]||0,b.values[1]||0)-Math.max(a.values[0]||0,a.values[1]||0)||a.n.key.localeCompare(b.n.key));
-    const slot=Math.max(0,...values.map(v=>v||0),children.reduce((sum,c)=>sum+c.slot,0));
-    return {n, values,children,slot,depth:1+children.reduce((m,c)=>Math.max(m,c.depth),0)};
+    const values=[weight(n,0),weight(n,1)];
+    const slot=(values[0]??0)+(values[1]??0);
+    const children=n.children.map(paired).filter(c=>c.slot>0)
+      .sort((a,b)=>b.slot-a.slot||a.n.key.localeCompare(b.n.key));
+    return {n,values,children,slot,depth:1+children.reduce((m,c)=>Math.max(m,c.depth),0)};
   }
   const layout=paired(root);
   cv.height=Math.max(42,layout.depth*rowHeight+6);
@@ -1818,21 +1858,34 @@ function mountCpuCompareFlame(cv,root,weight,colors,choose,selected){
     function visit(cell,x,depth){
       const {n,values,children}=cell, width=cell.slot*scale;
       if(width<.7)return x+width;
-      const y=3+depth*rowHeight, right=Math.max(0,width-1);
-      ctx.fillStyle=n.key===selected?"#334155":depth%2===0?"#172237":"#141e2f";
-      ctx.fillRect(x,y,right,rowHeight-2);
-      values.forEach((v,i)=>{
-        const actual=(v||0)*scale;if(v==null||v===0||actual<.35)return;
-        ctx.fillStyle=colors[i];ctx.fillRect(x,y+16+i*7,Math.min(actual,right),5);
+      const y=3+depth*rowHeight;
+      let start=x;
+      values.forEach((value,i)=>{
+        if(!value)return;
+        ctx.fillStyle=colors[i];
+        ctx.fillRect(start,y,value*scale,rowHeight-2);
+        start+=value*scale;
       });
-      ctx.save();ctx.beginPath();ctx.rect(x,y,right,16);ctx.clip();ctx.fillStyle="#e2e8f0";
-      ctx.font="12px system-ui";ctx.fillText(n.name,x+4,y+12.5);ctx.restore();
+      ctx.save();
+      ctx.strokeStyle=n.key===selected?"#fff":"#0f172a";
+      ctx.lineWidth=n.key===selected?3:1;
+      ctx.strokeRect(x,y,width,rowHeight-2);
+      ctx.beginPath();ctx.rect(x+3,y,Math.max(0,width-6),rowHeight-2);ctx.clip();
+      ctx.fillStyle="#081322";ctx.font="600 12px system-ui";
+      const caption=values.map((v,i)=>(i?"B ":"A ")+(v==null?"—":cpuCmpNumeric(v))).join("  ");
+      const label=n.name+"   "+caption;
+      ctx.fillText(ctx.measureText(label).width+12<width?label:n.name,x+6,y+20);
+      ctx.restore();
       hits.push({x,y,w:width,n,values});
       let next=x;
       for(const child of children)next=visit(child,next,depth+1);
       return x+width;
     }
     if(layout.slot>0)visit(layout,4,0);
+    else {
+      ctx.fillStyle="#cbd5e1";
+      ctx.fillText(t("无可绘制耗时，请检查选区和线程覆盖。","No time to plot. Check range and thread coverage."),8,24);
+    }
     cv.dataset.compareGraph="unified";
     cv.dataset.pathSlots=String(hits.length);
   }
@@ -1853,12 +1906,14 @@ ${detail}`);
 // Use readable steps on both charts; frame ordinals are shared by A/B without
 // pretending that their absolute frame IDs or timestamps align.
 function cpuMarkerAxes(g,w,h,n,max,xLabel,xText){
-  const L=62,R=w-24,T=18,B=h-40;
+  g.font="12px system-ui";
+  const tickWidth=n?Math.max(g.measureText(xText(0)).width,g.measureText(xText(n-1)).width):0;
+  const L=70,R=w-Math.max(24,tickWidth/2+5),T=w<420?70:46,B=h-46;
   const raw=Math.max(.001,max)*1.12/4, power=10**Math.floor(Math.log10(raw));
   const step=[1,2,2.5,5,10].find(v=>v*power>=raw)*power;
   const cap=step*4;
   const x=i=>L+(n<=1?.5:i/(n-1))*Math.max(1,R-L), y=v=>B-v/cap*(B-T);
-  g.clearRect(0,0,w,h);g.font="11px system-ui";g.lineWidth=1;
+  g.clearRect(0,0,w,h);g.lineWidth=1;
   g.textAlign="right";g.textBaseline="middle";
   for(let i=0;i<=4;i++){
     const v=step*i, py=y(v);
@@ -1866,8 +1921,8 @@ function cpuMarkerAxes(g,w,h,n,max,xLabel,xText){
     g.fillStyle="#a8b6cb";g.fillText(v===0?"0":String(Number(v.toPrecision(4))),L-7,py);
   }
   g.strokeStyle="#64748b";g.beginPath();g.moveTo(L,T);g.lineTo(L,B);g.lineTo(R,B);g.stroke();
-  g.fillStyle="#b6c4d7";g.textAlign="left";g.fillText("ms",L-20,7);
-  const intervals=Math.min(8,Math.max(2,Math.floor((R-L)/75)),n-1);
+  g.fillStyle="#b6c4d7";g.textAlign="left";g.fillText("ms",L-26,T-19);
+  const intervals=Math.min(8,Math.max(1,Math.floor((R-L)/Math.max(65,tickWidth+10))),n-1);
   const indices=n===0?[]:n===1?[0]:Array.from({length:intervals+1},(_,i)=>Math.round(i*(n-1)/intervals));
   for(const i of indices){
     const px=x(i);g.strokeStyle="#475569";g.beginPath();g.moveTo(px,B);g.lineTo(px,B+4);g.stroke();
@@ -1877,39 +1932,42 @@ function cpuMarkerAxes(g,w,h,n,max,xLabel,xText){
   g.textAlign="left";g.textBaseline="alphabetic";
   return {L,R,T,B,x,y,yTicks:5,xTicks:indices.length};
 }
-function cpuMarkerMean(g,axes,value,color,tag,offset=0,last=null,dash=[5,4]){
-  if(value==null||!Number.isFinite(value))return;
-  const {L,R,T,y,x}=axes, right=last==null?R:Math.max(L+10,x(last)), py=y(value);
-  g.strokeStyle=color;g.lineWidth=1.4;g.setLineDash(dash);g.beginPath();g.moveTo(L,py);g.lineTo(right,py);g.stroke();g.setLineDash([]);
-  const text=`${tag} ${value.toFixed(3)} ms`;
-  g.font="11px system-ui";
-  const width=g.measureText(text).width+10, labelX=Math.max(L+3,right-width-5), labelY=Math.max(T+3,py-20-offset);
-  g.fillStyle="#111b2c";g.fillRect(labelX,labelY,width,16);
-  g.fillStyle=color;g.fillText(text,labelX+5,labelY+12);
+function cpuMarkerMean(g,axes,value,color,tag,side=0,last=null){
+  if(!Number.isFinite(value))return;
+  const {L,R,T,y,x}=axes, py=y(value);
+  // A one-frame selection on the shorter side gets a short dash at its point.
+  const right=last===0&&x(0)===L?L+16:last==null||last===0?R:x(last);
+  // Opposite dash phases keep equal A/B means visible on the same ordinate.
+  g.save();
+  g.strokeStyle=color;g.lineWidth=2.6;g.setLineDash([6,10]);g.lineDashOffset=side*8;
+  g.beginPath();g.moveTo(L,py);g.lineTo(right,py);
+  g.save();g.lineWidth=4;g.strokeStyle="#090e1a";g.stroke();g.restore();
+  g.stroke();
+  const left=L+(T===70?0:side*176),top=15+(T===70?side*22:0);
+  g.beginPath();g.moveTo(left,top);g.lineTo(left+30,top);g.stroke();
+  g.fillStyle=color;g.font="600 12px system-ui";
+  const ms=value>0&&value<.001?value.toPrecision(3):value.toFixed(3);
+  g.fillText(tag+" "+ms+" ms",left+36,top+4);
+  g.restore();
 }
 
 function mountCpuCompareMarker(cv,series,colors,openMenu){
   const n=Math.max(...series.map(s=>s.length),0);
   const ceiling=series.reduce((m,s)=>s.reduce((x,p)=>Math.max(x,p.self_ms||0),m),.001);
-  const means=series.map(s=>{
-    let sum=0,count=0;
-    for(const p of s)if(p.self_ms!=null){sum+=p.self_ms;count++;}
-    return count?sum/count:null;
-  });
+  const means=series.map(points=>cpuMarkerStats(points).average);
   let axes=null,cursor=null;
   function render(){
     const {ctx,w,h}=setupHiDpiCanvas(cv);
     axes=cpuMarkerAxes(ctx,w,h,n,ceiling,t("选区内帧序号","Frame in selection"),i=>String(i+1));
     const {x,y,T,B}=axes;
-    const close=means.every(v=>v!=null)&&Math.abs(y(means[0])-y(means[1]))<19;
-    means.forEach((mean,i)=>cpuMarkerMean(ctx,axes,mean,colors[i],(i?"B ":"A ")+t("平均","Mean"),close&&(i===(means[0]>=means[1]?0:1))?17:0,series[i].length-1,i?[2,3]:[6,4]));
     series.forEach((points,i)=>{
       ctx.strokeStyle=colors[i];ctx.fillStyle=colors[i];ctx.lineWidth=2;ctx.beginPath();let prev=false;
       points.forEach((p,j)=>{if(p.self_ms==null){prev=false;return;}if(prev)ctx.lineTo(x(j),y(p.self_ms));else ctx.moveTo(x(j),y(p.self_ms));prev=true;});ctx.stroke();
-      points.forEach((p,j)=>{if(p.self_ms!=null&&points[j-1]?.self_ms==null&&points[j+1]?.self_ms==null){
+      points.forEach((p,j)=>{if(p.self_ms!=null&&(points.length<=32||(points[j-1]?.self_ms==null&&points[j+1]?.self_ms==null))){
         ctx.beginPath();ctx.arc(x(j),y(p.self_ms),2.5,0,Math.PI*2);ctx.fill();
       }});
     });
+    means.forEach((mean,i)=>cpuMarkerMean(ctx,axes,mean,colors[i],(i?"B ":"A ")+t("平均","Mean"),i,series[i].length-1));
     if(cursor!=null){
       ctx.strokeStyle="#94a3b8";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x(cursor),T);ctx.lineTo(x(cursor),B);ctx.stroke();
       series.forEach((s,i)=>{const p=s[cursor];if(p?.self_ms!=null){ctx.fillStyle=colors[i];ctx.beginPath();ctx.arc(x(cursor),y(p.self_ms),4,0,Math.PI*2);ctx.fill();}});

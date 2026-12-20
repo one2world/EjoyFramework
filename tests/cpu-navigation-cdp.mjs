@@ -154,7 +154,7 @@ try {
   await check('candidate detail returns to swapped comparison',`STATE.raw.view==="compare" && STATE.raw.compRight===${js(a.artifact_id)} && document.querySelector("#rawCompBox .kpi")`);
   await evalJs('returnCpu()');
   await check('comparison returns to original list',`STATE.raw.view==="archive" && !!document.querySelector("#cpuViewTrend") && cpuNavigation.excluded.includes(${js(a.artifact_id)})`);
-  if(shots) {
+  {
     await click(`[data-cpu-include=${js(a.artifact_id)}]`);
     await click("#cpuViewTrend");
     await check("both real captures appear after re-inclusion",`STATE.raw.view==="trend" && !!document.querySelector(${js(`[data-artifact=${js(a.artifact_id)}]`)}) && !!document.querySelector(${js(`[data-artifact=${js(b.artifact_id)}]`)})`);
@@ -166,11 +166,14 @@ try {
     await shot("cpu-trend-full.png");
     const beforeOrder=await evalJs('[...document.querySelectorAll("#cpuTrendPlots [data-trend-item]")].map(e=>[e.dataset.trendItem,e.querySelectorAll(".measured-point").length])');
     assert.ok(beforeOrder.length>2);
-    const start=await evalJs(`(()=>{const el=document.querySelector('#cpuTrendPlots > section:last-child .trend-order-handle');el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    const start=await evalJs(`(()=>{const el=document.querySelector('#cpuTrendPlots > section:last-child svg');el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
     await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...start});
     await rpc('Input.dispatchMouseEvent',{type:'mousePressed',...start,button:'left',buttons:1,clickCount:1});
     await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x,y:start.y-18,button:'left',buttons:1});
-    const end=await evalJs(`(()=>{window.scrollTo({top:0,behavior:"instant"});const r=document.querySelector('#cpuTrendPlots > section:first-child .trend-order-handle').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x,y:55,button:'left',buttons:1});
+    await check("drag from chart body scrolls to first card","window.scrollY===0 && !!document.querySelector('.trend-preview')");
+    await shot("cpu-trend-drag.png");
+    const end=await evalJs(`(()=>{const r=document.querySelector('#cpuTrendPlots > section:first-child .trend-order-handle').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
     await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...end,button:'left',buttons:1});
     await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',...end,button:'left',clickCount:1});
     const orderJs='[...document.querySelectorAll("#cpuTrendPlots [data-trend-item]")].map(e=>[e.dataset.trendItem,e.querySelectorAll(".measured-point").length])';

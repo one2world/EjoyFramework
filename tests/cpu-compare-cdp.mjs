@@ -1,3 +1,4 @@
+import {traceMarkers,checkMarkerPlot} from "./chart-checks.mjs";
 // Node 22+, running local Unity Profiler and a disposable Chrome with CDP enabled.
 // UPROF_WEB=http://127.0.0.1:PORT UPROF_CDP=http://127.0.0.1:PORT node tests/cpu-compare-cdp.mjs
 // The isolated test repo needs two available .raw records of a common platform/tier,
@@ -41,7 +42,7 @@ ws.addEventListener('message', ({ data }) => {
   if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.text);
   if (m.method === 'Network.requestWillBeSent') {
     const { url, method } = m.params.request;
-    if (url.startsWith(web)) requests.push({ path: new URL(url).pathname, method });
+    if (url.startsWith(web)) requests.push({ url, path: new URL(url).pathname, method });
   }
 });
 const rpc = (method, params = {}) => new Promise((resolve, reject) => {
@@ -113,12 +114,60 @@ try {
   if(original.slice(0,3).every(x=>x!=="—")) original.slice(0,3).forEach((x,i)=>assert.equal(+x+ +swapped[i],0));
   await click('.cpu-compare-tree [data-sort="1"]');
   await check("tree numeric column sortable",`document.querySelector('.cpu-compare-tree [data-sort="1"]').parentElement.getAttribute("aria-sort")==="ascending"`);
+  await traceMarkers(evalJs);
   await click('#cpuCompareTabs [data-view=flame]');
   await check("one aligned A/B flame canvas with both rollups", 'document.querySelectorAll("#cpuCompareCallView canvas").length===1 && document.querySelector("#cvCompareFlame")?.dataset.compareGraph==="unified" && Number(document.querySelector("#cvCompareFlame")?.dataset.pathSlots)>1');
   await evalJs(`(()=>{const c=document.querySelector("#cvCompareFlame"),r=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent("click",{clientX:r.left+7,clientY:r.top+42,bubbles:true}));})()`);
   await check("a unified flame node opens the two-series marker chart", '!!document.querySelector("#cvCompareMarker")');
+  const markerUrls=requests.filter(r=>r.url.includes("marker_name=")).slice(-2);
+  const samples=await Promise.all(markerUrls.map(r=>fetchJson(r.url)));
+  const series=samples.map(s=>s.points).sort((a,b)=>b.length-a.length);
+  assert.deepEqual(series.map(s=>s.length),[8,4]);
+  await checkMarkerPlot(evalJs,series);
+  const costs=await Promise.all(markerUrls.map(async r=>{
+    const url=new URL(r.url);
+    url.searchParams.delete("marker_name");url.searchParams.delete("category_name");
+    const {tree,frames}=await fetchJson(url);
+    return {total:Number(tree.total_ns),frames};
+  }));
+  costs.sort((a,b)=>b.frames-a.frames);
+  for(const mode of ["total","mean"]){
+    const fraction=await evalJs(`(()=>{
+      const s=document.querySelector("#cpuCompareScale");
+      s.value=${js(mode)};s.dispatchEvent(new Event("change"));
+      const c=document.querySelector("#cvCompareFlame");
+      const g=c.getContext("2d"),px=g.getImageData(0,9,c.width,1).data;
+      let a=0,b=0;
+      for(let j=0;j<px.length;j+=4){
+        if(px[j]===96&&px[j+2]===250)a++;
+        if(px[j]===251&&px[j+2]===60)b++;
+      }
+      return a/(a+b);
+    })()`);
+    const [a,b]=costs.map(c=>mode==="total"?c.total:c.total/c.frames);
+    assert.ok(Math.abs(fraction-a/(a+b))<.003);
+    console.log("PASS painted root A fraction",mode,fraction,"expected",a/(a+b));
+  }
   await evalJs('document.querySelector("#cpuCompareCallView").closest(".panel").scrollIntoView({block:"start"})');
   await shot("cpu-compare-unified-flame.png");
+  // Explicitly synthetic edge cases, independent of the two real RAWs.
+  const edge=await evalJs(`(()=>{
+    const c=document.createElement("canvas");
+    c.id="cvCompareMarker";c.height=248;
+    const render=(a,b)=>{
+      mountCpuCompareMarker(c,[a,b].map(s=>s.map(self_ms=>({self_ms}))),["#60a5fa","#fb923c"],()=>{});
+      return structuredClone(markerLog);
+    };
+    return [render([0,null,2],[null]),render([1,1,1],[1])];
+  })()`);
+  assert.ok(edge[0].labels.some(([text])=>text.includes("1.000 ms")));
+  assert.equal(edge[0].lines.some(l=>l.color==="#fb923c"),false);
+  const meanLines=edge[1].lines.filter(l=>l.path[0][1]>46&&l.color!=="#090e1a");
+  assert.equal(meanLines.length,2);
+  assert.equal(meanLines[0].path[0][1],meanLines[1].path[0][1]);
+  assert.ok(meanLines[1].path[1][0]-meanLines[1].path[0][0]<24);
+  console.log("PASS synthetic missing, zero, equal and one-frame means");
+
   await evalJs(`(()=>{let s=document.querySelector("#cpuCompareDirection");s.value="1";s.dispatchEvent(new Event("change"));})()`);
   await check("inverted state can be selected",'STATE.raw.compareUi.inverted===true');
   await click('#cpuCompareTabs [data-view=tree]');
