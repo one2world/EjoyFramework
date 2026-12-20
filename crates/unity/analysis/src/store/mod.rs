@@ -1,5 +1,6 @@
 use crate::cpu::budget::{CpuBudgetConfig, CpuBudgetSummary, ProjectConfig};
 use crate::cpu_analysis::{analyze_cpu_deep, CpuQueryFilter};
+use crate::omem::budget::SnapshotValues;
 use crate::object_memory::ObjectMemorySnapshot;
 use crate::profiler::CpuProfileSession;
 use crate::snap_deep::{audit_memory_waste, build_object_memory_deep_report};
@@ -107,6 +108,8 @@ pub struct IngestMetaInput {
     pub scene: Option<String>,
     pub device_model: Option<String>,
     #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
     pub captured_at_utc: Option<DateTime<Utc>>,
     pub tags: Vec<String>,
     pub notes: Option<String>,
@@ -138,6 +141,12 @@ pub struct SnapTier1Metrics {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OmemTier1Metrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_device_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench_values: Option<SnapshotValues>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at_utc: Option<DateTime<Utc>>,
     pub total_tracked_bytes: u64,
     pub unity_objects_bytes: u64,
     pub unity_objects_count: usize,
@@ -370,6 +379,9 @@ fn extract_artifact_summary_with_budget(
                 },
                 health_score: rep.health_score,
                 payload: ArtifactSummaryPayload::Omem(OmemTier1Metrics {
+                    capture_device_model: None,
+                    workbench_values: Some(SnapshotValues::from_capture(&omem)?),
+                    captured_at_utc: None,
                     total_tracked_bytes: rep.total_tracked_bytes,
                     unity_objects_bytes: rep.unity_objects_bytes,
                     unity_objects_count: rep.unity_objects_count,
@@ -523,6 +535,13 @@ impl UmpRepository {
 
         if let ArtifactSummaryPayload::Raw(raw) = &mut summary.payload {
             raw.captured_at_utc = meta.captured_at_utc;
+        }
+        if let ArtifactSummaryPayload::Omem(omem) = &mut summary.payload {
+            omem.captured_at_utc = meta.captured_at_utc;
+            omem.capture_device_model = meta.device_model.clone();
+            if let Some(p) = meta.platform.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                summary.platform = crate::cpu::budget::normal_platform(p);
+            }
         }
 
         // Persist Tier-1 lightweight summary JSON
@@ -806,6 +825,28 @@ impl UmpRepository {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nonce = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = dest.with_extension(format!("cpu-budget.{}.{nonce}.tmp", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(&summary)?;
+        if let Err(err) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, &dest)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    /// Rebuild only the immutable measurement inventory, retaining capture/device metadata.
+    pub fn reindex_omem_budget(&self, artifact_id: &str) -> Result<()> {
+        let (_, art) = self.find_artifact_session(artifact_id)?;
+        let mut summary = self.load_summary(&art.summary_rel_path)?;
+        let ArtifactSummaryPayload::Omem(omem) = &mut summary.payload else {
+            bail!("Object Memory budget reindex requires an .omem artifact");
+        };
+        let (_, blob) = self.resolve_artifact_blob(artifact_id)?;
+        let parsed = ObjectMemorySnapshot::load_file(&blob)?;
+        omem.workbench_values = Some(SnapshotValues::from_capture(&parsed)?);
+        let dest = self.root_dir.join(&art.summary_rel_path);
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dest.with_extension(format!("omem-budget.{}.{nonce}.tmp", std::process::id()));
         let bytes = serde_json::to_vec_pretty(&summary)?;
         if let Err(err) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, &dest)) {
             let _ = fs::remove_file(&tmp);

@@ -1,4 +1,5 @@
 mod cpu_budget_api;
+mod omem_workbench_api;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -987,6 +988,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 include_object_references: body.include_references,
                 ..Default::default()
             };
+            let captured_at = chrono::Utc::now();
             let (desc, bytes) = capture_object_memory_from_endpoint(&endpoint, &opts, |_, _| {})?;
             let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
             let fname = format!("live_sample_{ts}.omem");
@@ -998,7 +1000,13 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                     .scene
                     .filter(|s| !s.is_empty())
                     .or_else(|| Some("Live Object Sample".to_string())),
-                device_model: Some(desc.clone()),
+                device_model: None, // Transport descriptions are not exact model IDs.
+                platform: match endpoint {
+                    TargetEndpoint::IosUsb { .. } => Some("iOS".into()),
+                    TargetEndpoint::AndroidUsb { .. } => Some("Android".into()),
+                    _ => None,
+                },
+                captured_at_utc: Some(captured_at),
                 pinned_baseline: body.pinned_baseline,
                 ..Default::default()
             };
@@ -1080,6 +1088,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 git_commit: req.query.get("git_commit").cloned().filter(|s| !s.is_empty()),
                 scene: req.query.get("scene").cloned().filter(|s| !s.is_empty()),
                 device_model: req.query.get("device_model").cloned().filter(|s| !s.is_empty()),
+                platform: req.query.get("platform").cloned().filter(|s| !s.is_empty()),
                 captured_at_utc: req.query.get("captured_at_utc").map(|s|
                     chrono::DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&chrono::Utc))
                 ).transpose()?,
@@ -1241,6 +1250,35 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         }
 
         // ---------------- Phase ① `.omem` Deep Endpoints ----------------
+        ("GET", "/api/omem/workbench") => json_ok(&omem_workbench_api::workbench(state)?),
+
+        ("GET", "/api/omem/budget-config") => json_ok(&omem_workbench_api::config(state)?),
+
+        ("GET", "/api/omem/budget") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            json_ok(&omem_workbench_api::budget(state, id)?)
+        }
+
+        ("POST", "/api/omem/reindex") => {
+            #[derive(Deserialize)]
+            struct Request { ids: Vec<String> }
+            let body: Request = serde_json::from_slice(&req.body)?;
+            json_ok(&omem_workbench_api::reindex(state, &body.ids)?)
+        }
+
+        ("GET", "/api/omem/tree") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let kind = req.query.get("kind").map(String::as_str).unwrap_or("category");
+            json_ok(&omem_workbench_api::tree(state, id, kind)?)
+        }
+
+        ("GET", "/api/omem/tree-diff") => {
+            let left = req.query.get("left").ok_or_else(|| anyhow!("Missing ?left="))?;
+            let right = req.query.get("right").ok_or_else(|| anyhow!("Missing ?right="))?;
+            let kind = req.query.get("kind").map(String::as_str).unwrap_or("category");
+            json_ok(&omem_workbench_api::diff(state, left, right, kind)?)
+        }
+
         ("GET", "/api/omem/deep") => {
             let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
             let omem = state.load_omem(id)?;

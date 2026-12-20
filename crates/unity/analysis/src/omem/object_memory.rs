@@ -194,7 +194,7 @@ fn write_padded_cstring(buf: &mut Vec<u8>, s: &str) {
     buf.resize(buf.len() + (padded_bytes - clean.len()), 0);
 }
 
-fn runtime_summary_key(name: &str, class_name: &str) -> Option<&'static str> {
+pub(super) fn runtime_summary_key(name: &str, class_name: &str) -> Option<&'static str> {
     for candidate in [class_name, name] {
         match candidate {
             "System.ExecutableAndDlls" | "Executable & DLLs" => {
