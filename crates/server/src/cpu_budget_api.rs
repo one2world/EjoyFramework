@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use unity_analysis::cpu::budget::{calculate_modules, render_module_metrics, resolve_device, rule_version, Accounting,
-    BudgetMetric, CpuBudgetConfig, DeviceMatch, ModuleFrames, RawDeviceIdentity, Statistic};
+    BudgetMetric, CpuBudgetConfig, DeviceMatch, HealthScore, ModuleFrames, RawDeviceIdentity, Statistic};
 use unity_analysis::profiler::CpuProfileSession;
 use unity_analysis::store::{ArtifactSummaryPayload, FormatArtifactRecord, RawTier1Metrics};
 use crate::SharedAppState;
@@ -22,6 +22,8 @@ struct WorkbenchRecord<'a> {
     device: DeviceMatch,
     metrics: Vec<BudgetMetric>,
     rule_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    health: Option<HealthScore>,
     #[serde(skip_serializing_if = "Option::is_none")]
     module_frames: Option<Vec<ModuleFrames>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,17 +47,19 @@ fn assemble<'a>(
         frame_ms.sort_by(f64::total_cmp);
         let mut metrics = core_from_values(&device, frames.len(), &frame_ms);
         metrics.extend(render_module_metrics(project, &device, Some(&modules)));
+        metrics.extend(device.special_metrics(session, &frames));
         (frames.len(), metrics, Some(series), Some(accounting))
     } else {
         let mut metrics = core_from_summary(&device, raw);
         metrics.extend(render_module_metrics(project, &device, raw.cpu_budget.as_ref().map(|s| &s.modules)));
         (raw.frame_count, metrics, None, None)
     };
+    let health = selected.is_some().then(|| device.score_health(project, &metrics));
     Ok(WorkbenchRecord {
         artifact_id: &record.artifact_id, session_id: &record.session_id, original_filename: &record.original_filename,
         project: &record.project, scene: &record.scene, app_version: &record.app_version, unity_version: &record.unity_version,
         created_at_utc: record.created_at_utc, blob_available: record.blob_available, frame_count, device,
-        metrics, rule_version: rule_version(project), module_frames: series, module_accounting: accounting,
+        health, metrics, rule_version: rule_version(project), module_frames: series, module_accounting: accounting,
     })
 }
 

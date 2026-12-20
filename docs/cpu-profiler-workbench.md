@@ -94,3 +94,21 @@ UNITY_PROFILER_TEST_IPHONE_RAW=/path/to/iphone.raw cargo test --locked --offline
 | 边界 | 无新真机采集。Android/Windows RAW 自动硬件识别、超大数据集压力和非 Chromium 浏览器未验。健康总分算法、底部旧面板去留、对比页新增指标和模块堆叠配色未纳入实现。配置先使用文件，无新的可视化编辑器。 |
 
 已确认的模式和当前实现以此分支为准；`main` 仍停在 `ec646a9`。审查实现用 `git diff ec646a9..HEAD`，不包含真实采样、缓存或截图。
+
+### 单条详情的健康分（首版）
+
+在平台档位（也可在具体机型的 `budget`）配置 `special` 和 `health`，与模块 `limits` 并列。例如：
+
+```json
+{
+  "special": {
+    "gc_alloc_bytes_per_frame": 2048,
+    "jank": { "max_frame_percent": 2, "over_target_multiplier": 1.5 }
+  },
+  "health": { "fps": 60, "modules": 25, "gc_alloc": 5, "jank": 10 }
+}
+```
+
+示例阈值仅为占位。有效帧范围与详情当前选区一致。Jank 计分按帧耗时严格超过目标帧耗时的指定倍数来计算比例，与旧版波动卡顿诊断不同。GC.Alloc 使用有效帧均有值的 `GC Allocated In Frame` 字节计数器；显式零是有效值，不能用事件汇总数组的默认零替代缺测。Jank 不使用旧诊断的帧数。FPS 得分使用平均帧耗时相对于 `1000 / target_fps` 的超出比例，不与 FPS 或帧耗时卡片重复计分。
+
+各项达标得满分；超出 20% 则保留该项 80% 分数；超出 100% 时降至零。阈值为零是严格的达标或零分。模块分按配置的正数平均耗时上限比例分配，等待项不参与模块分、仍保留独立评级。缺任何正权重项时不出总分，保留已知分项。首版仅在单条详情计分，不对旧趋势回填。最慢帧定位放到时间轴，不占顶部卡片。

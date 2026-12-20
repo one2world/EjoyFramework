@@ -40,6 +40,10 @@ struct PlatformTier {
     target_fps: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     limits: Vec<MetricLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    special: Option<SpecialBudgets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    health: Option<HealthWeights>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -153,6 +157,51 @@ pub struct HardwareRule {
 pub struct DeviceBudget {
     pub target_fps: Option<f64>,
     pub limits: Vec<MetricLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub special: Option<SpecialBudgets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<HealthWeights>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecialBudgets {
+    pub gc_alloc_bytes_per_frame: Option<f64>,
+    pub jank: Option<JankBudget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JankBudget {
+    pub max_frame_percent: f64,
+    pub over_target_multiplier: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthWeights {
+    pub fps: f64,
+    pub modules: f64,
+    pub gc_alloc: f64,
+    pub jank: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthStatus { Scored, NotEvaluated, InsufficientData }
+
+#[derive(Debug, Serialize)]
+pub struct HealthScore {
+    pub status: HealthStatus,
+    pub score: Option<f64>,
+    pub components: Vec<HealthComponent>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HealthComponent {
+    pub metric: String,
+    pub weight: f64,
+    pub points: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +326,10 @@ pub struct DeviceMatch {
     pub captured_at_utc: Option<DateTime<Utc>>,
     #[serde(skip)]
     limits: Vec<MetricLimit>,
+    #[serde(skip)]
+    special: Option<SpecialBudgets>,
+    #[serde(skip)]
+    health: Option<HealthWeights>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -320,7 +373,7 @@ impl CpuBudgetConfig {
         for (project, rules) in &self.projects {
             if project.trim().is_empty() { bail!("empty project name"); }
             if rules.metrics.len() > MAX_DEFINITIONS { bail!("{project}: too many metric definitions"); }
-            let mut known = BTreeSet::from(["fps", "frame_time"]);
+            let mut known = BTreeSet::from(["fps", "frame_time", "gc_alloc", "jank", "module_budget"]);
             for module in &rules.metrics {
                 if module.id.is_empty() || !known.insert(module.id.as_str()) || module.label.trim().is_empty() ||
                     !module.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
@@ -364,21 +417,37 @@ impl CpuBudgetConfig {
                 }
             }
             let legacy = rules.tiers.values().chain(rules.models.iter().filter_map(|m| m.budget.as_ref()))
-                .map(|b| (b.target_fps, b.limits.as_slice()));
+                .map(|b| (b.target_fps, b.limits.as_slice(), b.special.as_ref(), b.health.as_ref()));
             let platform_tiers = rules.platforms.values().flat_map(|tiers| tiers.values());
-            let tier_budgets = platform_tiers.clone().map(|b| (b.target_fps, b.limits.as_slice()));
+            let tier_budgets = platform_tiers.clone().map(|b| (b.target_fps, b.limits.as_slice(), b.special.as_ref(), b.health.as_ref()));
             let overrides = platform_tiers.flat_map(|t| t.models.iter().filter_map(model_rules::Entry::budget))
-                .map(|b| (b.target_fps, b.limits.as_slice()));
-            for (target_fps, limits) in legacy.chain(tier_budgets).chain(overrides) {
+                .map(|b| (b.target_fps, b.limits.as_slice(), b.special.as_ref(), b.health.as_ref()));
+            for (target_fps, limits, special, health) in legacy.chain(tier_budgets).chain(overrides) {
                 if target_fps.is_some_and(|x| !x.is_finite() || x <= 0.0) {
                     bail!("{project}: target_fps must be positive");
+                }
+                if let Some(spec) = special {
+                    if spec.gc_alloc_bytes_per_frame.is_some_and(|v| !v.is_finite() || v < 0.0)
+                        || spec.jank.as_ref().is_some_and(|j| !j.max_frame_percent.is_finite()
+                            || !(0.0..=100.0).contains(&j.max_frame_percent)
+                            || !j.over_target_multiplier.is_finite() || j.over_target_multiplier <= 1.0) {
+                        bail!("{project}: invalid special budget");
+                    }
+                }
+                if let Some(w) = health {
+                    let weights = [w.fps, w.modules, w.gc_alloc, w.jank];
+                    if weights.iter().any(|v| !v.is_finite() || *v < 0.0)
+                        || (weights.iter().sum::<f64>() - 100.0).abs() > 1e-8
+                        || w.fps <= w.modules.max(w.gc_alloc).max(w.jank) {
+                        bail!("{project}: health weights must total 100, with FPS largest");
+                    }
                 }
                 let mut seen = BTreeSet::new();
                 for limit in limits {
                     if limit.stat != Statistic::Mean {
                         bail!("{project}: only per-frame mean is budgetable for {}; remove the non-mean limit rather than reusing its threshold", limit.metric);
                     }
-                    if !known.contains(limit.metric.as_str()) || !limit.value.is_finite() || limit.value < 0.0
+                    if matches!(limit.metric.as_str(), "gc_alloc" | "jank" | "module_budget") || !known.contains(limit.metric.as_str()) || !limit.value.is_finite() || limit.value < 0.0
                         || !seen.insert(&limit.metric) {
                         bail!("{project}: invalid or repeated limit for {}", limit.metric);
                     }
@@ -412,6 +481,8 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
         target_fps: None,
         captured_at_utc: record.and_then(|r| r.captured_at_utc),
         limits: vec![],
+        special: None,
+        health: None,
     };
     let Some(project) = project else { return result; };
     let platform_rules = project.platforms.iter()
@@ -456,14 +527,20 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
     }
     let tier_budget = result.tier.as_ref().and_then(|tier| {
         if !project.platforms.is_empty() {
-            platform_rules?.get(tier).map(|b| (b.target_fps, b.limits.as_slice()))
+            platform_rules?.get(tier).map(|b| (b.target_fps, b.limits.as_slice(), b.special.as_ref(), b.health.as_ref()))
         } else {
-            project.tiers.get(tier).map(|b| (b.target_fps, b.limits.as_slice()))
+            project.tiers.get(tier).map(|b| (b.target_fps, b.limits.as_slice(), b.special.as_ref(), b.health.as_ref()))
         }
     });
-    for (target_fps, limits) in tier_budget.into_iter()
-        .chain(device_override.map(|b| (b.target_fps, b.limits.as_slice()))) {
+    for (target_fps, limits, special, health) in tier_budget.into_iter()
+        .chain(device_override.map(|b| (b.target_fps, b.limits.as_slice(), b.special.as_ref(), b.health.as_ref()))) {
         if target_fps.is_some() { result.target_fps = target_fps; }
+        if let Some(special) = special {
+            let out = result.special.get_or_insert(SpecialBudgets { gc_alloc_bytes_per_frame: None, jank: None });
+            if special.gc_alloc_bytes_per_frame.is_some() { out.gc_alloc_bytes_per_frame = special.gc_alloc_bytes_per_frame; }
+            if special.jank.is_some() { out.jank.clone_from(&special.jank); }
+        }
+        if let Some(health) = health { result.health = Some(health.clone()); }
         for l in limits {
             result.limits.retain(|old| old.metric != l.metric || old.stat != l.stat);
             result.limits.push(l.clone());
@@ -473,12 +550,79 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
 }
 
 impl DeviceMatch {
+    /// Capture-wide counters are evidence even at zero. Legacy zero-initialized
+    /// event totals alone cannot prove complete allocation coverage.
+    pub fn special_metrics(&self, session: &CpuProfileSession, frames: &[&ProfilerFrame]) -> Vec<BudgetMetric> {
+        let Some(spec) = &self.special else { return vec![]; };
+        let frame_count = frames.len();
+        let complete = frame_count > 0 && frames.iter().all(|f| f.duration_ns > 0);
+        let mut metrics = Vec::new();
+        if spec.gc_alloc_bytes_per_frame.is_some() {
+            let mut ids = session.markers.values().filter(|m| m.name == "GC Allocated In Frame").map(|m| m.id);
+            let counter = ids.next().filter(|_| ids.next().is_none());
+            let value = if complete {
+                counter.and_then(|id| frames.iter().try_fold(0.0, |sum, f| {
+                    f.counters.get(&id).copied().filter(|v| v.is_finite() && *v >= 0.0).map(|v| sum + v)
+                })).map(|sum| sum / frame_count as f64)
+            } else { None };
+            metrics.push(self.metric("gc_alloc", "GC.Alloc", "B/frame", Statistic::Mean, value, false));
+        }
+        if let Some(jank) = &spec.jank {
+            let value = self.target_fps.filter(|_| complete).map(|fps| {
+                let cutoff = 1000.0 / fps * jank.over_target_multiplier;
+                100.0 * frames.iter().filter(|f| f.frame_ms() > cutoff).count() as f64 / frame_count as f64
+            });
+            metrics.push(self.metric("jank", "Jank", "%", Statistic::Mean, value, false));
+        }
+        metrics
+    }
+
+    pub fn score_health(&self, config: Option<&ProjectConfig>, metrics: &[BudgetMetric]) -> HealthScore {
+        let Some(w) = &self.health else {
+            return HealthScore { status: HealthStatus::NotEvaluated, score: None, components: vec![] };
+        };
+        // Above the limit, lose the same fraction as the relative overrun.
+        // A zero tolerance is binary; division by zero never enters the calculation.
+        let quality = |actual: Option<f64>, limit: Option<f64>| -> Option<f64> {
+            let (a, b) = (actual?, limit?);
+            Some(if a <= b { 1.0 } else if b == 0.0 { 0.0 } else { (2.0 - a / b).max(0.0) })
+        };
+        let find = |id| metrics.iter().find(|m| m.id == id && m.stat == Statistic::Mean);
+        let mut components = Vec::new();
+        let mut push = |metric: &str, weight: f64, quality: Option<f64>| {
+            if weight > 0.0 {
+                components.push(HealthComponent { metric: metric.into(), weight, points: quality.map(|q| q * weight) });
+            }
+        };
+        push("fps", w.fps, quality(find("frame_time").and_then(|m| m.value), self.target_fps.map(|x| 1000.0 / x)));
+        if w.modules > 0.0 {
+            let modules: Vec<_> = self.limits.iter().filter(|l| matches!(l.op, LimitOp::Lte)
+                && config.is_some_and(|c| c.metrics.iter().any(|m| m.id == l.metric && !m.wait_only))).collect();
+            let total = modules.iter().map(|l| l.value).sum::<f64>();
+            if total <= 0.0 {
+                push("module_budget", w.modules, None);
+            } else {
+                for l in modules {
+                    push(&l.metric, w.modules * l.value / total,
+                        quality(find(l.metric.as_str()).and_then(|m| m.value), Some(l.value)));
+                }
+            }
+        }
+        for (id, weight) in [("gc_alloc", w.gc_alloc), ("jank", w.jank)] {
+            push(id, weight, find(id).and_then(|m| quality(m.value, m.budget)));
+        }
+        let score = components.iter().map(|c| c.points).sum::<Option<f64>>().map(|x| x.clamp(0.0, 100.0));
+        HealthScore { status: if score.is_some() { HealthStatus::Scored } else { HealthStatus::InsufficientData }, score, components }
+    }
+
     pub fn metric(&self, id: &str, label: &str, unit: &'static str, stat: Statistic, value: Option<f64>, pending: bool) -> BudgetMetric {
         let limit = if stat == Statistic::Mean {
             self.limits.iter().find(|l| l.metric == id && l.stat == stat).map(|l| (l.op, l.value))
                 .or_else(|| match id {
                     "fps" => self.target_fps.map(|v| (LimitOp::Gte, v)),
                     "frame_time" => self.target_fps.map(|v| (LimitOp::Lte, 1000.0 / v)),
+                    "gc_alloc" => self.special.as_ref().and_then(|s| s.gc_alloc_bytes_per_frame).map(|v| (LimitOp::Lte, v)),
+                    "jank" => self.special.as_ref().and_then(|s| s.jank.as_ref()).map(|j| (LimitOp::Lte, j.max_frame_percent)),
                     _ => None,
                 })
         } else {
@@ -793,6 +937,47 @@ mod tests {
                 .into_iter().map(|(id,name)|(id,ProfilerMarker {id,name:name.into(),flags:0,category_id:0,metadata_descs:vec![]})).collect(),
             threads:BTreeMap::new(),native_types:HashMap::new(),unity_objects:HashMap::new(),frames,total_blocks:0,
         }
+    }
+
+    #[test]
+    fn health_is_weighted_by_budget_and_strict_about_gc_coverage() {
+        let c = config(r#"{"projects":{"Game":{"iOS":{"low":{
+            "models":["iPhone10,3"],"target_fps":60,
+            "health":{"fps":60,"modules":25,"gc_alloc":5,"jank":10},
+            "special":{"gc_alloc_bytes_per_frame":200,"jank":{"max_frame_percent":25,"over_target_multiplier":1.5}},
+            "limits":[{"metric":"a","op":"lte","value":1},{"metric":"b","op":"lte","value":4},
+                {"metric":"wait","op":"lte","value":5}]
+        }},"metrics":[{"id":"a","label":"A","markers":[{"name":"A"}]},
+            {"id":"b","label":"B","markers":[{"name":"B"}]},
+            {"id":"wait","label":"Wait","wait_only":true,"markers":[{"name":"Sync","thread":"main"}]}]}}}"#);
+        let project = c.projects.get("Game");
+        let device = resolve_device(project, "iOS", "id", Some(&RawDeviceIdentity {
+            model: Some("iPhone10,3".into()), ..Default::default()
+        }));
+        let mut s = session((0..4).map(|i| frame(i, vec![])).collect());
+        s.markers.insert(9, ProfilerMarker { id:9, name:"GC Allocated In Frame".into(), flags:0, category_id:0, metadata_descs:vec![] });
+        for f in &mut s.frames { f.counters.insert(9, 0.0); }
+        s.frames[2].duration_ns = 26_000_000;
+        s.frames[2].counters.insert(9, 800.0);
+        let mut data = vec![
+            device.metric("frame_time", "Frame", "ms", Statistic::Mean, Some(20.0), false),
+            device.metric("a", "A", "ms", Statistic::Mean, Some(1.5), false),
+            device.metric("b", "B", "ms", Statistic::Mean, Some(0.0), false),
+        ];
+        let special = device.special_metrics(&s, &s.frames.iter().collect::<Vec<_>>());
+        assert_eq!((special[0].value, special[1].value), (Some(200.0), Some(25.0)));
+        data.extend(special);
+        let score = device.score_health(project, &data);
+        assert!((score.score.unwrap() - 85.5).abs() < 1e-8);
+        assert_eq!(score.components.iter().map(|c| (c.metric.as_str(), c.weight)).collect::<Vec<_>>(),
+            vec![("fps", 60.0), ("a", 5.0), ("b", 20.0), ("gc_alloc", 5.0), ("jank", 10.0)]);
+        s.frames[0].counters.clear();
+        data.truncate(3);
+        data.extend(device.special_metrics(&s, &s.frames.iter().collect::<Vec<_>>()));
+        assert_eq!(data[3].value, None);
+        assert_eq!(device.score_health(project, &data).score, None);
+        assert_eq!(device.special_metrics(&s, &[&s.frames[1]])[0].value, Some(0.0));
+        assert_eq!(resolve_device(project, "iOS", "id", None).score_health(project, &data).score, None);
     }
 
     #[test]

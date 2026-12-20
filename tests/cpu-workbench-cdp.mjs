@@ -19,6 +19,7 @@ const result=(await get("/api/cpu/workbench")).records.find(x=>x.artifact_id===i
 assert.equal(result.frame_count,118);
 assert.equal(result.device_model,"iPhone10,3");
 assert.equal(result.target_fps,30);
+const expectedHealth=(await get("/api/cpu/budget?id="+encodeURIComponent(id))).health;
 const target=await(await fetch(cdp+"/json/new?about:blank",{method:"PUT"})).json();
 const ws=new WebSocket(target.webSocketDebuggerUrl);
 const requests=new Map(), errors=[], network=[];
@@ -58,14 +59,22 @@ try {
   await capture("01-CPU-采集记录");
   await evalJs(`openCpuDetails(${q(id)})`);
   await wait(has("#cvFlame"));
-  await wait("document.querySelector('.cpu-core .kpi:first-child').innerText.includes('—')","no invented health score");
+  const healthValue=expectedHealth?.score==null?"—":expectedHealth.score.toFixed(2)+" / 100";
+  await wait(`document.querySelector('.cpu-core .kpi:first-child[data-cpu-health] .val').textContent===${q(healthValue)}`,"health card reflects the configured score or no score");
+  if(expectedHealth?.components?.length){
+    await wait("!document.querySelector('#cpuHealthDetails').open","score breakdown collapsed on entry");
+    await click("#cpuHealthDetails summary");
+    await wait("document.querySelector('#cpuHealthDetails').open && document.querySelector('#cpuHealthDetails table').innerText.includes('GC.Alloc')","score breakdown exposes components");
+    await capture("02c-CPU-健康分明细","#cpuHealthDetails");
+    await click("#cpuHealthDetails summary");
+  }
   await wait("document.querySelectorAll('.cpu-stamp.pass').length>0 && document.querySelectorAll('.cpu-stamp.fail').length>0","independent budget stamps");
   await wait("!document.querySelector('#cvFrameHist,#cpuMarkerTableBox')","old histogram and table removed");
   assert.equal(await evalJs("document.querySelector('[data-frame-field=count]').value"),"118");
   await wait("!document.querySelector('#cpuBudgetDetails').open && document.querySelector('#cpuBudgetDetails table').getClientRects().length === 0","budget metrics collapsed on entry");
   await click("#cpuBudgetDetails summary");
   await wait("document.querySelector('#cpuBudgetDetails').open && document.querySelector('#cpuBudgetDetails table').getClientRects().length > 0","budget metrics shown on expand");
-  await wait("Array.from(document.querySelectorAll('#cpuBudgetDetails tbody tr')).every(row=>JSON.parse(row.dataset.cpuBudgetMetric)[1]==='mean') && !Array.from(document.querySelectorAll('.cpu-core .kpi')).find(card=>card.innerText.includes('P95 /')).querySelector('.cpu-stamp')","only per-frame mean is rated and slow-frame diagnostics have no stamp");
+  await wait("Array.from(document.querySelectorAll('#cpuBudgetDetails tbody tr')).every(row=>JSON.parse(row.dataset.cpuBudgetMetric)[1]==='mean') && !document.querySelector('.cpu-core [data-cpu-spike]') && !!document.querySelector('#cpuRangeControls [data-cpu-spike]')","only per-frame mean is rated and the slow-frame shortcut lives in the timeline");
   assert.ok(result.metrics.filter(m=>m.stat!=="mean").every(m=>m.budget==null));
   await capture("02b-CPU-预算已展开","#cpuBudgetDetails");
   await click("#cpuBudgetDetails summary");
@@ -85,6 +94,7 @@ try {
   await wait("!document.querySelector('#cpuMarkerTimelinePanel select,#cpuMarkerTimelinePanel input') && document.querySelector('#cvMarkerSeries').getClientRects().length===0","no independent selectors or chart before a pick");
   assert.ok(!network.some(x=>x.includes("/api/cpu/marker-series?")));
   await capture("03a-未选Marker","#cpuMarkerTimelinePanel");
+  await wait(has("#cvFlame"),"aggregate flame loaded after resetting selection");
   await evalJs(`(()=>{const c=document.querySelector('#cvFlame'),r=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+80,clientY:r.top+58}));})()`);
   await wait("STATE.raw.markerSelection?.name==='PlayerLoop' && document.querySelector('#cpuMarkerSummary').innerText.includes('PlayerLoop') && document.querySelector('#cvMarkerSeries').getClientRects().length>0","real flame box drives Marker and thread");
   await wait(has("#cpuInspector h3"),"clicked flame node inspector visible");
