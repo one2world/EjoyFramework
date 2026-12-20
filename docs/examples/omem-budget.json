@@ -1,0 +1,20 @@
+{
+  "projects": {
+    "ExampleProject": {
+      "platforms": {
+        "iOS": {
+          "low": {
+            "models": ["iPhone10,3"],
+            "total_bytes": 576716800,
+            "limits": [
+              {"id":"textures","label":"Texture2D","bytes": 262144000,"source":{"kind":"object_class","class_name":"Texture2D"}},
+              {"id":"serialized_files","label":"SerializedFile headers","bytes": 20971520,"source":{"kind":"serialized_files"}},
+              {"id":"managed_used","label":"Managed Heap Used","bytes": 52428800,"source":{"kind":"managed_heap_used"}}
+            ]
+          }
+        }
+      },
+      "record_devices": {}
+    }
+  }
+}
