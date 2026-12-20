@@ -1964,8 +1964,8 @@ function omMetricCards(a,b,deep) {
   ]) if(!keys.has(id) && (omFinite(a?.payload?.[field])||omFinite(b?.payload?.[field])))keys.set(id,{id,label,unit:"bytes",field});
   const scoreA=a?.health?.score,scoreB=b?.health?.score;
   const status=r=>r?.health?.status==="insufficient_data"?t("数据不足","Insufficient data"):t("未评估","Not evaluated");
-  const cards=[`<div class="kpi" data-om-health><div class="lbl">${t("健康分","Health score")}</div>${b
-    ?`<div class="om-card-matrix"><span>A <b>${omHealthValue(a)}</b></span><span>B <b>${omHealthValue(b)}</b></span><span>Δ <b>${omFinite(scoreA)&&omFinite(scoreB)?(scoreB>=scoreA?"+":"")+(scoreB-scoreA).toFixed(2):"—"}</b></span></div>`
+  const cards=[`<div class="kpi" data-om-health><div class="lbl">${t("健康分","Health score")}${b?" / 100":""}</div>${b
+    ?`<div class="om-card-matrix"><span>A <b>${omFinite(scoreA)?scoreA.toFixed(2):"—"}</b></span><span>B <b>${omFinite(scoreB)?scoreB.toFixed(2):"—"}</b></span><span>Δ <b>${omFinite(scoreA)&&omFinite(scoreB)?(scoreB>scoreA?"+":"")+(scoreB-scoreA).toFixed(2):"—"}</b></span></div>`
     :`<div class="val">${omHealthValue(a)}</div><div class="sub">${omFinite(scoreA)?omStamp(omTotal(a)):status(a)}</div>`}</div>`];
   for(const m of keys.values()) {
     const ma=a?.metrics?.find(x=>x.id===m.id),mb=b?.metrics?.find(x=>x.id===m.id);
@@ -2082,8 +2082,13 @@ function omTreeRows(model,v,compare){
   }
   return out;
 }
+function omNodeLabel(n) {
+  if(n.kind==="group" && n.label==="No incoming references")return t("无入引用","No incoming references");
+  if(n.kind==="group" && n.label==="Cycles without an observed root")return t("未找到根的引用环","Cycles without an observed root");
+  return n.label;
+}
 function omTreeColumns(tab,model,compare){
-  const first={key:"label",title:t("名称","Name"),fr:"minmax(205px,2.3fr)",cell:({node,depth,kids,expanded})=>`<span class="om-tree-label" style="padding-left:${Math.min(72,depth*13)}px">${kids?`<button class="om-toggle" data-om-expand aria-label="${expanded?t("折叠","Collapse"):t("展开","Expand")}" aria-expanded="${!!expanded}">${expanded?"▾":"▸"}</button>`:"<span class=om-toggle> </span>"}<button class="om-link" title="${esc(node.label)}">${esc(node.label)}</button></span>`};
+  const first={key:"label",title:t("名称","Name"),fr:"minmax(205px,2.3fr)",cell:({node,depth,kids,expanded})=>`<span class="om-tree-label" style="padding-left:${Math.min(72,depth*13)}px">${kids?`<button class="om-toggle" data-om-expand aria-label="${expanded?t("折叠","Collapse"):t("展开","Expand")}" aria-expanded="${!!expanded}">${expanded?"▾":"▸"}</button>`:"<span class=om-toggle> </span>"}<button class="om-link" title="${esc(omNodeLabel(node))}">${esc(omNodeLabel(node))}</button></span>`};
   if(compare) {
     const deltaCount={key:"delta_count",title:t("数量 Δ","Count Δ"),cell:r=>omSigned(r.node.delta_count)};
     const deltaBytes={key:"delta_bytes",title:t("总量 Δ","Total Δ"),cell:r=>omDelta(r.node.delta_bytes)};
