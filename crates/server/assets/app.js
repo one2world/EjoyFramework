@@ -1417,14 +1417,12 @@ async function renderCpuMarkerSeries(ctx) {
   let ruler={};
   const draw=()=>{
     const {ctx:g,w,h}=setupHiDpiCanvas(cv);
-    const L=45,R=w-15,T=12,B=h-23, cap=max>0?max*1.15:1;
-    const x=i=>L+(i+.5)/Math.max(1,points.length)*(R-L);
-    const y=v=>B-v/cap*(B-T);
+    const axes=cpuMarkerAxes(g,w,h,points.length,max>0?max:.001,t("采集帧号","Recorded frame"),i=>"#"+points[i].frame);
+    const {L,R,T,B,x,y}=axes;
     ruler={L,R};
-    g.clearRect(0,0,w,h);g.fillStyle="#94a3b8";g.font="11px sans-serif";
-    g.fillText(cap.toFixed(2),2,T+5);g.fillText("0",25,B);
-    const ref=(v,color)=>{g.strokeStyle=color;g.setLineDash([4,4]);g.beginPath();g.moveTo(L,y(v));g.lineTo(R,y(v));g.stroke();g.setLineDash([]);};
-    if(average!=null){ref(average,"#fbbf24");g.fillText(t("平均","Avg"),R-26,Math.max(T+10,y(average)-3));}
+    cpuMarkerMean(g,axes,average,"#fbbf24",t("平均","Mean"));
+    cv.dataset.xTicks=String(axes.xTicks);cv.dataset.yTicks=String(axes.yTicks);
+    cv.dataset.meanSeries=average==null?"0":"1";
     g.strokeStyle="#38bdf8";g.lineWidth=1.5;g.beginPath();let active=false;
     points.forEach((p,i)=>{if(p.value==null){active=false;return;}if(active)g.lineTo(x(i),y(p.value));else g.moveTo(x(i),y(p.value));active=true;});g.stroke();
     const focus=points.findIndex(p=>p.frame===rs.focusFrame);
@@ -1432,9 +1430,8 @@ async function renderCpuMarkerSeries(ctx) {
       g.strokeStyle=i===hover?"#94a3b8":"#fbbf24";g.beginPath();g.moveTo(x(i),T);g.lineTo(x(i),B);g.stroke();
       if(points[i].value!=null){g.fillStyle="#38bdf8";g.beginPath();g.arc(x(i),y(points[i].value),3.5,0,Math.PI*2);g.fill();}
     }
-    if(points.length){g.fillStyle="#94a3b8";g.fillText("#"+points[0].frame,L,B+16);g.fillText("#"+points.at(-1).frame,Math.max(L,R-42),B+16);}
   };
-  const hit=ev=>Math.max(0,Math.min(points.length-1,Math.floor((ev.clientX-cv.getBoundingClientRect().left-ruler.L)/Math.max(1,ruler.R-ruler.L)*points.length)));
+  const hit=ev=>Math.max(0,Math.min(points.length-1,Math.round((ev.clientX-cv.getBoundingClientRect().left-ruler.L)/Math.max(1,ruler.R-ruler.L)*(points.length-1))));
   cv.onmousemove=ev=>{hover=hit(ev);const p=points[hover];if(p)showTip(ev,`#${p.frame} · ${p.value==null?t("未采到","No measurement"):p.value.toFixed(3)+" ms"} · ${p.calls??"—"} calls`);draw();};
   cv.onmouseleave=()=>{hover=null;hideTip();draw();};
   cv.onclick=ev=>{const p=points[hit(ev)];if(p){focusCpuFrame(ctx,p.frame,{id,thread,calls:p.calls});draw();}};
@@ -1697,14 +1694,18 @@ async function renderRawCompareView(container) {
     const get=n=>cpuCmpValues(n,counts,coverage,treeRoot);
     const choose=n=>{if(n.path.length){ui.selected=n.key;selectedRow=n;saveCpuRoute();loadMarker();}};
     if(ui.view==="flame"){
-      box.innerHTML=sides.map((side,i)=>`<div class="cpu-compare-flame"><strong style="color:${colors[i]}">${side}</strong>
-        <div class="scroll-box" style="max-height:290px"><canvas class="viz" id="cvCompareFlame${side}" height="210"></canvas></div></div>`).join("");
+      box.innerHTML=`<div class="cpu-compare-flame">
+        <div class="chip-row" aria-label="${t("火焰图图例","Flame legend")}">
+          ${sides.map((side,i)=>`<span style="color:${colors[i]}">● ${i?t("对照 B","Candidate B"):t("基线 A","Baseline A")}</span>`).join("")}
+          <span class="sub">${ui.scale==="total"?t("共用比例尺：总耗时 (ms)","Shared scale: total (ms)"):t("共用比例尺：均帧耗时 (ms/帧)","Shared scale: per frame (ms/frame)")}</span>
+        </div>
+        <div class="scroll-box" style="max-height:350px"><canvas class="viz" id="cvCompareFlame" height="210" aria-label="${t("合并 A/B 火焰图","Unified A/B flame graph")}"></canvas></div></div>`;
       const weight=(n,i)=>{
+        if(!scopeResults[i].tree || scopeResults[i].thread_frames!==counts[i])return null;
         const base=Number(cpuCmpNs(i?n.b:n.a))/1e6;
-        return ui.scale==="total"?base:counts[i]>0?base/counts[i]:0;
+        return ui.scale==="total"?base:counts[i]>0?base/counts[i]:null;
       };
-      const max=Math.max(weight(treeRoot,0),weight(treeRoot,1));
-      sides.forEach((side,i)=>mountCpuCompareFlame(pick("cvCompareFlame"+side),treeRoot,n=>weight(n,i),max,colors[i],choose));
+      mountCpuCompareFlame(pick("cvCompareFlame"),treeRoot,weight,colors,choose,ui.selected);
       return;
     }
     const sortValue=n=>ui.sort<0?n.name:get(n)[ui.sort];
@@ -1797,61 +1798,126 @@ async function renderRawCompareView(container) {
   await load();
 }
 
-function mountCpuCompareFlame(cv,root,weight,maximum,color,choose){
-  const hits=[];
+function mountCpuCompareFlame(cv,root,weight,colors,choose,selected){
+  const hits=[], rowHeight=34;
+  // An aligned slot encloses both A/B strips AND the shared child slots. If A is
+  // larger in one child and B in another, their two maxima can exceed either parent.
+  // That extra width is neutral layout space; only the colored strips encode time.
+  function paired(n){
+    const values=[weight(n,0),weight(n,1)], children=n.children.map(paired).filter(c=>c.slot>0);
+    children.sort((a,b)=>Math.max(b.values[0]||0,b.values[1]||0)-Math.max(a.values[0]||0,a.values[1]||0)||a.n.key.localeCompare(b.n.key));
+    const slot=Math.max(0,...values.map(v=>v||0),children.reduce((sum,c)=>sum+c.slot,0));
+    return {n, values,children,slot,depth:1+children.reduce((m,c)=>Math.max(m,c.depth),0)};
+  }
+  const layout=paired(root);
+  cv.height=Math.max(42,layout.depth*rowHeight+6);
   function render(){
     hits.length=0;const {ctx,w,h}=setupHiDpiCanvas(cv);
-    const rows=20, scale=Math.max(0,w-10)/(maximum||1);
+    const scale=Math.max(0,w-10)/(layout.slot||1);
     ctx.clearRect(0,0,w,h);
-    function visit(n,x,depth){
-      const width=weight(n)*scale;
-      if(width<.25)return x+width;
-      const y=depth*rows;
-      const opacity=depth%2===0?.68:.40;
-      ctx.fillStyle=color;ctx.globalAlpha=opacity;ctx.fillRect(x,y,Math.max(0,width-1),rows-1);ctx.globalAlpha=1;
-      ctx.save();ctx.beginPath();ctx.rect(x,y,width,rows);ctx.clip();ctx.fillStyle="#fff";
-      ctx.font="12px system-ui";ctx.fillText(n.name,x+4,y+14);ctx.restore();
-      hits.push({x,y,w:width,n});
+    function visit(cell,x,depth){
+      const {n,values,children}=cell, width=cell.slot*scale;
+      if(width<.7)return x+width;
+      const y=3+depth*rowHeight, right=Math.max(0,width-1);
+      ctx.fillStyle=n.key===selected?"#334155":depth%2===0?"#172237":"#141e2f";
+      ctx.fillRect(x,y,right,rowHeight-2);
+      values.forEach((v,i)=>{
+        const actual=(v||0)*scale;if(v==null||v===0||actual<.35)return;
+        ctx.fillStyle=colors[i];ctx.fillRect(x,y+16+i*7,Math.min(actual,right),5);
+      });
+      ctx.save();ctx.beginPath();ctx.rect(x,y,right,16);ctx.clip();ctx.fillStyle="#e2e8f0";
+      ctx.font="12px system-ui";ctx.fillText(n.name,x+4,y+12.5);ctx.restore();
+      hits.push({x,y,w:width,n,values});
       let next=x;
-      for(const child of [...n.children].sort((a,b)=>weight(b)-weight(a)||a.key.localeCompare(b.key)))next=visit(child,next,depth+1);
+      for(const child of children)next=visit(child,next,depth+1);
       return x+width;
     }
-    if(maximum>0)visit(root,4,0);
+    if(layout.slot>0)visit(layout,4,0);
+    cv.dataset.compareGraph="unified";
+    cv.dataset.pathSlots=String(hits.length);
   }
-  const height=n=>1+n.children.reduce((m,c)=>Math.max(m,weight(c)>0?height(c):0),0);
-  cv.height=Math.max(42,height(root)*20);
-  cv.onclick=e=>{const b=cv.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
-    const hit=hits.find(h=>x>=h.x&&x<h.x+h.w&&y>=h.y&&y<h.y+20);
-    if(hit)choose(hit.n);
-  };
-  cv.onmousemove=e=>{const b=cv.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
-    const hit=hits.find(h=>x>=h.x&&x<h.x+h.w&&y>=h.y&&y<h.y+20);
-    if(hit)showTip(e,`${hit.n.name} · ${cpuCmpNumeric(weight(hit.n))} ms`);else hideTip();
+  function hit(e){
+    const b=cv.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
+    return hits.find(h=>x>=h.x&&x<h.x+h.w&&y>=h.y&&y<h.y+rowHeight);
+  }
+  cv.onclick=e=>{const found=hit(e);if(found){selected=found.n.key;choose(found.n);render();}};
+  cv.onmousemove=e=>{
+    const found=hit(e);if(!found){hideTip();return;}
+    const detail=found.values.map((v,i)=>`${i?"B":"A"}: ${v==null?t("未采到","Unavailable"):cpuCmpNumeric(v)+" ms"}`).join(" · ");
+    showTip(e,`${found.n.name}
+${detail}`);
   };
   cv.onmouseleave=hideTip;render();window.__canvasRedraws.push(()=>{if(cv.isConnected)render();});
 }
 
+// Use readable steps on both charts; frame ordinals are shared by A/B without
+// pretending that their absolute frame IDs or timestamps align.
+function cpuMarkerAxes(g,w,h,n,max,xLabel,xText){
+  const L=62,R=w-24,T=18,B=h-40;
+  const raw=Math.max(.001,max)*1.12/4, power=10**Math.floor(Math.log10(raw));
+  const step=[1,2,2.5,5,10].find(v=>v*power>=raw)*power;
+  const cap=step*4;
+  const x=i=>L+(n<=1?.5:i/(n-1))*Math.max(1,R-L), y=v=>B-v/cap*(B-T);
+  g.clearRect(0,0,w,h);g.font="11px system-ui";g.lineWidth=1;
+  g.textAlign="right";g.textBaseline="middle";
+  for(let i=0;i<=4;i++){
+    const v=step*i, py=y(v);
+    g.strokeStyle="#27354b";g.beginPath();g.moveTo(L,py);g.lineTo(R,py);g.stroke();
+    g.fillStyle="#a8b6cb";g.fillText(v===0?"0":String(Number(v.toPrecision(4))),L-7,py);
+  }
+  g.strokeStyle="#64748b";g.beginPath();g.moveTo(L,T);g.lineTo(L,B);g.lineTo(R,B);g.stroke();
+  g.fillStyle="#b6c4d7";g.textAlign="left";g.fillText("ms",L-20,7);
+  const intervals=Math.min(8,Math.max(2,Math.floor((R-L)/75)),n-1);
+  const indices=n===0?[]:n===1?[0]:Array.from({length:intervals+1},(_,i)=>Math.round(i*(n-1)/intervals));
+  for(const i of indices){
+    const px=x(i);g.strokeStyle="#475569";g.beginPath();g.moveTo(px,B);g.lineTo(px,B+4);g.stroke();
+    g.fillStyle="#a8b6cb";g.textAlign="center";g.fillText(xText(i),px,B+13);
+  }
+  g.fillStyle="#b6c4d7";g.textAlign="center";g.fillText(xLabel,(L+R)/2,h-8);
+  g.textAlign="left";g.textBaseline="alphabetic";
+  return {L,R,T,B,x,y,yTicks:5,xTicks:indices.length};
+}
+function cpuMarkerMean(g,axes,value,color,tag,offset=0,last=null,dash=[5,4]){
+  if(value==null||!Number.isFinite(value))return;
+  const {L,R,T,y,x}=axes, right=last==null?R:Math.max(L+10,x(last)), py=y(value);
+  g.strokeStyle=color;g.lineWidth=1.4;g.setLineDash(dash);g.beginPath();g.moveTo(L,py);g.lineTo(right,py);g.stroke();g.setLineDash([]);
+  const text=`${tag} ${value.toFixed(3)} ms`;
+  g.font="11px system-ui";
+  const width=g.measureText(text).width+10, labelX=Math.max(L+3,right-width-5), labelY=Math.max(T+3,py-20-offset);
+  g.fillStyle="#111b2c";g.fillRect(labelX,labelY,width,16);
+  g.fillStyle=color;g.fillText(text,labelX+5,labelY+12);
+}
+
 function mountCpuCompareMarker(cv,series,colors,openMenu){
-  const l=45,r=14,tpad=12,bpad=22;
-  const n=Math.max(1,...series.map(s=>s.length));
+  const n=Math.max(...series.map(s=>s.length),0);
   const ceiling=series.reduce((m,s)=>s.reduce((x,p)=>Math.max(x,p.self_ms||0),m),.001);
-  let width=0, cursor=null;
+  const means=series.map(s=>{
+    let sum=0,count=0;
+    for(const p of s)if(p.self_ms!=null){sum+=p.self_ms;count++;}
+    return count?sum/count:null;
+  });
+  let axes=null,cursor=null;
   function render(){
-    const {ctx,w,h}=setupHiDpiCanvas(cv);width=w;
-    const x=i=>l+(w-l-r)*(n===1?.5:i/(n-1)), y=v=>tpad+(h-tpad-bpad)*(1-v/ceiling);
-    ctx.clearRect(0,0,w,h);ctx.fillStyle="#94a3b8";ctx.font="11px sans-serif";
-    ctx.fillText(ceiling.toFixed(3),2,tpad+4);ctx.fillText("0",30,h-bpad);ctx.fillText("1",l,h-5);if(n>1)ctx.fillText(String(n),w-r-20,h-5);
+    const {ctx,w,h}=setupHiDpiCanvas(cv);
+    axes=cpuMarkerAxes(ctx,w,h,n,ceiling,t("选区内帧序号","Frame in selection"),i=>String(i+1));
+    const {x,y,T,B}=axes;
+    const close=means.every(v=>v!=null)&&Math.abs(y(means[0])-y(means[1]))<19;
+    means.forEach((mean,i)=>cpuMarkerMean(ctx,axes,mean,colors[i],(i?"B ":"A ")+t("平均","Mean"),close&&(i===(means[0]>=means[1]?0:1))?17:0,series[i].length-1,i?[2,3]:[6,4]));
     series.forEach((points,i)=>{
       ctx.strokeStyle=colors[i];ctx.fillStyle=colors[i];ctx.lineWidth=2;ctx.beginPath();let prev=false;
       points.forEach((p,j)=>{if(p.self_ms==null){prev=false;return;}if(prev)ctx.lineTo(x(j),y(p.self_ms));else ctx.moveTo(x(j),y(p.self_ms));prev=true;});ctx.stroke();
-      if(points.length===1&&points[0].self_ms!=null){ctx.beginPath();ctx.arc(x(0),y(points[0].self_ms),3,0,Math.PI*2);ctx.fill();}
+      points.forEach((p,j)=>{if(p.self_ms!=null&&points[j-1]?.self_ms==null&&points[j+1]?.self_ms==null){
+        ctx.beginPath();ctx.arc(x(j),y(p.self_ms),2.5,0,Math.PI*2);ctx.fill();
+      }});
     });
     if(cursor!=null){
-      ctx.strokeStyle="#94a3b8";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x(cursor),tpad);ctx.lineTo(x(cursor),h-bpad);ctx.stroke();
+      ctx.strokeStyle="#94a3b8";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x(cursor),T);ctx.lineTo(x(cursor),B);ctx.stroke();
       series.forEach((s,i)=>{const p=s[cursor];if(p?.self_ms!=null){ctx.fillStyle=colors[i];ctx.beginPath();ctx.arc(x(cursor),y(p.self_ms),4,0,Math.PI*2);ctx.fill();}});
     }
+    cv.dataset.xTicks=String(axes.xTicks);cv.dataset.yTicks=String(axes.yTicks);
+    cv.dataset.meanSeries=String(means.filter(v=>v!=null).length);
   }
-  const index=e=>Math.max(0,Math.min(n-1,Math.round((e.clientX-cv.getBoundingClientRect().left-l)/Math.max(1,width-l-r)*(n-1))));
+  const index=e=>Math.max(0,Math.min(n-1,Math.round((e.clientX-cv.getBoundingClientRect().left-axes.L)/Math.max(1,axes.R-axes.L)*(n-1))));
   cv.onmousemove=e=>{
     cursor=index(e);render();
     const points=series.map(s=>s[cursor]);const label=points.map((p,i)=>p?`${i?"B":"A"} · #${p.frame_index} · ${cpuCmpNumeric(p.self_ms)} ms`:"").filter(Boolean).join("\n");
