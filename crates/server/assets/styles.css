@@ -263,6 +263,16 @@ code { background: #090e1a; padding: 2px 5px; border-radius: 4px; color: #7dd3fc
 .cpu-record-list td small { display:block; color:var(--muted); }
 .cpu-record-list td a { color:var(--accent); font-weight:650; }
 .cpu-pager { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:10px; }
+.trend-order-heading { display:flex; align-items:center; gap:8px; }
+.trend-order-handle { touch-action:none; cursor:grab; border:1px solid var(--border); border-radius:5px; color:var(--muted); background:transparent; font:700 16px/1 system-ui,sans-serif; width:26px; height:26px; }
+.trend-order-handle:active { cursor:grabbing; }
+.trend-order-handle:hover,.trend-order-handle:focus-visible { color:var(--accent); border-color:var(--accent); }
+[data-trend-item] { position:relative; }
+.trend-drag-source { opacity:.55; }
+.trend-drop-before::before,.trend-drop-after::after { content:""; position:absolute; z-index:1; background:var(--accent); height:3px; left:0; right:0; pointer-events:none; }
+.trend-drop-before::before { top:0; }
+.trend-drop-after::after { bottom:0; }
+.trend-order-status { position:absolute; height:1px; width:1px; overflow:hidden; clip-path:inset(50%); }
 #cpuTrendPlots { display:grid; gap:14px; }
 .cpu-trend-metric { min-width:0; }
 .cpu-trend-metric .panel-title small { margin-left:6px; color:var(--muted); }

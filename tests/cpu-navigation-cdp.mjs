@@ -89,6 +89,8 @@ try {
   await rpc('Emulation.setDeviceMetricsOverride',{width:1450,height:980,deviceScaleFactor:1,mobile:false});
   await rpc('Page.navigate',{url:web});
   await check('default CPU page is capture list','STATE.raw.view==="archive" && document.querySelector("[data-cpu-row]")');
+  const oldOrder=await evalJs('localStorage.getItem("uprof.trend-chart-order.v1.cpu")');
+  await evalJs('localStorage.removeItem("uprof.trend-chart-order.v1.cpu")');
   const wasCollapsed=await evalJs('document.body.classList.contains("module-sidebar-collapsed")');
   await click('#moduleNavToggle');
   await check('sidebar toggles',`document.body.classList.contains("module-sidebar-collapsed")===${!wasCollapsed}`);
@@ -162,6 +164,23 @@ try {
         `!!document.querySelector(${js('[data-cpu-trend-metric=health] [data-artifact='+js(a.artifact_id)+']')})`);
     }
     await shot("cpu-trend-full.png");
+    const beforeOrder=await evalJs('[...document.querySelectorAll("#cpuTrendPlots [data-trend-item]")].map(e=>[e.dataset.trendItem,e.querySelectorAll(".measured-point").length])');
+    assert.ok(beforeOrder.length>2);
+    const start=await evalJs(`(()=>{const el=document.querySelector('#cpuTrendPlots > section:last-child .trend-order-handle');el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...start});
+    await rpc('Input.dispatchMouseEvent',{type:'mousePressed',...start,button:'left',buttons:1,clickCount:1});
+    await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:start.x,y:start.y-18,button:'left',buttons:1});
+    const end=await evalJs(`(()=>{window.scrollTo({top:0,behavior:"instant"});const r=document.querySelector('#cpuTrendPlots > section:first-child .trend-order-handle').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...end,button:'left',buttons:1});
+    await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',...end,button:'left',clickCount:1});
+    const orderJs='[...document.querySelectorAll("#cpuTrendPlots [data-trend-item]")].map(e=>[e.dataset.trendItem,e.querySelectorAll(".measured-point").length])';
+    const expected=[beforeOrder.at(-1),...beforeOrder.slice(0,-1)];
+    await check("drag from last chart to top preserves every series",`JSON.stringify(${orderJs})===${js(JSON.stringify(expected))}`);
+    await rpc("Page.reload");
+    await check("reordered trend cards persist after reload",`JSON.stringify(${orderJs})===${js(JSON.stringify(expected))}`);
+    await evalJs('window.scrollTo({top:0,behavior:"instant"})');
+    await shot("cpu-trend-reordered.png");
+    await evalJs(oldOrder==null?'localStorage.removeItem("uprof.trend-chart-order.v1.cpu")':`localStorage.setItem("uprof.trend-chart-order.v1.cpu",${js(oldOrder)})`);
   }
   assert.deepEqual(errors,[]);
   console.log('PASS no browser exceptions');

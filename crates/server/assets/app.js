@@ -762,6 +762,102 @@ function renderCpuList(body, keepMenu = "") {
 
 function cpuSeriesKey(m) { return JSON.stringify([m.id,m.stat,m.unit]); }
 
+// Reorder whole metric cards, not time series or the per-card capture sequence.
+function mountTrendOrder(host, scope) {
+  if(!host)return;
+  const key="uprof.trend-chart-order.v1."+scope;
+  const cards=[...host.children].filter(el=>el.matches("[data-trend-item]"));
+  const byId=new Map(cards.map(el=>[el.dataset.trendItem,el]));
+  if(cards.length<2)return;
+  let saved=[];
+  try { const prev=JSON.parse(localStorage.getItem(key)||"[]");if(Array.isArray(prev))saved=[...new Set(prev.filter(x=>typeof x==="string"))]; } catch {}
+  let order=[...saved.filter(x=>byId.has(x)),...byId.keys()].filter((x,i,a)=>a.indexOf(x)===i);
+  const status=document.createElement("div");
+  status.className="trend-order-status";status.setAttribute("aria-live","polite");host.before(status);
+  const labels=new Map(cards.map(el=>[el.dataset.trendItem,el.querySelector("h2,h3")?.textContent.trim()]));
+  const label=id=>labels.get(id)||id;
+  function persist(){
+    const known=new Set(order);
+    let j=0;
+    saved=saved.map(id=>known.has(id)?order[j++]:id).concat(order.slice(j));
+    try{localStorage.setItem(key,JSON.stringify(saved));}catch{}
+  }
+  function apply(focus){
+    for(const id of order)host.appendChild(byId.get(id));
+    if(focus!==undefined){
+      const card=byId.get(focus), n=order.indexOf(focus)+1;
+      status.textContent=t(`${label(focus)} 已移到第 ${n} 个图表`,`${label(focus)} moved to chart ${n}`);
+      card.querySelector(".trend-order-handle")?.focus({preventScroll:true});
+      card.scrollIntoView({block:"nearest"});
+    }
+  }
+  function move(id,at){
+    const next=order.filter(x=>x!==id);
+    next.splice(at,0,id);
+    if(next.every((x,i)=>x===order[i]))return;
+    order=next;persist();apply(id);
+  }
+  let drag=null;
+  const paint=()=>{
+    if(!drag?.active)return;
+    const others=order.filter(id=>id!==drag.id);
+    const idx=others.findIndex(id=>{const r=byId.get(id).getBoundingClientRect();return drag.y<r.top+r.height/2;});
+    drag.at=idx<0?others.length:idx;
+    const node=byId.get(others[idx<0?others.length-1:idx]);
+    if(drag.target!==node || drag.after!==(idx<0)){
+      drag.target?.classList.remove("trend-drop-before","trend-drop-after");
+      drag.target=node;drag.after=idx<0;node?.classList.add(drag.after?"trend-drop-after":"trend-drop-before");
+    }
+  };
+  const tick=()=>{
+    if(!drag?.active)return;
+    if(!host.isConnected){finish(false);return;}
+    const pad=105, top=50;
+    if(drag.y<top+pad)window.scrollBy(0,-Math.min(34,Math.ceil((top+pad-drag.y)/3)));
+    else if(drag.y>innerHeight-pad)window.scrollBy(0,Math.min(34,Math.ceil((drag.y-innerHeight+pad)/3)));
+    paint();drag.raf=requestAnimationFrame(tick);
+  };
+  function finish(commit){
+    if(!drag)return;
+    const d=drag;drag=null;
+    cancelAnimationFrame(d.raf);
+    d.target?.classList.remove("trend-drop-before","trend-drop-after");
+    byId.get(d.id)?.classList.remove("trend-drag-source");
+    if(d.handle.hasPointerCapture(d.pointer))d.handle.releasePointerCapture(d.pointer);
+    if(commit&&d.active){move(d.id,d.at); d.handle.blur();}
+  }
+  for(const el of cards){
+    const id=el.dataset.trendItem, h=el.querySelector("h2,h3");
+    if(!h)continue;
+    const btn=document.createElement("button");btn.type="button";btn.className="trend-order-handle";
+    btn.textContent="⠿";
+    btn.title=t("拖动调整图表顺序；键盘使用 ↑ ↓ 或 Home / End","Drag to reorder; keyboard: ↑ ↓ or Home / End");
+    btn.setAttribute("aria-label",t(`调整 ${label(id)} 的显示顺序`,`Reorder ${label(id)}`));
+    h.classList.add("trend-order-heading");h.prepend(btn);
+    btn.onkeydown=e=>{
+      const from=order.indexOf(id), to=({ArrowUp:from-1,ArrowDown:from+1,Home:0,End:order.length-1})[e.key];
+      if(to!==undefined){e.preventDefault();move(id,Math.max(0,Math.min(order.length-1,to)));}
+      else if(e.key==="Escape"){e.preventDefault();finish(false);}
+    };
+    btn.onpointerdown=e=>{
+      if(e.button!==0 || drag)return;
+      drag={id,handle:btn,pointer:e.pointerId,y:e.clientY,initial:e.clientY,at:order.indexOf(id)};
+      btn.setPointerCapture(e.pointerId);
+    };
+    btn.onpointermove=e=>{
+      if(!drag||drag.pointer!==e.pointerId)return;
+      drag.y=e.clientY;
+      if(!drag.active&&Math.abs(drag.y-drag.initial)>=5){
+        drag.active=true;el.classList.add("trend-drag-source");tick();
+      }
+      paint();
+    };
+    btn.onpointerup=e=>{if(drag?.pointer===e.pointerId){drag.y=e.clientY;paint();finish(true);}};
+    btn.onpointercancel=btn.onlostpointercapture=e=>{if(drag?.pointer===e.pointerId)finish(false);};
+  }
+  apply();
+}
+
 function renderCpuTrend(body) {
   const omitted = new Set(cpuNavigation.trendExcluded);
   const records = visibleCpuRecords(getCpuRecords(),cpuNavigation.trendFilters || cpuNavigation.filters)
@@ -798,10 +894,12 @@ function renderCpuTrend(body) {
     const block = document.createElement("section");
     block.className = "panel cpu-trend-metric";
     block.dataset.cpuTrendMetric = first.id;
+    block.dataset.trendItem = pickerKey(first);
     block.innerHTML = `<h2 class="panel-title">${esc(first.label)}${first.unit ? ` <small>${esc(first.unit)}</small>` : ""}</h2>`;
     for (const rows of series.values()) renderCpuTrendGroup(block,rows,definitions);
     plots.appendChild(block);
   }
+  mountTrendOrder(plots,"cpu");
 }
 
 function renderCpuTrendGroup(plots,rows,definitions) {
@@ -1944,8 +2042,9 @@ function omRenderTrend(body) {
   body.innerHTML=`<div class="panel om-panel"><h2 class="panel-title">${t("Object Memory 趋势","Object Memory trends")}</h2>
     <p>${t("配置指标依次展开；虚线是预算，红色菱形表示超过预算。横轴按采集顺序。","Configured metrics are shown in order. Dashed guides are budgets; red diamonds exceed them. X axis shows capture order.")}</p>
     ${omNav.summaryError?`<p class="cpu-compare-warning">${t("预算摘要暂不可用","Budget summaries unavailable")}</p>`:""}
-    ${[...defs.values()].map(m=>`<section data-om-chart="${esc(m.id)}"><h3>${esc(m.label)}</h3>${[...groups.values()].filter(rs=>rs.some(a=>get(a,m))).map(rs=>graph(rs,m)).join("")}</section>`).join("")||`<p>${t("没有可绘制的预算数据。","No budget data available to plot.")}</p>`}
+    <div id="omTrendPlots">${[...defs.values()].map(m=>`<section data-trend-item="${esc(m.id)}" data-om-chart="${esc(m.id)}"><h3>${esc(m.label)}</h3>${[...groups.values()].filter(rs=>rs.some(a=>get(a,m))).map(rs=>graph(rs,m)).join("")}</section>`).join("")||`<p>${t("没有可绘制的预算数据。","No budget data available to plot.")}</p>`}</div>
     </div>`;
+  mountTrendOrder(body.querySelector("#omTrendPlots"),"omem");
   body.querySelectorAll("[data-om-point]").forEach(el=>{
     const open=()=>omRoute("analyze",{activeId:el.dataset.omPoint});
     el.onclick=open;el.onkeydown=e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();open();}};

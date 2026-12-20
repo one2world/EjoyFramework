@@ -133,6 +133,12 @@ try{
   await wait("all configured trends show budgets and failing points",`!!${sel("[data-om-chart=total_tracked] .om-plot-guide")} && !!${sel(`[data-om-chart="${failedConfiguredMetric.id}"] .om-plot-over`)} && !!${sel("[data-om-chart=health]")}`);
   assert.equal(await evalJS(`!!${sel(`[data-om-point="${real.artifact_id}"]`)}`),false);
   await screenshot("omem-synthetic-trends");
+  const trendOrder=await evalJS('[...document.querySelectorAll("#omTrendPlots > [data-trend-item]")].map(x=>x.dataset.trendItem)');
+  assert.ok(trendOrder.length>1);
+  const saved=await evalJS('localStorage.getItem("uprof.trend-chart-order.v1.omem")');
+  await evalJS(`document.querySelector("#omTrendPlots > section:last-child .trend-order-handle").dispatchEvent(new KeyboardEvent("keydown",{key:"Home",cancelable:true}))`);
+  await wait("Object Memory trends also have independent chart ordering",`document.querySelector("#omTrendPlots > section:first-child").dataset.trendItem===${q(trendOrder.at(-1))}`);
+  await evalJS(saved==null?'localStorage.removeItem("uprof.trend-chart-order.v1.omem")':`localStorage.setItem("uprof.trend-chart-order.v1.omem",${q(saved)})`);
   assert.deepEqual(errors,[]);
   console.log("PASS",checked,"Object Memory browser checks");
 }finally{
