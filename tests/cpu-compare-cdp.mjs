@@ -1,0 +1,139 @@
+// Node 22+, running local Unity Profiler and a disposable Chrome with CDP enabled.
+// UPROF_WEB=http://127.0.0.1:PORT UPROF_CDP=http://127.0.0.1:PORT node tests/cpu-compare-cdp.mjs
+// The isolated test repo needs two available .raw records of a common platform/tier,
+// with a configured FPS limit and a measured module budget. UPROF_SHOTS is an optional screenshot output directory.
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const { UPROF_WEB: web, UPROF_CDP: cdp, UPROF_SHOTS: shots } = process.env;
+assert(web && cdp, 'Set UPROF_WEB and UPROF_CDP');
+const endpoint = new URL(cdp);
+assert(['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname), 'Use an isolated local CDP endpoint');
+const fetchJson = async url => {
+  const r = await fetch(url);
+  assert(r.ok, `HTTP ${r.status}: ${url}`);
+  return r.json();
+};
+const { records } = await fetchJson(new URL('/api/cpu/workbench', web));
+const matchable = records.filter(a => a.blob_available && a.platform && a.tier &&
+  a.metrics?.some(m => m.id === 'fps' && m.stat === 'mean' &&
+    Number.isFinite(m.value) && Number.isFinite(m.budget)));
+const first = matchable.find(a => matchable.some(b =>
+  b.artifact_id !== a.artifact_id && b.platform === a.platform && b.tier === a.tier));
+assert(first, 'Comparison fixture needs two real available captures with a shared platform/tier and FPS budgets');
+const target = await fetch(new URL('/json/new?about:blank', cdp), { method: 'PUT' }).then(r => {
+  assert(r.ok, `Failed to open disposable CDP tab: ${r.status}`);
+  return r.json();
+});
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+const pending = new Map(), errors = [], requests = [];
+let seq = 0;
+ws.addEventListener('message', ({ data }) => {
+  const m = JSON.parse(data);
+  if (m.id && pending.has(m.id)) {
+    const p = pending.get(m.id);
+    pending.delete(m.id);
+    clearTimeout(p.timer);
+    if (m.error) p.reject(Error(m.error.message));
+    else p.resolve(m.result);
+  }
+  if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.text);
+  if (m.method === 'Network.requestWillBeSent') {
+    const { url, method } = m.params.request;
+    if (url.startsWith(web)) requests.push({ path: new URL(url).pathname, method });
+  }
+});
+const rpc = (method, params = {}) => new Promise((resolve, reject) => {
+  const id = ++seq;
+  const timer = setTimeout(() => {
+    pending.delete(id); reject(Error(`CDP timeout: ${method}`));
+  }, 10000);
+  pending.set(id,{ resolve, reject, timer });
+  ws.send(JSON.stringify({id,method,params}));
+});
+const evalJs = async expression => {
+  const r = await rpc('Runtime.evaluate',{ expression, awaitPromise:true, returnByValue:true });
+  if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  return r.result.value;
+};
+const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
+async function check(label, expression) {
+  let error;
+  for (let i=0;i<80;i++) {
+    try { if (await evalJs(expression)) { console.log(`PASS ${label}`); return; } }
+    catch (e) { error = e; }
+    await sleep(100);
+  }
+  const view = await evalJs("location.hash + '\\n' + document.body.innerText.slice(0,1000)");
+  throw Error(`${label}\\n${view}`,{ cause:error });
+}
+async function shot(filename) {
+  if (!shots) return;
+  await mkdir(shots,{ recursive:true });
+  const { data } = await rpc('Page.captureScreenshot',{ format:'png', fromSurface:true });
+  await writeFile(join(shots,filename),Buffer.from(data,'base64'));
+}
+const js = JSON.stringify;
+const click = selector => evalJs(`document.querySelector(${js(selector)}).click()`);
+const inputFor = (k, value) => `[data-facet=${k}] input[value=${js(value)}]`;
+try {
+  await new Promise((resolve,reject) => {
+    const timeout = setTimeout(()=>reject(Error('CDP websocket open timeout')),8000);
+    ws.addEventListener('open', ()=>{clearTimeout(timeout);resolve();},{once:true});
+    ws.addEventListener('error', ()=>{clearTimeout(timeout);reject(Error('CDP websocket connection failed'));},{once:true});
+  });
+  await rpc('Page.enable');
+  await rpc('Runtime.enable');
+  await rpc('Network.enable');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:1450,height:980,deviceScaleFactor:1,mobile:false});
+  await rpc('Page.navigate',{url:web});
+  await check('default CPU page is capture list','STATE.raw.view==="archive" && document.querySelector("[data-cpu-row]")');
+  const [a,b] = matchable.filter(x=>x.platform===first.platform&&x.tier===first.tier);
+  await click(`[data-cpu-compare=${js(a.artifact_id)}]`);
+  await click(`[data-cpu-compare=${js(b.artifact_id)}]`);
+  await check("comparison executes immediately",'!!document.querySelector("#rawCompBox .kpis") && !document.querySelector("#cvDualHist,#cpuApplyCompare")');
+  const rangeFields=i=>["start","end","count"].map(f=>`#cpuCompareSide${i} [data-frame-field=${f}]`);
+  // Set independent count fields via the same End/Start/Count logic as single capture.
+  const edit=(selector,value)=>evalJs(`(()=>{const x=document.querySelector(${js(selector)});x.value=${js(String(value))};x.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));})()`);
+  await edit(rangeFields("A")[2],4);
+  await edit(rangeFields("B")[2],8);
+  await check("unequal range counts displayed without alignment",'document.querySelector("#cpuCompareCoverage").innerText.includes("4 ") && document.querySelector("#cpuCompareCoverage").innerText.includes("8 ")');
+  await check("three signed deltas and two percentages, columns present",`document.querySelectorAll(".cpu-compare-tree thead th").length===16`);
+  const original = await evalJs('[...document.querySelectorAll(".cpu-compare-tree tr[data-row] td")].slice(1,6).map(c=>c.innerText)');
+  const scientific = await evalJs(`(()=>{const n={a:{total_ns:"9007199254740993",calls:"3"},b:{total_ns:"9007199254740994",calls:"1"}};return cpuCmpValues(n,[1,1],[true,true],n).slice(0,5).map(x=>String(x));})()`);
+  assert.deepEqual(scientific,["0.000001","0.000001","-2","100","100"]);
+  const zero = await evalJs(`(()=>{const root={a:{total_ns:"9"},b:{total_ns:"9"}}, n={a:{total_ns:"1"},b:{total_ns:"7"}};return cpuCmpValues(n,[2,2],[true,true],root).slice(3,5);})()`);
+  assert.deepEqual(zero,[null,null]);
+  const counterbalance = await evalJs(`(()=>{const root={a:{total_ns:"9"},b:{total_ns:"11"}},n={a:{total_ns:"1"},b:{total_ns:"7"}};return cpuCmpValues(n,[2,2],[true,true],root).slice(3,5);})()`);
+  assert.deepEqual(counterbalance,[300,300]);
+  await click('#cpuSwapCompare');
+  await check("swap keeps ranges with their captures",'document.querySelector("#cpuCompareSideA [data-frame-field=count]").value==="8" && document.querySelector("#cpuCompareSideB [data-frame-field=count]").value==="4" && !!document.querySelector(".cpu-compare-tree tr[data-row]")');
+  const swapped=await evalJs('[...document.querySelectorAll(".cpu-compare-tree tr[data-row] td")].slice(1,4).map(c=>c.innerText)');
+  if(original.slice(0,3).every(x=>x!=="—")) original.slice(0,3).forEach((x,i)=>assert.equal(+x+ +swapped[i],0));
+  await click('.cpu-compare-tree [data-sort="1"]');
+  await check("tree numeric column sortable",`document.querySelector('.cpu-compare-tree [data-sort="1"]').parentElement.getAttribute("aria-sort")==="ascending"`);
+  await click('#cpuCompareTabs [data-view=flame]');
+  await check("paired flame canvases",`!!document.querySelector("#cvCompareFlameA") && !!document.querySelector("#cvCompareFlameB")`);
+  await evalJs(`(()=>{let s=document.querySelector("#cpuCompareDirection");s.value="1";s.dispatchEvent(new Event("change"));})()`);
+  await check("inverted state can be selected",'STATE.raw.compareUi.inverted===true');
+  await click('#cpuCompareTabs [data-view=tree]');
+  await check("tree switches back without resetting direction",'!!document.querySelector(".cpu-compare-tree tr[data-row]") && document.querySelector("#cpuCompareDirection").value==="1"');
+  await click('.cpu-compare-tree tr[data-row="1"] td');
+  await check("selected marker gives paired line canvas",'!!document.querySelector("#cvCompareMarker")');
+  await evalJs(`(()=>{let c=document.querySelector("#cvCompareMarker"), b=c.getBoundingClientRect();c.dispatchEvent(new MouseEvent("contextmenu",{ bubbles:true,cancelable:true,clientX:b.left+45 }));})()`);
+  await check("right click offers both real frame targets",'document.querySelectorAll("#cpuCompareMarkerMenu button").length===2');
+  const targetFrame=await evalJs('+document.querySelector("#cpuCompareMarkerMenu button").innerText.split("#")[1]');
+  await shot("cpu-compare-tree.png");
+  await click('#cpuCompareMarkerMenu button');
+  await check("marker menu opens exact swapped capture and frame",`STATE.raw.view==="analyze" && STATE.raw.activeId===${js(b.artifact_id)} && STATE.raw.focusFrame===${targetFrame} && !!document.querySelector("#cvFrameTimeline")`);
+  await evalJs('returnCpu()');
+  await check("return restores comparison state",'STATE.raw.view==="compare" && !!document.querySelector("#cvCompareMarker") && document.querySelector("#cpuCompareDirection").value==="1" && document.querySelector("#cpuCompareSideA [data-frame-field=count]").value==="8"');
+  await click('#cpuCompareTabs [data-view=flame]');
+  await shot("cpu-compare-flame.png");
+  assert.deepEqual(errors,[]);
+  console.log('PASS no browser exceptions');
+} finally {
+  try { await fetch(new URL('/json/close/'+target.id,cdp)); } catch (_) {}
+  ws.close();
+}

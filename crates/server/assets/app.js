@@ -463,7 +463,7 @@ function cpuWorkspaceState() {
   return JSON.parse(JSON.stringify({ filters, excluded, page, baseline, trendFilters, trendExcluded, metric,
     artifact: STATE.raw.activeId, frames: STATE.raw.frameRange, compLeft: STATE.raw.compLeft,
     compRight: STATE.raw.compRight, compFramesA: STATE.raw.compFramesA, compFramesB: STATE.raw.compFramesB,
-    compShowUnchanged: STATE.raw.compShowUnchanged,
+    compShowUnchanged: STATE.raw.compShowUnchanged, compareUi: STATE.raw.compareUi, compareFocus: STATE.raw.compareFocus,
     flameMode: STATE.raw.flameMode, purpose: STATE.raw.navigationMetric || "", scrollY: window.scrollY }));
 }
 
@@ -492,7 +492,7 @@ function saveCpuRoute() {
   history.replaceState({ ...(history.state || {}), uprofCpu: { from: existing?.from || null, snapshot: cpuWorkspaceState() } }, "", cpuRouteUrl(STATE.raw.view));
 }
 
-async function navigateCpu(view, { id, frames = "", marker = "", metric = "" } = {}) {
+async function navigateCpu(view, { id, frames = "", marker = "", metric = "", focus = null } = {}) {
   saveCpuRoute();
   const from = STATE.raw.view;
   STATE.raw.view = view;
@@ -502,6 +502,7 @@ async function navigateCpu(view, { id, frames = "", marker = "", metric = "" } =
     STATE.raw.frameRange = frames;
     STATE.raw.flameSearch = marker;
     STATE.raw.navigationMetric = metric;
+    STATE.raw.compareFocus = focus;
   }
   hideTip();
   history.pushState({ uprofCpu: { from, snapshot: cpuWorkspaceState() } }, "", cpuRouteUrl(view));
@@ -526,7 +527,7 @@ function restoreCpuRoute(snapshot) {
   for (const name of ["filters", "excluded", "page", "baseline", "trendFilters", "trendExcluded", "metric"]) {
     if (snapshot[name] !== undefined) cpuNavigation[name] = snapshot[name];
   }
-  for (const name of ["compLeft", "compRight", "compFramesA", "compFramesB", "compShowUnchanged", "flameMode"]) {
+  for (const name of ["compLeft", "compRight", "compFramesA", "compFramesB", "compShowUnchanged", "flameMode", "compareUi", "compareFocus"]) {
     if (snapshot[name] !== undefined) STATE.raw[name] = snapshot[name];
   }
 }
@@ -743,7 +744,7 @@ function renderCpuList(body, keepMenu = "") {
   body.querySelectorAll("[data-cpu-compare]").forEach(el=>el.onclick=()=>{
     const id=el.dataset.cpuCompare, rs=STATE.raw;
     if (!baseline) { cpuNavigation.baseline=id; saveCpuRoute(); renderCpuList(body); return; }
-    Object.assign(rs,{compLeft:baseline.artifact_id,compRight:id,compFramesA:"",compFramesB:"",compShowUnchanged:false});
+    Object.assign(rs,{compLeft:baseline.artifact_id,compRight:id,compFramesA:"",compFramesB:"",compShowUnchanged:false,compareUi:null});
     navigateCpu("compare");
   });
   const clear=body.querySelector("#cpuClearBaseline");
@@ -975,6 +976,15 @@ async function renderRawAnalyzeView(container, artId) {
   const timeline=full.deep.distribution.timeline;
   const selected=cpuFrameSelection(timeline,rs.frameRange);
   if (rs.focusFrame!=null && !selected.some(p=>p.frame_index===rs.focusFrame)) rs.focusFrame=null;
+  const compareFocus=rs.compareFocus?.art===artId?rs.compareFocus:null;
+  if(compareFocus && timeline.some(p=>p.frame_index===compareFocus.frame)) {
+    rs.focusFrame=compareFocus.frame;
+    rs.focusMarker={id:compareFocus.id,thread:compareFocus.thread,calls:compareFocus.calls};
+    if(compareFocus.thread)rs.detailThread=compareFocus.thread;
+    if(compareFocus.id!=null)rs.markerSelection={id:compareFocus.id,thread:compareFocus.thread,name:compareFocus.name};
+    rs.flameMode="left_heavy";
+    rs.compareFocus=null;
+  }
   if (!threads.some(th=>th.id===rs.detailThread)) rs.detailThread=threads.find(th=>th.role==="main")?.id ?? null;
   const target=Number(budget?.target_fps)>0?Number(budget.target_fps):null;
   const reference=target?1000/target:null;
@@ -1404,101 +1414,352 @@ async function openCpuSandwich(ctx,marker,tid,markerId=null) {
   cpuInspectPanel(marker+" · "+t("查看上下游","Callers & callees"),`<div class="grid-equal">${tab(data.callers,t("调用方","Callers"))}${tab(data.callees,t("子调用","Callees"))}</div>`);
 }
 
+const cpuCompareCache=new Map();
+function cpuCompareScope(id, range, extras={}) {
+  const endpoint="/api/compare/cpu/scope?"+cpuDetailQuery(id,range,extras);
+  if(!extras.timeline)return apiGet(endpoint);
+  if(!cpuCompareCache.has(id)) {
+    if(cpuCompareCache.size>=6)cpuCompareCache.delete(cpuCompareCache.keys().next().value);
+    cpuCompareCache.set(id,apiGet(endpoint).catch(e=>{cpuCompareCache.delete(id);throw e;}));
+  }
+  return cpuCompareCache.get(id);
+}
+const cpuCmpEmpty="—";
+const cpuCmpNs=x=>BigInt(x?.total_ns||0);
+const cpuCmpCalls=x=>BigInt(x?.calls||0);
+const cpuCmpNumeric=(x,decimals=3,signed=false)=>x==null||!Number.isFinite(x)?cpuCmpEmpty:
+  ((x>0&&Number(x.toFixed(decimals))!==0&&signed?"+":"")+(Number(x.toFixed(decimals))===0 ? (0).toFixed(decimals) : x.toFixed(decimals)));
+function cpuCmpPairing(a,b,path=[]) {
+  const key=JSON.stringify(path);
+  const m=new Map();
+  for(const [which,root] of [["a",a],["b",b]])for(const n of root?.children||[]){
+    const step=JSON.stringify([n.name,n.category]);
+    let p=m.get(step);
+    if(!p)m.set(step,p={});
+    p[which]=n;
+  }
+  return {a,b,key,path,name:a?.name||b?.name||"Root",category:a?.category||b?.category||"Root",
+    children:[...m].map(([step,p])=>cpuCmpPairing(p.a,p.b,[...path,JSON.parse(step)]))};
+}
+// Compute the signed numerator before converting to a decimal; no early rounding
+// or precision loss when almost-equal nanosecond totals differ.
+function cpuCmpValues(node, counts, coverage, root) {
+  const [a,b]=[cpuCmpNs(node.a),cpuCmpNs(node.b)];
+  const [ca,cb]=[cpuCmpCalls(node.a),cpuCmpCalls(node.b)];
+  const [fa,fb]=counts.map(BigInt), both=coverage.every(Boolean)&&fa>0n&&fb>0n;
+  const dn=b-a, avgDiff=b*fa-a*fb;
+  const rootDn=cpuCmpNs(root.b)-cpuCmpNs(root.a), rootAvg=cpuCmpNs(root.b)*fa-cpuCmpNs(root.a)*fb;
+  const aMs=coverage[0]?Number(a)/1e6:null,bMs=coverage[1]?Number(b)/1e6:null;
+  return [
+    both?Number(dn)/1e6:null,
+    both?Number(avgDiff)/Number(fa*fb)/1e6:null,
+    both?cb-ca:null,
+    both&&rootDn!==0n?Number(dn)/Number(rootDn)*100:null,
+    both&&rootAvg!==0n?Number(avgDiff)/Number(rootAvg)*100:null,
+    aMs,bMs,
+    Number(fa),Number(fb),
+    coverage[0]?ca:null,coverage[1]?cb:null,
+    aMs==null||fa===0n?null:aMs/Number(fa),bMs==null||fb===0n?null:bMs/Number(fb),
+    aMs==null||ca===0n?null:aMs/Number(ca),bMs==null||cb===0n?null:bMs/Number(cb),
+  ];
+}
+
 async function renderRawCompareView(container) {
-  const rs = STATE.raw;
-  const rawArts = rs.artifacts.filter(a => a.blob_available);
-  if (!rawArts.length) {
-    container.innerHTML = `<div class="panel">${t("暂无可用于对比的 .raw 原始录制包。", "No .raw blobs available for comparison.")}</div>`;
-    return;
+  const rs=STATE.raw;
+  const pair=[rs.compLeft,rs.compRight];
+  const captures=pair.map(id=>rs.artifacts.find(a=>a.artifact_id===id&&a.blob_available));
+  if(!captures.every(Boolean)||pair[0]===pair[1]){
+    container.innerHTML=`<div class="panel">${t("请回到采集列表依次选择两份原始录制。","Select two distinct recordings from the capture list.")}</div>`;return;
   }
-  const left=rawArts.find(a=>a.artifact_id===rs.compLeft), right=rawArts.find(a=>a.artifact_id===rs.compRight);
-  if(!left || !right || left.artifact_id===right.artifact_id){
-    container.innerHTML=`<div class="panel">${t("请回到采集列表依次选择两份原始录制。","Select two distinct recordings from the capture list.")}</div>`;
-    return;
-  }
-  const records=getCpuRecords();
-  const leftRecord=records.find(a=>a.artifact_id===left.artifact_id);
-  const rightRecord=records.find(a=>a.artifact_id===right.artifact_id);
-  const same=["project","scene","platform","device_model"].every(k=>leftRecord?.[k]&&leftRecord[k]===rightRecord?.[k]);
+  const pairKey=JSON.stringify([...pair].sort());
+  if(rs.compareUi?.pair!==pairKey)rs.compareUi={pair:pairKey,view:"tree",role:"main",inverted:false,scale:"mean",sort:1,descending:true,expanded:{},selected:"",scroll:0,viewports:{},full:{}};
+  const ui=rs.compareUi;
+  const findRecord=id=>getCpuRecords().find(a=>a.artifact_id===id);
+  // Direct links can reach compare without first opening the list.
+  const [sourceA,sourceB]=await Promise.all([
+    ...pair.map(id=>cpuCompareScope(id,"",{timeline:"1"})),refreshCpuNavigation(),
+  ]);
+  if(!container.isConnected||rs.view!=="compare")return;
+  const sources=[sourceA,sourceB], records=pair.map(findRecord);
+  const colors=["#60a5fa","#fb923c"];
+  const sides=["A","B"];
+  let request=0, markerRequest=0, treeRoot=null, scopeResults=[], selectedRow=null;
+  let budgets=[]; const budgetCache=new Map();
+  let restoreScroll=ui.scroll;
+  const getRange=i=>i?rs.compFramesB:rs.compFramesA;
+  const setRange=(i,range)=>{if(i)rs.compFramesB=range;else rs.compFramesA=range;};
+  const threads=()=>sources.map(s=>s.threads.filter(th=>th.role===ui.role));
+  const chosenThreads=()=>threads().map(list=>list[0]||null);
+  const warningKeys=[["project",t("项目","project")],["platform",t("平台","platform")],["device_model",t("机型","device")],["scene",t("场景","scene")],["target_fps",t("预算目标 FPS","budget target FPS")]];
+  const differences=warningKeys.filter(([k])=>records[0]?.[k]!=null&&records[1]?.[k]!=null&&records[0][k]!==records[1][k]);
   container.innerHTML=`
     <div class="panel cpu-compare-head">
-      ${same?"":`<p class="cpu-compare-warning">${t("项目、平台、机型或场景不同或无法确认。这不是同条件回归结果。","Project, platform, device model, or scene differ or are unverified. Not a matched regression.")}</p>`}
-      <div class="chip-row" style="gap:10px">
-        <label>${t("基线 A","Baseline A")}: <strong>${esc(left.original_filename)}</strong> <input id="inpFramesA" placeholder="${t("全部帧","All frames")}" value="${esc(rs.compFramesA)}" style="width:100px" aria-label="${t("基线帧段","Baseline frames")}" /></label>
-        <button class="chip" id="cpuOpenA">${t("打开基线详情","Open baseline")}</button>
-        <label>${t("对照 B","Candidate B")}: <strong>${esc(right.original_filename)}</strong> <input id="inpFramesB" placeholder="${t("全部帧","All frames")}" value="${esc(rs.compFramesB)}" style="width:100px" aria-label="${t("对照帧段","Candidate frames")}" /></label>
-        <button class="chip" id="cpuOpenB">${t("打开对照详情","Open candidate")}</button>
-        <label><input type="checkbox" id="chkCpuUnch" ${rs.compShowUnchanged ? "checked" : ""} /> ${t("显示无变化项","Show unchanged")}</label>
-        <button class="btn btn-primary" id="cpuApplyCompare">${t("执行对比","Compare")}</button>
-        <button class="btn" id="cpuSwapCompare">⇄ ${t("交换基线与对照","Swap baseline and candidate")}</button>
-      </div>
+      <button class="btn" id="cpuSwapCompare">⇄ ${t("交换基线与对照","Swap baseline and candidate")}</button>
+      ${differences.length?`<p class="cpu-compare-warning">${t("采集条件不同：","Different capture conditions: ")}${esc(differences.map(([,label])=>label).join(" · "))}</p>`:""}
     </div>
-    <div id="rawCompBox"></div>`;
-  const update=()=>{
-    rs.compFramesA=container.querySelector("#inpFramesA").value.trim();
-    rs.compFramesB=container.querySelector("#inpFramesB").value.trim();
-    rs.compShowUnchanged=container.querySelector("#chkCpuUnch").checked;
-  };
-  container.querySelector("#cpuOpenA").onclick=()=>openCpuDetails(left.artifact_id,rs.compFramesA);
-  container.querySelector("#cpuOpenB").onclick=()=>openCpuDetails(right.artifact_id,rs.compFramesB);
-  const apply=()=>{update();saveCpuRoute();renderApp();};
-  container.querySelector("#cpuApplyCompare").onclick=apply;
-  container.querySelector("#chkCpuUnch").onchange=apply;
-  for(const id of ["inpFramesA","inpFramesB"]) container.querySelector("#"+id).onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();apply();}};
-  container.querySelector("#cpuSwapCompare").onclick=()=>{
-    update();
+    ${sides.map((side,i)=>`<section class="panel" id="cpuCompareSide${side}">
+      <div class="panel-hdr"><h3 class="panel-title" style="color:${colors[i]}">${i?t("对照 B","Candidate B"):t("基线 A","Baseline A")} · ${esc(captures[i].original_filename)}</h3>
+        <div class="chip-row">
+          <label>${t("开始帧","Start")} <input aria-label="${side} Start frame" data-frame-field="start" inputmode="numeric" size="7"></label>
+          <label>${t("结束帧","End")} <input aria-label="${side} End frame" data-frame-field="end" inputmode="numeric" size="7"></label>
+          <label>${t("帧数","Count")} <input aria-label="${side} Frame count" data-frame-field="count" inputmode="numeric" size="6"></label>
+          <button type="button" class="chip" data-restore>${t("全部帧","All frames")}</button>
+          <button type="button" class="chip" data-scale>${t("完整量程","Full scale")}</button>
+          <button type="button" class="chip" id="cpuOpen${side}">${t("打开详情","Open capture")}</button>
+          <span role="status" data-feedback></span>
+        </div>
+      </div>
+      <canvas id="cvCompareTimeline${side}" class="viz" height="135" aria-label="${side} frame timeline"></canvas>
+    </section>`).join("")}
+    <div id="rawCompBox"></div>
+    <div class="panel">
+      <div class="panel-hdr">
+        <div class="subtabs" id="cpuCompareTabs"><button data-view="tree">${t("调用树","TreeList")}</button><button data-view="flame">${t("火焰图","Flame")}</button></div>
+        <div class="chip-row">
+          <label>${t("线程","Thread")} <select id="cpuCompareThread"><option value="main">${t("主线程","Main thread")}</option><option value="render">${t("渲染线程","Render thread")}</option></select></label>
+          <label>${t("方向","Direction")} <select id="cpuCompareDirection"><option value="0">${t("正向","Forward")}</option><option value="1">${t("倒置","Inverted")}</option></select></label>
+          <label id="cpuCompareScaleLabel">${t("块宽","Width")} <select id="cpuCompareScale"><option value="mean">${t("每帧","Per frame")}</option><option value="total">${t("总量","Total")}</option></select></label>
+        </div>
+      </div>
+      <p class="sub" id="cpuCompareCoverage"></p>
+      <div id="cpuCompareCallView"></div>
+    </div>
+    <div class="panel" id="cpuCompareMarker"><h3 class="panel-title">${t("Marker 逐帧自身耗时","Marker self time per frame")}</h3>
+      <div id="cpuCompareMarkerPlot"></div></div>`;
+  const pick=id=>container.querySelector("#"+id);
+  pick("cpuSwapCompare").onclick=()=>{
     [rs.compLeft,rs.compRight]=[rs.compRight,rs.compLeft];
     [rs.compFramesA,rs.compFramesB]=[rs.compFramesB,rs.compFramesA];
-    saveCpuRoute(); renderApp();
+    saveCpuRoute();renderApp();
   };
-
-  const q = new URLSearchParams({ left: rs.compLeft, right: rs.compRight || rs.compLeft, unchanged: rs.compShowUnchanged ? "1" : "0" });
-  if (rs.compFramesA) q.set("frames_a", rs.compFramesA);
-  if (rs.compFramesB) q.set("frames_b", rs.compFramesB);
-  const cmp = await apiGet(`/api/compare/cpu?${q.toString()}`);
-
-  if (!container.isConnected || rs.view!=="compare") return;
-  const relative=(baseline,delta)=> baseline>0 ? ` · ${delta>=0?"+":""}${(delta*100/baseline).toFixed(1)}%` : "";
-  const deltaColor=(delta,higherIsBetter=false)=>Math.abs(delta)<1e-6?"#94a3b8":((delta>0)===higherIsBetter?"#22c55e":"#ef4444");
-  document.getElementById("rawCompBox").innerHTML = `
-    <div class="kpis">
-      <div class="kpi"><div class="lbl">Median Frame Δ</div><div class="val" style="color:${deltaColor(cmp.delta_median_ms)}">${cmp.delta_median_ms >= 0 ? '+' : ''}${cmp.delta_median_ms.toFixed(2)} ms</div><div class="sub">${cmp.left_distribution.median_ms.toFixed(2)} &rarr; ${cmp.right_distribution.median_ms.toFixed(2)} ms${relative(cmp.left_distribution.median_ms,cmp.delta_median_ms)}</div></div>
-      <div class="kpi"><div class="lbl">P95 Frame Δ</div><div class="val" style="color:${deltaColor(cmp.delta_p95_ms)}">${cmp.delta_p95_ms >= 0 ? '+' : ''}${cmp.delta_p95_ms.toFixed(2)} ms</div><div class="sub">${cmp.left_distribution.p95_ms.toFixed(2)} &rarr; ${cmp.right_distribution.p95_ms.toFixed(2)} ms${relative(cmp.left_distribution.p95_ms,cmp.delta_p95_ms)}</div></div>
-      <div class="kpi"><div class="lbl">Avg FPS Δ</div><div class="val" style="color:${deltaColor(cmp.delta_fps,true)}">${cmp.delta_fps >= 0 ? '+' : ''}${cmp.delta_fps.toFixed(1)} FPS</div><div class="sub">${cmp.left_distribution.avg_fps.toFixed(1)} &rarr; ${cmp.right_distribution.avg_fps.toFixed(1)} FPS${relative(cmp.left_distribution.avg_fps,cmp.delta_fps)} · 1% Low Δ: ${cmp.delta_low_1pct_fps >= 0 ? '+' : ''}${cmp.delta_low_1pct_fps.toFixed(1)} FPS</div></div>
-      <div class="kpi"><div class="lbl">GC.Alloc / Frame Δ</div><div class="val">${fmtSignedBytes(cmp.delta_gc_per_frame_bytes)}</div><div class="sub">${esc(cmp.left_label)} vs ${esc(cmp.right_label)}</div></div>
-    </div>
-    <div class="grid-2">
-      <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("双分布重叠直方图 (蓝=基准A, 橙=目标B)", "Dual Overlaid Frame Histogram (Blue=A, Orange=B)")}</h3><canvas id="cvDualHist" class="viz" height="240"></canvas></div>
-      <div class="panel">
-        <h3 class="panel-title" style="margin-bottom:8px">${t("红蓝差分火焰图 (红=变慢退化, 蓝=加速优化, 点击分支下钻, 点击叶子/双击溯源)", "Differential Flamegraph (Red=Slower, Blue=Faster, Click to zoom / Sandwich)")}</h3>
-        <div class="crumb-bar"><div id="diffFlameCrumbs"></div><div class="chip-row"><button class="chip" id="diffFlameSandwichBtn" style="display:none">🥪 ${t("溯源当前焦点", "Sandwich Focus")}</button><button class="btn" id="diffFlameReset">↺ Reset</button></div></div>
-        <div class="scroll-box" style="max-height:250px"><canvas id="cvDiffFlame" class="viz" height="210"></canvas></div>
-      </div>
-    </div>
-    <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">Marker Comparison Table (${cmp.marker_diffs.length})</h3>
-      <div class="scroll-box"><table class="data"><thead><tr><th>Marker</th><th>Status</th><th>Left Mean</th><th>Right Mean</th><th>Mean Δ</th><th>Self Mean Δ</th><th>Ratio</th><th>GC/f Δ</th></tr></thead><tbody>
-        ${cmp.marker_diffs.map(m => {
-          const col = deltaColor(m.diff_mean_ms);
-          return `<tr class="clickable" data-compare-marker="${esc(m.marker_name)}"><td><code class="cell-trunc" style="max-width:290px" title="${esc(m.marker_name)}">${esc(m.marker_name)}</code></td><td>${esc(m.status)}</td><td style="white-space:nowrap">${m.left_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap">${m.right_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap;color:${col};font-weight:700">${m.diff_mean_ms >= 0 ? '+' : ''}${m.diff_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap;color:${col}">${m.diff_self_mean_ms >= 0 ? '+' : ''}${m.diff_self_mean_ms.toFixed(3)} ms</td><td style="white-space:nowrap">${m.ratio.toFixed(2)}x</td><td style="white-space:nowrap">${m.diff_gc_per_frame !== 0 ? fmtSignedBytes(m.diff_gc_per_frame) : "-"}</td></tr>`;
-        }).join("") || `<tr><td colspan="8" style="text-align:center;color:#22c55e;padding:20px">${t("两段帧流无显著 Marker 差异（可勾选 Show Unchanged 查看全部）", "Zero marker differences")}</td></tr>`}
-      </tbody></table></div>
-    </div>`;
-  container.querySelectorAll("[data-compare-marker]").forEach(row => {
-    row.onclick=()=>openCpuDetails(rs.compRight,rs.compFramesB,row.dataset.compareMarker);
+  for(let i=0;i<2;i++){
+    const side=sides[i], el=pick("cpuCompareSide"+side);
+    const cv=pick("cvCompareTimeline"+side), id=pair[i], timeline=sources[i].timeline;
+    const ref=records[i]?.target_fps>0?1000/records[i].target_fps:null;
+    const inputs=[...el.querySelectorAll("[data-frame-field]")];
+    const edit=value=>{el.querySelector("[data-feedback]").textContent=value;};
+    const draw=()=>{
+      const range=getRange(i), selected=cpuFrameSelection(timeline,range);
+      if(!selected.length)edit(t("选区没有实际采集帧","No captured frames in this range"));
+      for(const [f,v] of [["start",selected[0]?.frame_index],["end",selected.at(-1)?.frame_index],["count",selected.length]])el.querySelector(`[data-frame-field=${f}]`).value=v??"";
+      const view={frameRange:range,focusFrame:null,
+        get detailViewport(){return ui.viewports[id];},set detailViewport(v){ui.viewports[id]=v;},
+        get fullTimelineScale(){return ui.full[id];}};
+      const ctx={timeline,selected,reference:ref,precision:3};
+      drawBrushableFrameTimeline(cv,ctx,view,apply);
+      const sb=el.querySelector("[data-scale]");sb.textContent=ui.full[id]?t("常用量程","Default scale"):t("完整量程","Full scale");
+    };
+    const apply=range=>{setRange(i,range);edit("");saveCpuRoute();draw();load();};
+    const ids=timeline.map(f=>f.frame_index);
+    for(const input of inputs)input.onkeydown=e=>{
+      if(e.key!=="Enter")return;
+      const selected=cpuFrameSelection(timeline,getRange(i)), lo=ids.indexOf(selected[0]?.frame_index), hi=ids.indexOf(selected.at(-1)?.frame_index);
+      const n=/^\d+$/.test(input.value.trim())?Number(input.value):NaN;
+      const next=cpuEditSelection(ids,Math.max(0,lo),hi<0?ids.length-1:hi,input.dataset.frameField,n);
+      if(!next){draw();edit(t("选区无效","Invalid captured frame range"));return;}
+      apply(`${next.start}..${next.end}`);
+    };
+    el.querySelector("[data-restore]").onclick=()=>apply("");
+    el.querySelector("[data-scale]").onclick=()=>{ui.full[id]=!ui.full[id];draw();saveCpuRoute();};
+    pick("cpuOpen"+side).onclick=()=>openCpuDetails(id,getRange(i));
+    draw();
+  }
+  const treeLabels=[t("总耗时 Δ (ms)","Total Δ (ms)"),t("均帧 Δ (ms)","Per-frame Δ (ms)"),"Count Δ",
+    t("总耗时差 %","Total Δ %"),t("均帧差 %","Per-frame Δ %"),"A Total (ms)","B Total (ms)",
+    "A Frames","B Frames","A Count","B Count","A ms/frame","B ms/frame","A ms/call","B ms/call"];
+  const formatCell=(n,i)=>n==null?cpuCmpEmpty:typeof n==="bigint"?((i===2&&n>0n?"+":"")+n.toString()):
+    cpuCmpNumeric(n,[7,8].includes(i)?0:i===3||i===4?2:3,i<5)+([3,4].includes(i)?"%":"");
+  const threadSelect=pick("cpuCompareThread"), direction=pick("cpuCompareDirection"), scale=pick("cpuCompareScale");
+  threadSelect.value=ui.role;direction.value=ui.inverted?"1":"0";scale.value=ui.scale;
+  threadSelect.querySelector('option[value="render"]').disabled=!sources.some(s=>s.threads.some(th=>th.role==="render"));
+  if(threadSelect.selectedOptions[0]?.disabled){ui.role="main";threadSelect.value="main";}
+  threadSelect.onchange=()=>{ui.role=threadSelect.value;ui.selected="";ui.expanded={};load();};
+  direction.onchange=()=>{ui.inverted=direction.value==="1";ui.selected="";ui.expanded={};load();};
+  scale.onchange=()=>{ui.scale=scale.value;drawCallView();saveCpuRoute();};
+  pick("cpuCompareTabs").querySelectorAll("button").forEach(el=>el.onclick=()=>{
+    ui.view=el.dataset.view;restoreScroll=ui.scroll;drawCallView();saveCpuRoute();
   });
-  drawDualHistogram(document.getElementById("cvDualHist"), cmp.overlaid_histogram);
-  mountInteractiveFlameCanvas(
-    document.getElementById("cvDiffFlame"),
-    cmp.diff_flamegraph,
-    true,
-    document.getElementById("diffFlameCrumbs"),
-    document.getElementById("diffFlameReset"),
-    null,
-    node => {
-      if (!node || !node.name || /^\[.*\]$/.test(node.name) || node.name.startsWith("Diff") || node.name.startsWith("All ")) return;
-      openCpuDetails(rs.compRight,rs.compFramesB,node.name);
+
+  function buildMetrics(){
+    const rows=[["health",t("健康分","Health score")],["fps","FPS"],["mean_ms",t("平均帧耗时 (ms)","Mean frame (ms)")],["median_ms","Median (ms)"],["p95_ms","P95 (ms)"],
+      ["low_fps","1% Low FPS"],["jank","Jank"],["big_jank","Big Jank"],["gc_per_frame","GC.Alloc (B/frame)"]];
+    pick("rawCompBox").innerHTML=`<div class="kpis">${rows.map(([k,title])=>{
+      const [a,b]=scopeResults.map((s,i)=>k==="health"?budgets[i]?.health?.score??null:s.frames?s.stats[k]:null), d=a==null||b==null?null:b-a, p=["jank","big_jank"].includes(k)?0:3;
+      return `<div class="kpi"><div class="lbl">${esc(title)}</div><div class="val">${cpuCmpNumeric(d,p,true)}</div>
+        <div class="sub">A ${cpuCmpNumeric(a,p)} · B ${cpuCmpNumeric(b,p)}</div></div>`;
+    }).join("")}</div>`;
+  }
+  function drawCallView(){
+    const box=pick("cpuCompareCallView");if(!box||!treeRoot)return;
+    pick("cpuCompareScaleLabel").hidden=ui.view!=="flame";
+    pick("cpuCompareTabs").querySelectorAll("button").forEach(b=>b.classList.toggle("active",b.dataset.view===ui.view));
+    const counts=scopeResults.map(s=>s.frames), coverage=scopeResults.map(s=>!!s.tree&&s.thread_frames===s.frames);
+    if(!treeRoot.children.length){box.textContent=t("所选线程没有可画的样本。","No samples on the selected thread.");return;}
+    const get=n=>cpuCmpValues(n,counts,coverage,treeRoot);
+    const choose=n=>{if(n.path.length){ui.selected=n.key;selectedRow=n;saveCpuRoute();loadMarker();}};
+    if(ui.view==="flame"){
+      box.innerHTML=sides.map((side,i)=>`<div class="cpu-compare-flame"><strong style="color:${colors[i]}">${side}</strong>
+        <div class="scroll-box" style="max-height:290px"><canvas class="viz" id="cvCompareFlame${side}" height="210"></canvas></div></div>`).join("");
+      const weight=(n,i)=>{
+        const base=Number(cpuCmpNs(i?n.b:n.a))/1e6;
+        return ui.scale==="total"?base:counts[i]>0?base/counts[i]:0;
+      };
+      const max=Math.max(weight(treeRoot,0),weight(treeRoot,1));
+      sides.forEach((side,i)=>mountCpuCompareFlame(pick("cvCompareFlame"+side),treeRoot,n=>weight(n,i),max,colors[i],choose));
+      return;
     }
-  );
+    const sortValue=n=>ui.sort<0?n.name:get(n)[ui.sort];
+    const compare=(a,b)=>{
+      const x=sortValue(a),y=sortValue(b);
+      if(x==null||y==null)return x==null?(y==null?0:1):-1;
+      const sign=typeof x==="string"?x.localeCompare(y):x<y?-1:x>y?1:0;
+      return (ui.descending?-sign:sign)||a.key.localeCompare(b.key);
+    };
+    const flat=[];
+    const visit=(n,depth)=>{flat.push({n,depth});if(!depth||ui.expanded[n.key])[...n.children].sort(compare).forEach(c=>visit(c,depth+1));};
+    visit(treeRoot,0);
+    const label=(title,i)=>`<th aria-sort="${ui.sort===i?(ui.descending?"descending":"ascending"):"none"}"><button type="button" class="chip" data-sort="${i}">${esc(title)}${ui.sort===i?(ui.descending?" ↓":" ↑"):""}</button></th>`;
+    box.innerHTML=`<div class="scroll-box cpu-compare-tree"><table class="data"><thead><tr>${label("Marker",-1)}${treeLabels.map(label).join("")}</tr></thead><tbody></tbody></table></div>`;
+    const sc=box.firstElementChild, body=sc.querySelector("tbody"), ncols=treeLabels.length+1, h=32;
+    const renderRows=()=>{
+      const start=Math.min(flat.length,Math.max(0,Math.floor(sc.scrollTop/h)-10)), end=Math.min(flat.length,start+Math.ceil(sc.clientHeight/h)+22);
+      const spacer=n=>n>0?`<tr aria-hidden="true" class="cpu-compare-spacer"><td colspan="${ncols}" style="height:${n*h}px"></td></tr>`:"";
+      body.innerHTML=spacer(start)+flat.slice(start,end).map(({n,depth},i)=>`<tr data-row="${start+i}" class="clickable ${ui.selected===n.key?"selected-row":""}">
+          <td style="padding-left:${8+depth*13}px"><span>${n.children.length&&depth?`<button type="button" class="chip" data-branch aria-expanded="${!!ui.expanded[n.key]}">${ui.expanded[n.key]?"▾":"▸"}</button>`:""} ${esc(n.name)}</span></td>
+          ${get(n).map((v,j)=>`<td>${formatCell(v,j)}</td>`).join("")}
+        </tr>`).join("")+spacer(flat.length-end);
+    };
+    sc.scrollTop=restoreScroll||0;
+    sc.onscroll=()=>{ui.scroll=sc.scrollTop;renderRows();};
+    body.onclick=e=>{
+      const row=e.target.closest("tr[data-row]");if(!row)return;
+      const n=flat[row.dataset.row].n;
+      if(e.target.closest("[data-branch]")){
+        ui.expanded[n.key]=!ui.expanded[n.key];restoreScroll=sc.scrollTop;drawCallView();saveCpuRoute();
+      }else{choose(n);renderRows();}
+    };
+    sc.querySelectorAll("[data-sort]").forEach(btn=>btn.onclick=()=>{
+      const col=+btn.dataset.sort;ui.descending=col===ui.sort?!ui.descending:col!==-1;ui.sort=col;
+      restoreScroll=0;ui.scroll=0;drawCallView();saveCpuRoute();
+    });
+    renderRows();
+  }
+  function querySide(i,extra={}){
+    const thread=chosenThreads()[i];
+    return cpuCompareScope(pair[i],getRange(i),{...(thread?{tid:thread.id}:{}),inverted:ui.inverted?"1":"0",...extra});
+  }
+  function budgetSide(i){
+    const key="/api/cpu/budget?"+cpuDetailQuery(pair[i],getRange(i));
+    if(!budgetCache.has(key)){
+      if(budgetCache.size>=16)budgetCache.delete(budgetCache.keys().next().value);
+      budgetCache.set(key,apiGet(key).catch(()=>null));
+    }
+    return budgetCache.get(key);
+  }
+  async function load(){
+    const token=++request;
+    markerRequest++;
+    try {
+      const [results,computedBudgets]=await Promise.all([Promise.all(sides.map((_,i)=>querySide(i))),Promise.all(sides.map((_,i)=>budgetSide(i)))]);
+      if(token!==request||!container.isConnected)return;
+      scopeResults=results;budgets=computedBudgets;treeRoot=cpuCmpPairing(results[0].tree,results[1].tree);
+      const selected=ui.selected;
+      const find=n=>n.key===selected?n:n.children.map(find).find(Boolean);
+      selectedRow=selected?find(treeRoot):null;
+      pick("cpuCompareCoverage").textContent=results.map((s,i)=>`${sides[i]}: ${chosenThreads()[i]?.name||t("未采到该线程","Thread unavailable")} · ${s.frames} ${t("帧","frames")}${s.thread_frames!==s.frames&&s.tree?` (${s.thread_frames} ${t("帧含该线程","with this thread")})`:""}`).join(" · ");
+      buildMetrics();drawCallView();loadMarker();
+    }catch(e){if(token===request&&container.isConnected)pick("rawCompBox").textContent=e.message;}
+  }
+  async function loadMarker(){
+    const box=pick("cpuCompareMarkerPlot"), row=selectedRow, ep=++markerRequest, th=chosenThreads();
+    if(!row?.path.length){box.textContent=t("在调用树或火焰图中选择 Marker。","Select a marker in the tree or flame.");return;}
+    const [name,category]=row.path[ui.inverted?0:row.path.length-1];
+    try{
+      const plots=await Promise.all(sides.map((_,i)=>th[i]?querySide(i,{marker_name:name,category_name:category}):Promise.resolve({points:cpuFrameSelection(sources[i].timeline,getRange(i)).map(p=>({frame_index:p.frame_index,self_ms:null}))})));
+      if(ep!==markerRequest||!box.isConnected)return;
+      box.innerHTML=`<p><strong>${esc(name)}</strong> · ${t("横轴为选区内帧序号，右键打开实际帧","X-axis: frame position in selection. Right-click to open a recorded frame.")}</p>${plots.map(({points},i)=>{
+        const known=points.filter(p=>p.self_ms!=null), vals=known.map(p=>p.self_ms), avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null;
+        return `<div class="sub" style="color:${colors[i]}">${sides[i]} · ${t("平均","Mean")} ${cpuCmpNumeric(avg)} ms · ${t("峰值","Peak")} ${cpuCmpNumeric(vals.length?vals.reduce((a,b)=>Math.max(a,b),0):null)} ms · ${known.length}/${points.length} ${t("帧","frames")}</div>`;
+      }).join("")}<canvas id="cvCompareMarker" class="viz" height="185"></canvas><div id="cpuCompareMarkerMenu" class="chip-row" role="group"></div>`;
+      mountCpuCompareMarker(pick("cvCompareMarker"),plots.map(p=>p.points),colors,(points)=>{
+        const menu=pick("cpuCompareMarkerMenu");menu.replaceChildren();
+        points.forEach((p,i)=>{
+          if(!p)return;
+          const btn=document.createElement("button");btn.className="chip";btn.textContent=`${t("打开","Open")} ${sides[i]} · #${p.frame_index}`;
+          btn.onclick=()=>navigateCpu("analyze",{id:pair[i],frames:getRange(i),marker:name,
+            focus:{art:pair[i],frame:p.frame_index,thread:th[i]?.id||null,id:p.marker_id??null,name,calls:p.calls??null}});
+          menu.append(btn);
+        });
+        menu.querySelector("button")?.focus();
+      });
+    }catch(e){if(ep===markerRequest&&box.isConnected)box.textContent=e.message;}
+  }
+  await load();
+}
+
+function mountCpuCompareFlame(cv,root,weight,maximum,color,choose){
+  const hits=[];
+  function render(){
+    hits.length=0;const {ctx,w,h}=setupHiDpiCanvas(cv);
+    const rows=20, scale=Math.max(0,w-10)/(maximum||1);
+    ctx.clearRect(0,0,w,h);
+    function visit(n,x,depth){
+      const width=weight(n)*scale;
+      if(width<.25)return x+width;
+      const y=depth*rows;
+      const opacity=depth%2===0?.68:.40;
+      ctx.fillStyle=color;ctx.globalAlpha=opacity;ctx.fillRect(x,y,Math.max(0,width-1),rows-1);ctx.globalAlpha=1;
+      ctx.save();ctx.beginPath();ctx.rect(x,y,width,rows);ctx.clip();ctx.fillStyle="#fff";
+      ctx.font="12px system-ui";ctx.fillText(n.name,x+4,y+14);ctx.restore();
+      hits.push({x,y,w:width,n});
+      let next=x;
+      for(const child of [...n.children].sort((a,b)=>weight(b)-weight(a)||a.key.localeCompare(b.key)))next=visit(child,next,depth+1);
+      return x+width;
+    }
+    if(maximum>0)visit(root,4,0);
+  }
+  const height=n=>1+n.children.reduce((m,c)=>Math.max(m,weight(c)>0?height(c):0),0);
+  cv.height=Math.max(42,height(root)*20);
+  cv.onclick=e=>{const b=cv.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
+    const hit=hits.find(h=>x>=h.x&&x<h.x+h.w&&y>=h.y&&y<h.y+20);
+    if(hit)choose(hit.n);
+  };
+  cv.onmousemove=e=>{const b=cv.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
+    const hit=hits.find(h=>x>=h.x&&x<h.x+h.w&&y>=h.y&&y<h.y+20);
+    if(hit)showTip(e,`${hit.n.name} · ${cpuCmpNumeric(weight(hit.n))} ms`);else hideTip();
+  };
+  cv.onmouseleave=hideTip;render();window.__canvasRedraws.push(()=>{if(cv.isConnected)render();});
+}
+
+function mountCpuCompareMarker(cv,series,colors,openMenu){
+  const l=45,r=14,tpad=12,bpad=22;
+  const n=Math.max(1,...series.map(s=>s.length));
+  const ceiling=series.reduce((m,s)=>s.reduce((x,p)=>Math.max(x,p.self_ms||0),m),.001);
+  let width=0, cursor=null;
+  function render(){
+    const {ctx,w,h}=setupHiDpiCanvas(cv);width=w;
+    const x=i=>l+(w-l-r)*(n===1?.5:i/(n-1)), y=v=>tpad+(h-tpad-bpad)*(1-v/ceiling);
+    ctx.clearRect(0,0,w,h);ctx.fillStyle="#94a3b8";ctx.font="11px sans-serif";
+    ctx.fillText(ceiling.toFixed(3),2,tpad+4);ctx.fillText("0",30,h-bpad);ctx.fillText("1",l,h-5);if(n>1)ctx.fillText(String(n),w-r-20,h-5);
+    series.forEach((points,i)=>{
+      ctx.strokeStyle=colors[i];ctx.fillStyle=colors[i];ctx.lineWidth=2;ctx.beginPath();let prev=false;
+      points.forEach((p,j)=>{if(p.self_ms==null){prev=false;return;}if(prev)ctx.lineTo(x(j),y(p.self_ms));else ctx.moveTo(x(j),y(p.self_ms));prev=true;});ctx.stroke();
+      if(points.length===1&&points[0].self_ms!=null){ctx.beginPath();ctx.arc(x(0),y(points[0].self_ms),3,0,Math.PI*2);ctx.fill();}
+    });
+    if(cursor!=null){
+      ctx.strokeStyle="#94a3b8";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x(cursor),tpad);ctx.lineTo(x(cursor),h-bpad);ctx.stroke();
+      series.forEach((s,i)=>{const p=s[cursor];if(p?.self_ms!=null){ctx.fillStyle=colors[i];ctx.beginPath();ctx.arc(x(cursor),y(p.self_ms),4,0,Math.PI*2);ctx.fill();}});
+    }
+  }
+  const index=e=>Math.max(0,Math.min(n-1,Math.round((e.clientX-cv.getBoundingClientRect().left-l)/Math.max(1,width-l-r)*(n-1))));
+  cv.onmousemove=e=>{
+    cursor=index(e);render();
+    const points=series.map(s=>s[cursor]);const label=points.map((p,i)=>p?`${i?"B":"A"} · #${p.frame_index} · ${cpuCmpNumeric(p.self_ms)} ms`:"").filter(Boolean).join("\n");
+    if(label)showTip(e,label);
+  };
+  cv.onmouseleave=()=>{cursor=null;hideTip();render();};
+  cv.oncontextmenu=e=>{e.preventDefault();const j=index(e);openMenu(series.map(s=>s[j]));};
+  render();window.__canvasRedraws.push(()=>{if(cv.isConnected)render();});
 }
 
 // ============================================================================
@@ -3808,9 +4069,9 @@ function cpuZoomWindow(count,first,span,next,ratio) {
   else at=Math.round(first+ratio*(span-next));
   return {first:Math.max(0,Math.min(count-next,at)),span:next};
 }
-function drawBrushableFrameTimeline(cv, detail) {
+function drawBrushableFrameTimeline(cv, detail, rs=STATE.raw, onRange=setRawFrameRange) {
   if(!cv||!detail.timeline.length)return;
-  const rs=STATE.raw, timeline=detail.timeline, count=timeline.length;
+  const timeline=detail.timeline, count=timeline.length;
   const selected=detail.selected, selectedLo=selected[0]?.frame_index,selectedHi=selected.at(-1)?.frame_index;
   const L=45,R=14,T=13,B=21;
   let width=1, first=rs.detailViewport?.first||0, span=Math.min(count,rs.detailViewport?.span||count);
@@ -3862,13 +4123,14 @@ function drawBrushableFrameTimeline(cv, detail) {
   const finish=()=>{
     if(start==null)return;
     const a=timeline[Math.min(start,end)].frame_index,b=timeline[Math.max(start,end)].frame_index;
-    start=end=null;hideTip();setRawFrameRange(`${a}..${b}`);
+    start=end=null;hideTip();onRange(`${a}..${b}`);
   };
   cv.onpointerdown=ev=>{if(ev.button!==0)return;start=end=pos(ev);cv.setPointerCapture?.(ev.pointerId);render();};
   cv.onpointermove=ev=>{
     const i=pos(ev),p=timeline[i];
-    const delta=detail.reference==null?"":` · ${p.frame_ms>detail.reference?"+":""}${(p.frame_ms-detail.reference).toFixed(2)} ms vs target`;
-    showTip(ev,`#${p.frame_index} · ${p.frame_ms.toFixed(2)} ms${delta}`);
+    const digits=detail.precision??2;
+    const delta=detail.reference==null?"":` · ${p.frame_ms>detail.reference?"+":""}${(p.frame_ms-detail.reference).toFixed(digits)} ms vs target`;
+    showTip(ev,`#${p.frame_index} · ${p.frame_ms.toFixed(digits)} ms${delta}`);
     if(start!=null){end=i;render();}
   };
   cv.onpointerup=ev=>{if(start!=null){end=pos(ev);finish();}};
@@ -3891,7 +4153,12 @@ function drawBrushableFrameTimeline(cv, detail) {
     rs.detailViewport={first,span};
   };
   detail.redrawTimeline=render;
-  render();window.__canvasRedraws.push(()=>{if(cv.isConnected)render();});
+  render();
+  cv.cpuTimelinePaint=render;
+  if(!cv.cpuTimelineRedrawBound){
+    cv.cpuTimelineRedrawBound=true;
+    window.__canvasRedraws.push(()=>{if(cv.isConnected)cv.cpuTimelinePaint();});
+  }
 }
 
 function drawHistogramAndBoxPlot(cv, d) {

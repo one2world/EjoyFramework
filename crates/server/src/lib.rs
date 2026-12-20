@@ -1,4 +1,5 @@
 mod cpu_budget_api;
+mod cpu_compare_api;
 mod omem_workbench_api;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -1455,6 +1456,8 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         }
 
         // ---------------- Phase ② Multi-Dimensional Compare Endpoints ----------------
+        ("GET", "/api/compare/cpu/scope") => json_ok(&cpu_compare_api::scope(state, &req.query)?),
+
         ("GET", "/api/compare/cpu") => {
             let left_id = req.query.get("left").ok_or_else(|| anyhow!("Missing ?left="))?;
             let right_id = req

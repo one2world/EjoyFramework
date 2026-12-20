@@ -693,6 +693,27 @@ mod tests {
     }
 
     #[test]
+    fn compare_paths_are_exact_and_marker_zeros_require_observed_coverage() {
+        let mut s = fixture();
+        let f = filter();
+        let a = exact_compare_tree(&s,&f,MAIN,false);
+        let inv = exact_compare_tree(&s,&f,MAIN,true);
+        assert_eq!(a.total_ns, "13000000");
+        assert_eq!(inv.total_ns, a.total_ns);
+        assert_eq!(exact_compare_tree(&s,&f,RENDER,false).total_ns, "20000000");
+        let cat = marker_meta(&s,1).1;
+        let pts = compare_marker_series(&s,&CpuQueryFilter::default(),MAIN,"A",&cat);
+        assert_eq!(pts[0].point.self_ms, Some(7.0));
+        assert_eq!(pts[0].marker_id, Some(1));
+        assert_eq!(pts[1].point.self_ms, Some(0.0));
+        assert_eq!(pts[2].point.self_ms, None);
+        let sample = &mut s.frames[0].threads.get_mut(&MAIN).unwrap().samples[0];
+        sample.duration_ns = (1u64 << 53) + 11;
+        let widened = exact_compare_tree(&s,&f,MAIN,false);
+        assert_eq!(widened.total_ns.parse::<u128>().unwrap(), (1u128<<53) + 11_000_011);
+    }
+
+    #[test]
     fn metadata_selection_scopes_to_exact_path_and_render_instance_identity() {
         let s = fixture();
         let f = filter();
@@ -729,4 +750,109 @@ mod tests {
         let missing = CpuQueryFilter { frame_start: Some(1), frame_end: Some(1), ..Default::default() };
         assert!(detail_marker_series(&s, &missing, MAIN, 1).is_empty());
     }
+}
+
+/// Comparison-specific aggregates retain integer nanoseconds in the JSON wire format.
+#[derive(Default)]
+struct ExactTrie {
+    own_ns: u128,
+    attributed_ns: u128,
+    calls: u128,
+    marker_ids: BTreeSet<u32>,
+    children: BTreeMap<(String, String), ExactTrie>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ExactCompareNode {
+    name: String,
+    category: String,
+    total_ns: String,
+    calls: String,
+    marker_ids: Vec<u32>,
+    children: Vec<ExactCompareNode>,
+}
+
+fn exact_nodes(source: BTreeMap<(String, String), ExactTrie>) -> (Vec<ExactCompareNode>, u128) {
+    let mut sum = 0;
+    let children = source.into_iter().map(|((name, category), n)| {
+        let (children, child_ns) = exact_nodes(n.children);
+        let total = n.own_ns + n.attributed_ns + child_ns;
+        sum += total;
+        ExactCompareNode { name, category, total_ns: total.to_string(), calls: n.calls.to_string(), marker_ids: n.marker_ids.into_iter().collect(), children }
+    }).collect();
+    (children, sum)
+}
+
+/// Reuse the detail view’s observed call paths, but canonically key them by name and
+/// category across independent captures. Marker IDs are only valid in their own RAW.
+pub fn exact_compare_tree(s: &CpuProfileSession, filter: &CpuQueryFilter, tid: u64, inverted: bool) -> ExactCompareNode {
+    let mut roots = BTreeMap::new();
+    let mut calls = 0u128;
+    let mut names = FxHashMap::default();
+    with_thread_paths(s, filter, tid, |_, _, path, sample| {
+        let own = u128::from(sample.self_ns());
+        calls += 1;
+        let cap = path.len().min(128);
+        let mut cursor = &mut roots;
+        for level in 0..cap {
+            let id = if inverted { path[path.len() - 1 - level] } else { path[level] };
+            let key = names.entry(id).or_insert_with(|| {
+                let (name, category, _, _) = marker_meta(s, id);
+                (name.to_owned(), category)
+            });
+            let n: &mut ExactTrie = cursor.entry(key.clone()).or_default();
+            if inverted {
+                n.calls += 1;
+                n.marker_ids.insert(sample.marker_id);
+            }
+            if level + 1 == cap {
+                if inverted || path.len() > cap {
+                    n.attributed_ns += own;
+                } else {
+                    n.calls += 1;
+                    n.marker_ids.insert(sample.marker_id);
+                    n.own_ns += own;
+                }
+            }
+            cursor = &mut n.children;
+        }
+    });
+    let (children, total) = exact_nodes(roots);
+    ExactCompareNode { name: "Root".into(), category: "Root".into(), total_ns: total.to_string(),
+        calls: calls.to_string(), marker_ids: Vec::new(), children }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompareMarkerFramePoint {
+    #[serde(flatten)]
+    point: MarkerFramePoint,
+    marker_id: Option<u32>,
+}
+
+pub fn compare_marker_series(
+    session: &CpuProfileSession, filter: &CpuQueryFilter, tid: u64, name: &str, category: &str,
+) -> Vec<CompareMarkerFramePoint> {
+    let ids: BTreeSet<_> = session.markers.values().filter(|m| {
+        let (n, c, _, _) = marker_meta(session, m.id);
+        n == name && c == category
+    }).map(|m| m.id).collect();
+    exact_frames(session, filter).map(|frame| {
+        let mut point = MarkerFramePoint { frame_index: frame.frame_index, self_ms: None, total_ms: None, calls: None };
+        let mut marker_id = None;
+        if let Some(slice) = frame.threads.get(&tid) {
+            let (mut own, mut total, mut calls) = (0u128, 0u128, 0);
+            for sample in slice.samples.iter().filter(|sample| ids.contains(&sample.marker_id)) {
+                own += u128::from(sample.self_ns());
+                total += u128::from(sample.duration_ns);
+                calls += 1;
+                marker_id = Some(marker_id.map_or(sample.marker_id, |id: u32| id.min(sample.marker_id)));
+            }
+            if calls > 0 || (slice.start_ns.is_some() && slice.end_ns.is_some()) {
+                point.self_ms = Some(own as f64 / 1_000_000.0);
+                point.total_ms = Some(total as f64 / 1_000_000.0);
+                point.calls = Some(calls);
+            }
+        }
+        CompareMarkerFramePoint { point, marker_id }
+    }).collect()
 }

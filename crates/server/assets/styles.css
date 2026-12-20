@@ -320,3 +320,13 @@ code { background: #090e1a; padding: 2px 5px; border-radius: 4px; color: #7dd3fc
 .cpu-marker-stat dd:not(.cpu-marker-caption) {font-weight:700}
 
 .cpu-flame-help {color:var(--muted);font-size:11px}
+
+.cpu-compare-tree { max-height: 440px; overflow: auto; }
+.cpu-compare-tree table { width: max-content; min-width: 100%; }
+.cpu-compare-tree thead { position: sticky; top: 0; z-index: 2; background: var(--panel, #10192c); }
+.cpu-compare-tree tbody tr:not(.cpu-compare-spacer) { height: 32px; }
+.cpu-compare-tree tbody tr td { padding-block: 0; white-space: nowrap; }
+.cpu-compare-tree tbody .cpu-compare-spacer td { padding: 0; border: 0; line-height: 0; }
+.cpu-compare-tree td:first-child span { display: inline-block; max-width: 52vw; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.cpu-compare-tree td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.cpu-compare-flame { margin-block: 6px; }
