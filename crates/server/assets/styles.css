@@ -330,3 +330,65 @@ code { background: #090e1a; padding: 2px 5px; border-radius: 4px; color: #7dd3fc
 .cpu-compare-tree td:first-child span { display: inline-block; max-width: 52vw; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .cpu-compare-tree td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
 .cpu-compare-flame { margin-block: 6px; }
+/* Object Memory capture explorer */
+.om-route{align-items:center}
+.om-panel{margin-bottom:14px}
+.om-facets{position:relative;margin:6px 0 14px;flex-wrap:wrap}
+.om-facets details{position:relative}
+.om-facets summary,#omBudgetDetails summary{cursor:pointer;font-weight:650}
+.om-facets summary{padding:5px 8px;border:1px solid var(--line,#314058);border-radius:6px}
+.om-facet-options{position:absolute;z-index:4;top:100%;left:0;min-width:180px;max-width:420px;max-height:240px;overflow:auto;padding:8px;background:#141d2e;border:1px solid #314058;border-radius:7px;box-shadow:0 7px 15px #0006}
+.om-facet-options label{display:block;padding:3px 0;white-space:nowrap}
+.om-context{display:block;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.om-kpis .kpi{min-width:132px}
+.om-card-matrix{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.om-card-matrix span{display:flex;flex-direction:column;color:var(--muted);font-size:12px}
+.om-card-matrix b{color:var(--text,#e2e8f0);font-variant-numeric:tabular-nums}
+.om-capture-head p{margin:4px 0;color:var(--muted)}
+.om-split{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(260px,1fr);gap:12px;align-items:start}
+.om-split.is-collapsed{grid-template-columns:minmax(0,1fr) 45px}
+.om-inspector{position:sticky;top:64px;min-width:0}
+.om-split.is-collapsed .om-inspector{padding:6px}
+.om-split.is-collapsed .om-inspector h3{display:none}
+.om-split.is-collapsed .om-inspector .panel-hdr{margin:0}
+.om-lens{min-width:0}
+.om-lens .panel-hdr{flex-wrap:wrap}
+.om-virtual{position:relative;height:min(550px,60vh);overflow:auto;contain:layout style;outline-offset:2px;border:1px solid var(--line,#303d54);border-radius:7px}
+.om-self-virtual{height:220px}
+.om-table{width:max-content;min-width:100%}
+.om-table-row{display:grid;grid-template-columns:var(--om-cols);min-height:34px}
+.om-table-row>[role="cell"],.om-table-row>[role="columnheader"]{padding:4px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;border-bottom:1px solid var(--line,#303d54);font-variant-numeric:tabular-nums;line-height:24px}
+.om-table-head{position:sticky;z-index:2;top:0;background:#172239}
+.om-table-head button,.om-link,.om-toggle{border:0;background:none;color:inherit;padding:0;text-align:left;white-space:nowrap;cursor:pointer;font:inherit;max-width:100%}
+.om-table-head button{font-weight:700}
+.om-table-head [aria-sort]{color:#73d6fb}
+.om-link{overflow:hidden;text-overflow:ellipsis;display:block;width:100%}
+.om-link:focus-visible,.om-toggle:focus-visible,.om-table-head button:focus-visible{outline:2px solid #73d6fb;outline-offset:-2px}
+.om-toggle{flex:0 0 19px;text-align:center;color:#82d5fd}
+.om-tree-label{display:flex;min-width:0;align-items:center}
+.om-window-row{position:absolute;left:0;right:0;height:34px;background:rgba(120,154,195,.04)}
+.om-window-row:nth-child(even){background:rgba(120,154,195,.08)}
+.om-window-row:hover{background:rgba(96,165,250,.14)}
+.om-window-row.selected-row{background:rgba(52,211,153,.17)}
+.om-table-sizer{position:relative}
+.om-empty{color:var(--muted);padding:3px 8px}
+#omSelfPane{margin-top:10px}
+.om-inspect-scroll{max-height:210px}
+.om-inspect-edges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.om-chain{border-bottom:1px dashed var(--line,#303d54);padding:4px 0}
+.om-plot{padding:8px 10px;margin:10px 0;border:1px solid var(--line,#303d54);border-radius:7px}
+.om-plot h4{margin:4px 0}
+.om-plot svg{display:block;width:100%;max-height:225px;overflow:visible}
+.om-plot text{fill:var(--muted);font-size:11px}
+.om-plot-grid{stroke:#2a3a52;stroke-width:1}
+.om-plot-guide{stroke:#fca65a;stroke-width:1.5;stroke-dasharray:6 4}
+.om-plot-line{stroke:#60d5ff;stroke-width:2}
+.om-plot-point{fill:#60d5ff}
+.om-plot-over{fill:#ef4444;stroke:#fff;stroke-width:1}
+.om-plot [data-om-point]{cursor:pointer}
+.om-plot [data-om-point]:focus-visible{outline:1px solid #fff}
+@media(max-width:850px){
+  .om-split{grid-template-columns:minmax(0,1fr)}
+  .om-split.is-collapsed{grid-template-columns:minmax(0,1fr) 45px}
+  .om-inspector{position:static}
+}

@@ -35,8 +35,8 @@ const STATE = {
   omem: {
     artifacts: [],
     activeId: "",
-    view: "analyze", // "analyze" | "compare" | "archive"
-    mode: "roots", // "roots" | "orphans" | "duplicates" | "bundles" | "search"
+    view: "archive", // "analyze" | "compare" | "archive" | "trend"
+    mode: "category",
     search: "",
     classFilter: "",
     rootFilter: "",
@@ -238,6 +238,7 @@ function syncHash() {
   const m = STATE.module;
   const ms = STATE[m];
   if (m === "raw") { saveCpuRoute(); return; }
+  if (m === "omem") { history.replaceState(null, "", omUrl()); return; }
   let h = `#/${m}/${ms.view}`;
   if (ms.activeId && ms.view !== "compare" && ms.view !== "archive") {
     h += `/${encodeURIComponent(ms.activeId)}`;
@@ -1766,465 +1767,591 @@ function mountCpuCompareMarker(cv,series,colors,openMenu){
 // WORKSPACE 2: 🧩 OBJECT MEMORY (.omem) — Unity Take Sample Dual-Pane Paradigm
 // ============================================================================
 
-async function renderOmemWorkspace(app) {
-  const os = STATE.omem;
-  const arts = os.artifacts;
-  const activeArt = arts.find(a => a.artifact_id === os.activeId);
-
-  const pickerHtml = (os.view === "analyze" && arts.length) ? `
-    <div class="chip-row">
-      <span style="color:var(--muted);font-size:12px">${t("当前 .omem 样本:", "Active .omem:")}</span>
-      <select onchange="resetArtifactLocalState('omem');STATE.omem.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:250px">
-        ${arts.filter(a => a.blob_available).map(a => {
-          const o = a.payload || {};
-          return `<option value="${esc(a.artifact_id)}" ${a.artifact_id === os.activeId ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)} · ${(o.unity_objects_count || 0).toLocaleString()} objs · ${fmtBytes(o.total_tracked_bytes || 0)})</option>`;
-        }).join("")}
-      </select>
-      ${activeArt ? `
-        <button class="btn" onclick="STATE.omem.compLeft='${esc(activeArt.artifact_id)}';STATE.omem.compareSub='diff';switchModuleView('compare')">⇄ ${t("设为对比 A", "Compare A")}</button>
-        <button class="btn" onclick="STATE.omem.compRight='${esc(activeArt.artifact_id)}';STATE.omem.compareSub='diff';switchModuleView('compare')">⇄ ${t("设为对比 B", "Compare B")}</button>
-      ` : ""}
-    </div>` : `<div></div>`;
-
-  app.innerHTML = `
-    <div class="ws-bar">
-      <div class="subtabs">
-        <button class="${os.view === 'analyze' ? 'active' : ''}" onclick="switchModuleView('analyze')">🌳 ${t("对象树与引用链双栏检视 (Detailed Roots & Retainers)", "5 Canonical Roots & Retainers")}</button>
-        <button class="${os.view === 'compare' ? 'active' : ''}" onclick="switchModuleView('compare')">⚖ ${t("样本对比与切场景泄漏 (.omem Diff & A→B→A')", ".omem Diff & Scene Leak")}</button>
-        <button class="${os.view === 'archive' ? 'active' : ''}" onclick="switchModuleView('archive')">🗂 ${t(".omem 样本库与趋势门禁", ".omem Samples, Trends & Gate")} (${arts.length})</button>
-      </div>
-      ${pickerHtml}
+// Object Memory browse, trends, single capture and comparison.
+// Object indices identify entries only within one capture; never match them across A/B.
+const omNav = {
+  filters: {platform:[],tier:[],device:[],time:"all",start:"",end:""},
+  excluded: new Set(), baseline:"", trendIds:null, page:0, records:[],
+  views: new Map(), origin:null, epoch:0, apiCache:new Map(), inspectorCollapsed:false,
+};
+const omLenses = () => ({
+  category:t("五大分类树","Category tree"), references:t("引用链聚合","Reference rollup"),
+  orphans:t("孤儿资产候选","Orphan candidates"), duplicates:t("疑似重复驻留","Possible duplicate residency"),
+});
+const omFinite = n => typeof n === "number" && Number.isFinite(n);
+const omBytes = n => omFinite(n) ? fmtBytes(n) : "—";
+const omDelta = n => omFinite(n) ? fmtSignedBytes(n) : "—";
+const omInt = n => omFinite(n) ? n.toLocaleString() : "—";
+const omSigned = n => omFinite(n) ? (n>0?"+":"") + n.toLocaleString() : "—";
+function omApi(path, query) {
+  const qs=new URLSearchParams(query || {});
+  return apiGet("/api/omem/"+path+(qs.size?"?"+qs:""));
+}
+function omCached(path, query) {
+  const key=path+"?"+new URLSearchParams(query);
+  let task=omNav.apiCache.get(key);
+  if (!task) {
+    task=omApi(path,query).catch(err=>{omNav.apiCache.delete(key);throw err;});
+    omNav.apiCache.set(key,task);
+    if(omNav.apiCache.size>12) omNav.apiCache.delete(omNav.apiCache.keys().next().value);
+  }
+  return task;
+}
+function omUrl() {
+  const s=STATE.omem, q=new URLSearchParams();
+  if(s.view==="compare"){q.set("left",s.compLeft);q.set("right",s.compRight);}
+  if(s.view==="trend" && omNav.trendIds) for(const id of omNav.trendIds) q.append("id",id);
+  return "#/omem/"+s.view+(s.view==="analyze"&&s.activeId?"/"+encodeURIComponent(s.activeId):"")+(q.size?"?"+q:"");
+}
+function omRoute(view, props={}) {
+  if(view==="analyze"&&(STATE.omem.view==="trend"||STATE.omem.view==="compare")) omNav.origin={view:STATE.omem.view,scroll:window.scrollY};
+  else omNav.origin=null;
+  Object.assign(STATE.omem,props,{view});
+  history.pushState(null,"",omUrl());
+  window.scrollTo(0,0);
+  return renderApp();
+}
+function omReturn() {
+  if(STATE.omem.view==="analyze" && omNav.origin) {
+    const from=omNav.origin;
+    omNav.origin=null;
+    Object.assign(STATE.omem,{view:from.view});
+    history.replaceState(null,"",omUrl());
+    return renderApp().then(()=>window.scrollTo(0,from.scroll));
+  }
+  return omRoute("archive");
+}
+function omRecords() {
+  const matches = new Map(omNav.records.map(r=>[r.artifact_id,r]));
+  return STATE.omem.artifacts.map(a=>{
+    const r=matches.get(a.artifact_id);
+    return r ? {...a,...r} : {...a,device_model:null,tier:null,metrics:[],health:null};
+  }).sort((a,b)=>(cpuDateMs(b)||0)-(cpuDateMs(a)||0)||a.artifact_id.localeCompare(b.artifact_id));
+}
+function omDate(a) {
+  const ts=Date.parse(a?.captured_at_utc || "");
+  return Number.isFinite(ts)?new Date(ts).toLocaleString():"—";
+}
+function omSelectCapture(id) {
+  if(!omNav.baseline || !omRecords().some(a=>a.artifact_id===omNav.baseline && a.blob_available)) {
+    omNav.baseline=id; omRenderArchive(document.getElementById("omemBody")); return;
+  }
+  if(omNav.baseline===id) {
+    omNav.baseline="";omRenderArchive(document.getElementById("omemBody"));return;
+  }
+  return omRoute("compare",{compLeft:omNav.baseline,compRight:id});
+}
+function omRenderArchive(body, keep="") {
+  const fs=omNav.filters, all=omRecords();
+  const byFacet={};
+  for(const [i,k] of cpuGroups.entries()) {
+    byFacet[k]=[...new Set(all.filter(a=>matchCpuFilter(a,fs,cpuGroups.slice(0,i))).map(a=>cpuFilterKey(a,k)))].sort();
+    fs[k]=fs[k].filter(x=>byFacet[k].includes(x));
+  }
+  const filtered=visibleCpuRecords(all,fs), allowed=filtered.filter(a=>!omNav.excluded.has(a.artifact_id));
+  const pageSize=30, pages=Math.max(1,Math.ceil(filtered.length/pageSize));
+  omNav.page=Math.max(0,Math.min(pages-1,omNav.page));
+  const names={platform:t("平台","Platform"),tier:t("档位","Tier"),device:t("设备","Device")};
+  const base=all.find(a=>a.artifact_id===omNav.baseline);
+  body.innerHTML=`<div class="panel om-panel">
+    <div class="panel-hdr"><h2 class="panel-title">${t("Object Memory 采集记录","Object Memory captures")}</h2>
+      <button class="btn btn-primary" id="omTrendOpen" ${allowed.length?"":"disabled"}>${t("查看趋势","View trends")} (${allowed.length})</button></div>
+    <div class="om-facets chip-row">${cpuGroups.map(k=>`<details data-om-facet="${k}" ${k===keep?"open":""}><summary>${names[k]} · ${fs[k].length || t("全部","All")}</summary><div class="om-facet-options">${byFacet[k].map(v=>`<label><input type="checkbox" value="${esc(v)}" ${fs[k].includes(v)?"checked":""}> ${esc(cpuFilterLabel(k,v))}</label>`).join("")||t("无选项","No options")}</div></details>`).join("")}
+      <label>${t("采集时间","Capture date")} <select id="omDatePreset">${[["all",t("全部","All")],["7",t("最近 7 天","Last 7 days")],["30",t("最近 30 天","Last 30 days")],["custom",t("自定义","Custom")]].map(([id,l])=>`<option value="${id}" ${id===fs.time?"selected":""}>${l}</option>`).join("")}</select></label>
+      ${fs.time==="custom"?`<label>${t("起始","From")} <input type="date" id="omDateStart" value="${esc(fs.start)}"></label><label>${t("结束","To")} <input type="date" id="omDateEnd" value="${esc(fs.end)}"></label>`:""}
+      <button class="chip" id="omClearFilters">${t("清除筛选","Clear filters")}</button>
     </div>
-    <div id="omemBody"></div>`;
-
-  const body = document.getElementById("omemBody");
-  if (!arts.length) {
-    body.innerHTML = renderEmptyFormatHero("omem");
-    return;
-  }
-
-  if (os.view === "analyze") {
-    if (!activeArt || !activeArt.blob_available) {
-      body.innerHTML = `<div class="panel">${t("该 .omem 原始包已被清理，请在样本库查看历史摘要或采样新 .omem。", "Sample blob pruned; import or capture a new .omem.")}</div>`;
-      return;
-    }
-    await renderOmemAnalyzeView(body, activeArt.artifact_id);
-  } else if (os.view === "compare") {
-    await renderMemoryFormatCompareView(body, "omem");
-  } else {
-    await renderOmemArchiveAndGateView(body);
-  }
-}
-
-async function renderOmemAnalyzeView(container, artId) {
-  const os = STATE.omem;
-  const data = await apiGet(`/api/omem/deep?id=${encodeURIComponent(artId)}`);
-  const rep = data.report, deep = data.deep;
-  window.__omemData = { artId, rep, deep, totalEntries: data.total_entries, totalRefs: data.total_references };
-
-  container.innerHTML = `
-    <div class="kpis">
-      <div class="kpi kpi-link" onclick="switchOmemLens('search')" title="${t("点击查看全量追踪对象", "Click to browse all tracked objects")}"><div class="lbl">Total Tracked ↗</div><div class="val" style="color:#34d399">${fmtBytes(rep.total_tracked_bytes)}</div><div class="sub">Health ${rep.health_score}/100 · ${data.total_entries.toLocaleString()} entries</div></div>
-      <div class="kpi kpi-link" onclick="switchOmemLens('roots')" title="${t("点击查看五大官方分类树", "Click to view 5 Canonical Roots")}"><div class="lbl">Unity Objects ↗</div><div class="val">${fmtBytes(rep.unity_objects_bytes)}</div><div class="sub">${rep.unity_objects_count.toLocaleString()} objects · ${data.total_references.toLocaleString()} edges</div></div>
-      <div class="kpi kpi-link" onclick="switchOmemLens('orphans')" title="${t("点击直接排查孤儿资产", "Click to inspect Orphan Native Assets")}"><div class="lbl">${t("孤儿未引用资产 ↗", "Orphan Native Assets ↗")}</div><div class="val" style="color:#f59e0b">${fmtBytes(deep.orphan_native_assets_bytes)}</div><div class="sub">${deep.orphan_native_assets_count.toLocaleString()} objs (UnloadUnusedAssets)</div></div>
-      <div class="kpi kpi-link" onclick="switchOmemLens('duplicates')" title="${t("点击直接排查重复驻留资产", "Click to inspect Duplicate Assets")}"><div class="lbl">${t("同名重复驻留浪费 ↗", "Duplicate Asset Waste ↗")}</div><div class="val" style="color:${rep.duplicate_clusters.length ? '#ef4444' : '#e2e8f0'}">${fmtBytes(rep.duplicate_clusters.reduce((a, c) => a + c.wasted_bytes, 0))}</div><div class="sub">${rep.duplicate_clusters.length} duplicate clusters</div></div>
-      <div class="kpi kpi-link" onclick="switchOmemLens('bundles')" title="${t("点击查看 AssetBundles 列表", "Click to inspect AssetBundles")}"><div class="lbl">AssetBundles / Native ↗</div><div class="val">${fmtBytes(deep.serialized_files_bytes)}</div><div class="sub">${deep.serialized_files_count} Bundles/CABs · Subsys ${fmtBytes(rep.native_subsystem_bytes)}</div></div>
-    </div>
-
-    ${(rep.recommendations || []).length ? `<div class="panel" style="padding:10px 14px">
-      <div class="grid-equal">
-        ${rep.recommendations.map((rc, rIdx) => `<div style="padding:8px 10px;background:#090e1a;border:1px solid var(--border);border-left:3px solid ${rc.severity === 'High' || rc.severity === 'Critical' ? '#ef4444' : '#f59e0b'};border-radius:6px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <div><span class="badge ${rc.severity === 'High' || rc.severity === 'Critical' ? 'b-crit' : 'b-warn'}">${esc(rc.severity)}</span> <strong>${esc(t(rc.title_zh, rc.title_en))}</strong></div>
-            <div class="chip-row">
-              ${rc.estimated_savings_bytes > 0 ? `<span class="badge b-ok">${fmtBytes(rc.estimated_savings_bytes)}</span>` : ""}
-              <button class="chip" onclick="investigateOmemRecommendation(${rIdx})">🔍 ${t("定位排查", "Investigate")}</button>
-            </div>
-          </div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(t(rc.action_zh, rc.action_en))}</div>
-        </div>`).join("")}
-      </div>
-    </div>` : ""}
-
-    <div class="split-omem">
-      <div class="panel">
-        <div class="panel-hdr">
-          <div class="subtabs" id="omemLensTabs">
-            <button class="${os.mode === 'roots' ? 'active' : ''}" onclick="switchOmemLens('roots')">🌳 ${t("五大官方分类树", "5 Canonical Roots")}</button>
-            <button class="${os.mode === 'orphans' ? 'active' : ''}" onclick="switchOmemLens('orphans')">🧹 ${t("孤儿资产", "Orphans")} (${deep.orphan_native_assets_count})</button>
-            <button class="${os.mode === 'duplicates' ? 'active' : ''}" onclick="switchOmemLens('duplicates')">♊ ${t("重复驻留", "Duplicates")} (${rep.duplicate_clusters.length})</button>
-            <button class="${os.mode === 'bundles' ? 'active' : ''}" onclick="switchOmemLens('bundles')">📦 Bundles (${deep.serialized_files_count})</button>
-            <button class="${os.mode === 'search' ? 'active' : ''}" onclick="switchOmemLens('search')">🔎 ${t("全量分页检索", "All Objects")} (${data.total_entries})</button>
-          </div>
-          <div class="chip-row">
-            <input id="omemSearchInp" placeholder="${t("搜索对象名/类名/ID...", "Search entries...")}" value="${esc(os.search)}" oninput="if(STATE.omem.mode==='duplicates'||STATE.omem.mode==='bundles'){STATE.omem.search=this.value;renderOmemLeft();}" onkeydown="if(event.key==='Enter'){STATE.omem.search=this.value;STATE.omem.offset=0;if(STATE.omem.mode==='roots'&&this.value)STATE.omem.mode='search';renderOmemLeft();}" style="width:195px" />
-            <button class="btn" onclick="const v=document.getElementById('omemSearchInp').value;STATE.omem.search=v;STATE.omem.offset=0;if(STATE.omem.mode==='roots'&&v)STATE.omem.mode='search';renderOmemLeft()">${t("搜索", "Search")}</button>
-            <button id="omemClearSearchBtn" class="chip" style="display:${os.search ? 'inline-flex' : 'none'}" onclick="STATE.omem.search='';document.getElementById('omemSearchInp').value='';STATE.omem.offset=0;renderOmemLeft()">✕</button>
-          </div>
-        </div>
-        <div id="omemLeftBox"></div>
-      </div>
-
-      <div class="panel sticky-pane" id="omemRightBox">
-        <h3 class="panel-title">⛓ ${t("Referenced By 根保留链检视器", "Referenced By & Retainer Inspector")}</h3>
-        <p style="color:var(--muted)">${t("← 点击左侧任意 Unity 对象查看完整根引用路径", "← Click any Unity Object on the left")}</p>
-      </div>
-    </div>`;
-
-  await renderOmemLeft();
-  const initialQuery = os.selectedIdx != null
-    ? "#" + os.selectedIdx
-    : (window.__omemFirstQuery || (rep.top_unity_objects && rep.top_unity_objects[0] ? "#" + rep.top_unity_objects[0].index : null));
-  if (initialQuery) {
-    await inspectOmemEntry(artId, initialQuery);
-  }
-}
-
-function investigateOmemRecommendation(idx) {
-  const d = window.__omemData;
-  const rc = d && d.rep && d.rep.recommendations && d.rep.recommendations[idx];
-  if (!rc) return;
-  const text = `${rc.title_en || ""} ${rc.title_zh || ""}`.toLowerCase();
-  if (text.includes("duplicate") || text.includes("重复")) {
-    switchOmemLens("duplicates");
-  } else if (text.includes("dontsave") || text.includes("not saved")) {
-    STATE.omem.expandedRoots["Not Saved"] = true;
-    switchOmemLens("roots");
-  } else if (text.includes("bundle") || text.includes("serializedfile")) {
-    switchOmemLens("bundles");
-  } else {
-    switchOmemLens("orphans");
-  }
-}
-
-function localizeOmemRootDesc(root) {
-  if (STATE.lang === "zh") return root.description_zh || "";
-  const map = {
-    Assets: "Disk/AssetBundle loaded assets (Texture2D, Mesh, AudioClip, AnimationClip, Material, Font...)",
-    "Scene Memory": "Active scene hierarchy objects (GameObject, Transform, MonoBehaviour, Renderer...)",
-    "Not Saved": "Runtime dynamic objects marked HideFlags.DontSave / DontDestroyOnLoad (never auto-unloaded)",
-    "Builtin Resources": "Unity engine built-in default shaders, meshes, fonts, and materials",
-    Other: "Native C++ subsystem allocations, SerializedFile headers, and runtime summaries",
-  };
-  return map[root.root_name] || root.description_zh || "";
-}
-
-function switchOmemLens(mode) {
-  STATE.omem.mode = mode;
-  STATE.omem.search = "";
-  STATE.omem.offset = 0;
-  STATE.omem.activeDupIds = null;
-  if (mode !== "search") {
-    STATE.omem.classFilter = "";
-    STATE.omem.rootFilter = "";
-  }
-  const inp = document.getElementById("omemSearchInp");
-  if (inp) inp.value = "";
-  STATE.omem.selectedIdx = null;
-  renderOmemLeft(true);
-}
-
-function toggleOmemRoot(rname) {
-  STATE.omem.expandedRoots[rname] = !STATE.omem.expandedRoots[rname];
-  renderOmemLeft();
-}
-
-async function renderOmemLeft(autoInspectFirst) {
-  const { artId, rep, deep } = window.__omemData;
-  const os = STATE.omem;
-  const wrap = document.getElementById("omemLeftBox");
-  if (!wrap) return;
-  window.__omemFirstQuery = null;
-  document.querySelectorAll("#omemLensTabs button").forEach((b, idx) => {
-    const modes = ["roots", "orphans", "duplicates", "bundles", "search"];
-    b.classList.toggle("active", modes[idx] === os.mode);
+    ${omNav.summaryError?`<p class="cpu-compare-warning">${t("预算摘要暂不可用：","Budget summaries unavailable: ")}${esc(omNav.summaryError)}</p>`:""}
+    ${base?`<p>${t("基线 A：","Baseline A: ")}${esc(base.original_filename)} · ${t("再选择一份采集开始对比","Choose one other capture to compare")}</p>`:""}
+    <div class="scroll-box"><table class="data"><thead><tr><th>${t("趋势","Trend")}</th><th>${t("采集","Capture")}</th><th>${t("平台 / 档位 / 设备","Platform / Tier / Device")}</th><th>${t("采集时间","Captured")}</th><th>${t("追踪总量","Total tracked")}</th><th>${t("操作","Actions")}</th></tr></thead><tbody>
+      ${filtered.slice(omNav.page*pageSize,(omNav.page+1)*pageSize).map(a=>`<tr data-om-record="${esc(a.artifact_id)}"><td><input type="checkbox" aria-label="${esc(t("纳入趋势","Include in trends")+" "+a.original_filename)}" data-om-include="${esc(a.artifact_id)}" ${omNav.excluded.has(a.artifact_id)?"":"checked"}></td><td>${esc(a.original_filename)}<small class="om-context">${esc([a.project,a.scene,a.app_version].filter(Boolean).join(" · "))}</small></td><td>${esc([a.platform||cpuFilterLabel("platform",cpuUnknown),cpuFilterLabel("tier",a.tier||cpuUnknown),a.device_model||cpuFilterLabel("device",cpuUnknown)].join(" · "))}</td><td>${esc(omDate(a))}</td><td>${omBytes(omTotal(a)?.value ?? a.payload?.total_tracked_bytes)} ${omStamp(omTotal(a))}</td><td><div class="chip-row"><button class="chip" data-om-open="${esc(a.artifact_id)}" ${a.blob_available?"":"disabled"}>${t("打开","Open")}</button><button class="chip ${base?.artifact_id===a.artifact_id?"active":""}" data-om-compare="${esc(a.artifact_id)}" ${a.blob_available?"":"disabled"}>${base?.artifact_id===a.artifact_id?t("取消 A","Clear A"):base?t("用作 B","Set B"):t("设为 A","Set A")}</button></div></td></tr>`).join("")||`<tr><td colspan="6">${t("没有符合筛选的采集。","No captures match the filters.")}</td></tr>`}
+    </tbody></table></div>
+    ${pages>1?`<div class="pager-bar"><span>${omNav.page+1} / ${pages}</span><button id="omPagePrev" class="chip" ${omNav.page?"":"disabled"}>←</button><button id="omPageNext" class="chip" ${omNav.page<pages-1?"":"disabled"}>→</button></div>`:""}
+  </div>`;
+  function changed(k){omNav.page=0;omRenderArchive(body,k);}
+  body.querySelectorAll("[data-om-facet] input").forEach(el=>el.onchange=()=>{
+    const k=el.closest("[data-om-facet]").dataset.omFacet;
+    fs[k]=el.checked?[...fs[k],el.value]:fs[k].filter(x=>x!==el.value);
+    changed(k);
   });
-  const clrBtn = document.getElementById("omemClearSearchBtn");
-  if (clrBtn) clrBtn.style.display = os.search ? "inline-flex" : "none";
-
-  if (os.mode === "roots") {
-    let rows = "";
-    for (const root of deep.canonical_roots) {
-      const expanded = !!os.expandedRoots[root.root_name];
-      rows += `<tr class="clickable" style="background:#0f172a" onclick="toggleOmemRoot('${esc(root.root_name)}')">
-        <td colspan="4"><strong style="color:#34d399">${expanded ? "▼" : "▶"} ${esc(root.root_name)}</strong> — <strong>${fmtBytes(root.total_bytes)}</strong> (${root.count.toLocaleString()} items) <span style="color:var(--muted);font-size:11px">${esc(localizeOmemRootDesc(root))}</span></td>
-      </tr>`;
-      if (!expanded) continue;
-      for (const cg of root.classes) {
-        rows += `<tr style="background:#17223b">
-          <td colspan="3" style="padding-left:18px"><strong>▸ ${esc(cg.class_name)}</strong> <span style="color:var(--muted)">(${cg.count.toLocaleString()} items, ${fmtBytes(cg.total_bytes)})</span></td>
-          <td style="white-space:nowrap"><button class="chip" onclick="STATE.omem.mode='search';STATE.omem.rootFilter=${JSON.stringify(root.root_name).replace(/"/g, '&quot;')};STATE.omem.classFilter=${JSON.stringify(cg.class_name).replace(/"/g, '&quot;')};STATE.omem.offset=0;STATE.omem.selectedIdx=null;renderOmemLeft(true)">${t("查看全部", "All")} ${cg.count}</button></td>
-        </tr>`;
-        for (const it of cg.items.slice(0, 12)) {
-          if (!window.__omemFirstQuery) window.__omemFirstQuery = "#" + it.index;
-          rows += `<tr data-idx="${it.index}" class="clickable ${os.selectedIdx === it.index ? 'selected-row' : ''}" onclick="STATE.omem.activeDupIds=null;inspectOmemEntry('${esc(artId)}','#${it.index}')">
-            <td style="padding-left:30px"><code>#${it.index}</code> <span class="cell-trunc" style="max-width:210px" title="${esc(it.name)}">${esc(it.name || "<unnamed>")}</span></td>
-            <td>${esc(it.class_name)}</td>
-            <td style="white-space:nowrap"><strong>${fmtBytes(it.bytes)}</strong></td>
-            <td style="white-space:nowrap;color:var(--muted)">in=${it.referenced_by_count}</td>
-          </tr>`;
-        }
-      }
+  body.querySelector("#omDatePreset").onchange=e=>{fs.time=e.target.value;changed();};
+  for(const [id,k] of [["omDateStart","start"],["omDateEnd","end"]]){
+    const el=body.querySelector("#"+id);
+    if(el)el.onchange=()=>{fs[k]=el.value;if(fs.start&&fs.end&&fs.start>fs.end)fs[k==="start"?"end":"start"]=el.value;changed();};
+  }
+  body.querySelector("#omClearFilters").onclick=()=>{Object.assign(fs,{platform:[],tier:[],device:[],time:"all",start:"",end:""});changed();};
+  for(const [id,inc] of [["omPagePrev",-1],["omPageNext",1]]){
+    const el=body.querySelector("#"+id);if(el)el.onclick=()=>{omNav.page+=inc;omRenderArchive(body);};
+  }
+  body.querySelectorAll("[data-om-include]").forEach(el=>el.onchange=()=>{
+    if(el.checked) omNav.excluded.delete(el.dataset.omInclude); else omNav.excluded.add(el.dataset.omInclude);
+    omRenderArchive(body);
+  });
+  body.querySelectorAll("[data-om-open]").forEach(el=>el.onclick=()=>omRoute("analyze",{activeId:el.dataset.omOpen}));
+  body.querySelectorAll("[data-om-compare]").forEach(el=>el.onclick=()=>omSelectCapture(el.dataset.omCompare));
+  body.querySelector("#omTrendOpen").onclick=()=>{omNav.trendIds=allowed.map(a=>a.artifact_id);omRoute("trend");};
+}
+function omTotal(a) {
+  return a.metrics?.find(m=>["total","total_tracked","total_tracked_bytes","tracked_total"].includes(m.id));
+}
+function omStamp(m) {
+  if(!m) return "";
+  const s=m.status;
+  if(s==="pass")return `<span class="cpu-stamp pass">${t("合格","Pass")}</span>`;
+  if(s==="fail")return `<span class="cpu-stamp fail">${t("不合格","Over budget")}</span>`;
+  if(s==="insufficient_data"||s==="pending")return `<span class="cpu-stamp">${t("数据不足","Insufficient data")}</span>`;
+  return `<span class="cpu-stamp">${t("未评估","Not evaluated")}</span>`;
+}
+const omMetricValue = (m,v) => m?.unit==="score" ? (omFinite(v)?v.toFixed(2):"—") : m?.unit==="count" ? omInt(v) : omBytes(v);
+function omRenderTrend(body) {
+  const ids=omNav.trendIds?new Set(omNav.trendIds):null;
+  const ordered=omRecords().filter(a=>!ids||ids.has(a.artifact_id)).reverse();
+  const defs=new Map(), groups=new Map();
+  for(const a of ordered) {
+    if(omFinite(a.health?.score)) defs.set("health",{id:"health",label:t("健康分","Health score"),unit:"score"});
+    for(const m of a.metrics||[]) if(omFinite(m.budget)||m===omTotal(a)) if(!defs.has(m.id)) defs.set(m.id,m);
+    const key=JSON.stringify([a.project,a.platform,a.tier,a.device_model||a.artifact_id,a.scene||a.artifact_id]);
+    if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);
+  }
+  const get=(a,m)=>m.id==="health"?{value:a.health?.score}:a.metrics?.find(x=>x.id===m.id);
+  function graph(rows,m) {
+    const W=880,H=174,L=85,R=20,T=16,B=28;
+    const pts=rows.map(a=>[a,get(a,m)]);
+    const values=pts.flatMap(([,r])=>[r?.value,r?.budget]).filter(omFinite);
+    const top=Math.max(1,...values)*1.13;
+    const x=i=>rows.length===1?(W+L-R)/2:L+(W-L-R)*i/(rows.length-1);
+    const y=v=>T+(H-T-B)*(1-v/top);
+    const first=pts[0]?.[1]?.budget, guide=omFinite(first)&&pts.every(([,v])=>v?.budget===first)?first:null;
+    let svg="";
+    for(let i=0;i<=2;i++){
+      const val=top*i/2, yy=y(val);
+      svg+=`<line class="om-plot-grid" x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}"/><text x="${L-8}" y="${yy+4}" text-anchor="end">${esc(omMetricValue(m,val))}</text>`;
     }
-    wrap.innerHTML = `<div class="scroll-box" style="max-height:560px"><table class="data"><thead><tr><th>Object</th><th>Class</th><th>Size</th><th>Refs / Action</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-  } else if (os.mode === "search" || os.mode === "orphans") {
-    const limit = 100;
-    const sq = new URLSearchParams({
-      id: artId,
-      offset: String(os.offset),
-      limit: String(limit),
-      orphans: os.mode === "orphans" ? "1" : "0",
+    if(guide!=null) svg+=`<line class="om-plot-guide" x1="${L}" x2="${W-R}" y1="${y(guide)}" y2="${y(guide)}"><title>${esc(t("预算","Budget")+" "+omMetricValue(m,guide))}</title></line>`;
+    pts.forEach(([a,v],i)=>{
+      if(!omFinite(v?.value))return;
+      const prev=pts[i-1], measured=v.value, xx=x(i), yy=y(measured);
+      if(omFinite(prev?.[1]?.value) && (prev[0].rules_version||prev[0].rule_version)===(a.rules_version||a.rule_version)) svg+=`<line class="om-plot-line" x1="${x(i-1)}" x2="${xx}" y1="${y(prev[1].value)}" y2="${yy}"/>`;
+      const fail=omFinite(v.budget)&&measured>v.budget;
+      const budget=omFinite(v.budget)?` · ${t("预算","Budget")} ${omMetricValue(m,v.budget)} · ${omDelta(measured-v.budget)}`:"";
+      svg+=`<g ${a.blob_available?`data-om-point="${esc(a.artifact_id)}" role="button" tabindex="0"`:""} class="${fail?"om-plot-over":"om-plot-point"}"><title>${esc(a.original_filename+" · "+omMetricValue(m,measured)+budget)}</title>${fail?`<path d="M ${xx} ${yy-7} L ${xx+7} ${yy} L ${xx} ${yy+7} L ${xx-7} ${yy} Z"/>`:`<circle cx="${xx}" cy="${yy}" r="5"/>`}</g>`;
     });
-    if (os.search) sq.set("q", os.search);
-    if (os.mode === "search" && os.classFilter) sq.set("class", os.classFilter);
-    if (os.mode === "search" && os.rootFilter) sq.set("root", os.rootFilter);
-    const sres = await apiGet(`/api/omem/search?${sq.toString()}`);
-    if (sres.items.length) window.__omemFirstQuery = "#" + sres.items[0].index;
+    for(const i of new Set([0,rows.length-1]))svg+=`<text x="${x(i)}" y="${H-5}" text-anchor="${i?"end":"start"}">#${i+1}</text>`;
+    const groupName=[rows[0].project,rows[0].platform,rows[0].device_model,rows[0].scene].filter(Boolean).join(" · ");
+    return `<div class="om-plot"><h4>${esc(groupName)}${guide!=null?` · ${t("预算","Budget")} ${omMetricValue(m,guide)}`:""}</h4><svg viewBox="0 0 ${W} ${H}" aria-label="${esc(m.label)}">${svg}</svg>${pts.some(([,v])=>!omFinite(v?.value))?`<small>${t("缺测点不连线","Missing readings remain gaps")}</small>`:""}</div>`;
+  }
+  body.innerHTML=`<div class="panel om-panel"><h2 class="panel-title">${t("Object Memory 趋势","Object Memory trends")}</h2>
+    <p>${t("配置指标依次展开；虚线是预算，红色菱形表示超过预算。横轴按采集顺序。","Configured metrics are shown in order. Dashed guides are budgets; red diamonds exceed them. X axis shows capture order.")}</p>
+    ${omNav.summaryError?`<p class="cpu-compare-warning">${t("预算摘要暂不可用","Budget summaries unavailable")}</p>`:""}
+    ${[...defs.values()].map(m=>`<section data-om-chart="${esc(m.id)}"><h3>${esc(m.label)}</h3>${[...groups.values()].filter(rs=>rs.some(a=>get(a,m))).map(rs=>graph(rs,m)).join("")}</section>`).join("")||`<p>${t("没有可绘制的预算数据。","No budget data available to plot.")}</p>`}
+    </div>`;
+  body.querySelectorAll("[data-om-point]").forEach(el=>{
+    const open=()=>omRoute("analyze",{activeId:el.dataset.omPoint});
+    el.onclick=open;el.onkeydown=e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();open();}};
+  });
+}
 
-    wrap.innerHTML = `
-      ${(os.mode === 'search' && (os.rootFilter || os.classFilter)) ? `<div class="chip-row" style="margin-bottom:8px">
-        ${os.rootFilter ? `<span class="badge b-omem">Root = ${esc(os.rootFilter)}</span> <button class="chip" onclick="STATE.omem.rootFilter='';STATE.omem.offset=0;STATE.omem.selectedIdx=null;renderOmemLeft(true)">✕ Root</button>` : ""}
-        ${os.classFilter ? `<span class="badge b-omem">Class = ${esc(os.classFilter)}</span> <button class="chip" onclick="STATE.omem.classFilter='';STATE.omem.offset=0;STATE.omem.selectedIdx=null;renderOmemLeft(true)">✕ Class</button>` : ""}
-      </div>` : ""}
-      <div class="scroll-box" style="max-height:515px">
-        <table class="data"><thead><tr><th>Object</th><th>Class</th><th>Size</th><th>Reason</th><th>InRefs</th></tr></thead><tbody>
-          ${sres.items.map(it => `<tr data-idx="${it.index}" class="clickable ${os.selectedIdx === it.index ? 'selected-row' : ''}" onclick="STATE.omem.activeDupIds=null;inspectOmemEntry('${esc(artId)}','#${it.index}')">
-            <td><code>#${it.index}</code> <span class="cell-trunc" style="max-width:190px" title="${esc(it.name)}">${esc(it.name || "<unnamed>")}</span></td>
-            <td><code>${esc(it.class_name)}</code></td>
-            <td style="white-space:nowrap"><strong>${fmtBytes(it.bytes)}</strong></td>
-            <td style="color:var(--muted);font-size:11px">${esc(it.reason)}</td>
-            <td style="white-space:nowrap">${it.referenced_by_count}</td>
-          </tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px">${t("当前筛选条件下无匹配对象", "No matching entries")}</td></tr>`}
-        </tbody></table>
-      </div>
-      <div class="pager-bar">
-        <span>Showing ${sres.total_matched ? sres.offset + 1 : 0}..${Math.min(sres.offset + sres.items.length, sres.total_matched)} of <strong>${sres.total_matched.toLocaleString()}</strong> (${fmtBytes(sres.total_matched_bytes)})</span>
-        <div class="chip-row">
-          <button class="btn" ${sres.offset === 0 ? "disabled" : ""} onclick="STATE.omem.offset=Math.max(0,STATE.omem.offset-${limit});renderOmemLeft()">◀ Prev</button>
-          <button class="btn" ${sres.offset + limit >= sres.total_matched ? "disabled" : ""} onclick="STATE.omem.offset+=${limit};renderOmemLeft()">Next ▶</button>
-        </div>
-      </div>`;
-  } else if (os.mode === "duplicates") {
-    const q = (os.search || "").toLowerCase();
-    const dups = rep.duplicate_clusters.filter(d => !q || d.name.toLowerCase().includes(q) || d.class_name.toLowerCase().includes(q));
-    if (dups.length && dups[0].instance_ids.length) {
-      window.__omemFirstQuery = "id:" + dups[0].instance_ids[0];
-      if (autoInspectFirst) STATE.omem.activeDupIds = dups[0].instance_ids;
+function omHealthValue(r) {return omFinite(r?.health?.score)?r.health.score.toFixed(2)+"/100":"—";}
+function omMetricCards(a,b,deep) {
+  const keys=new Map();
+  for(const m of [...(a?.metrics||[]),...(b?.metrics||[])]) if(!keys.has(m.id))keys.set(m.id,m);
+  for(const [id,label,field] of [["total_tracked",t("总追踪内存","Total tracked"),"total_tracked_bytes"],["unity_objects",t("Unity 对象","Unity objects"),"unity_objects_bytes"]])
+    if(!keys.has(id) && (omFinite(a?.payload?.[field])||omFinite(b?.payload?.[field])))keys.set(id,{id,label,unit:"bytes",field});
+  const scoreA=a?.health?.score,scoreB=b?.health?.score;
+  const status=r=>r?.health?.status==="insufficient_data"?t("数据不足","Insufficient data"):t("未评估","Not evaluated");
+  const cards=[`<div class="kpi" data-om-health><div class="lbl">${t("健康分","Health score")}</div>${b
+    ?`<div class="om-card-matrix"><span>A <b>${omHealthValue(a)}</b></span><span>B <b>${omHealthValue(b)}</b></span><span>Δ <b>${omFinite(scoreA)&&omFinite(scoreB)?(scoreB>=scoreA?"+":"")+(scoreB-scoreA).toFixed(2):"—"}</b></span></div>`
+    :`<div class="val">${omHealthValue(a)}</div><div class="sub">${omFinite(scoreA)?omStamp(omTotal(a)):status(a)}</div>`}</div>`];
+  for(const m of keys.values()) {
+    const ma=a?.metrics?.find(x=>x.id===m.id),mb=b?.metrics?.find(x=>x.id===m.id);
+    const av=ma?.value??a?.payload?.[m.field],bv=mb?.value??b?.payload?.[m.field],cd=omFinite(av)&&omFinite(bv)?bv-av:null;
+    cards.push(`<div class="kpi"><div class="lbl">${esc(m.label)}</div>${b?`<div class="om-card-matrix"><span>A <b>${omMetricValue(m,av)}</b></span><span>B <b>${omMetricValue(m,bv)}</b></span><span>Δ <b>${m.unit==="count"?omSigned(cd):omDelta(cd)}</b></span></div>`:`<div class="val">${omMetricValue(m,av)}</div><div class="sub">${omStamp(ma)} ${omFinite(ma?.budget)?esc(t("预算","Budget")+" "+omMetricValue(m,ma.budget)):""}</div>`}</div>`);
+  }
+  if(!b && deep?.deep && deep?.report) {
+    const d=deep.deep, rep=deep.report;
+    cards.push(`<div class="kpi"><div class="lbl">${t("孤儿资产候选","Orphan candidates")}</div><div class="val">${omBytes(d.orphan_native_assets_bytes)}</div><div class="sub">${omInt(d.orphan_native_assets_count)} ${t("项候选","candidates")}</div></div>
+    <div class="kpi"><div class="lbl">${t("疑似重复驻留","Possible duplicate residency")}</div><div class="val">${omInt(rep.duplicate_clusters?.length)}</div><div class="sub">${t("并非已证实可回收字节","Not verified reclaimable bytes")}</div></div>
+    <div class="kpi"><div class="lbl">SerializedFile / Native</div><div class="val">${omBytes(d.serialized_files_bytes)}</div><div class="sub">${t("子系统","Subsystem")} ${omBytes(rep.native_subsystem_bytes)}</div></div>`);
+  }
+  return `<div class="kpis om-kpis">${cards.join("")}</div>`;
+}
+function omBudgetDetail(r) {
+  const sourceNames={exact_model:t("机型匹配","Matched model"),manual_model:t("手动机型","Manual model"),soc:t("按 SoC 匹配","Matched by SoC"),manual_soc:t("手动 SoC","Manual SoC"),cpu:t("按 CPU 匹配","Matched by CPU"),manual_cpu:t("手动 CPU","Manual CPU"),manual_tier:t("手动档位","Manual tier"),unclassified:t("未匹配配置","No matching configuration"),conflict:t("匹配冲突","Conflicting matches")};
+  return `<details id="omBudgetDetails" class="panel"><summary>${t("预算明细","Budget detail")}</summary>
+    <p>${esc([r.platform,cpuFilterLabel("tier",r.tier||cpuUnknown),r.device_model,sourceNames[r.match_source]||r.match_source].filter(Boolean).join(" · "))}</p>
+    <div class="scroll-box"><table class="data"><thead><tr><th>${t("指标","Metric")}</th><th>${t("实测","Actual")}</th><th>${t("上限","Limit")}</th><th>Δ</th><th>${t("结果","Status")}</th></tr></thead><tbody>
+    ${(r.metrics||[]).map(m=>`<tr><td>${esc(m.label)}</td><td>${omMetricValue(m,m.value)}</td><td>${omMetricValue(m,m.budget)}</td><td>${omFinite(m.value)&&omFinite(m.budget)?omDelta(m.value-m.budget):"—"}</td><td>${omStamp(m)}</td></tr>`).join("")||`<tr><td colspan="5">${t("无已配置的预算","No configured budgets")}</td></tr>`}
+    </tbody></table></div></details>`;
+}
+// Render an ordered projection. Sorting and search never use the viewport as a data limit.
+function omWindow(host, columns, rows, opts={}) {
+  const rowH=34, over=9;
+  const cssCols=columns.map(c=>c.fr||"minmax(85px,1fr)").join(" ");
+  host.innerHTML=`<div class="om-table" role="table" aria-rowcount="${rows.length+1}" style="--om-cols:${cssCols}">
+    <div class="om-table-head om-table-row" role="row">${columns.map(c=>`<div role="columnheader" ${opts.sort?.key===c.key?`aria-sort="${opts.sort.asc?"ascending":"descending"}"`:""}>${c.key?`<button data-om-sort="${esc(c.key)}" type="button">${esc(c.title)}${opts.sort?.key===c.key?(opts.sort.asc?" ↑":" ↓"):""}</button>`:esc(c.title)}</div>`).join("")}</div>
+    <div class="om-table-sizer" role="rowgroup" style="height:${Math.max(rows.length,1)*rowH}px">${rows.length?"":`<p class="om-empty">${t("没有符合条件的记录。","No matching rows.")}</p>`}</div></div>`;
+  const sizer=host.querySelector(".om-table-sizer");
+  function draw(){
+    if(!host.isConnected||!rows.length)return;
+    const start=Math.max(0,Math.floor(host.scrollTop/rowH)-over),end=Math.min(rows.length,Math.ceil((host.scrollTop+host.clientHeight)/rowH)+over);
+    if(draw.last===start+":"+end) return;draw.last=start+":"+end;
+    sizer.innerHTML=rows.slice(start,end).map((row,i)=>`<div class="om-table-row om-window-row ${opts.selected?.(row)?"selected-row":""}" role="row" aria-rowindex="${start+i+2}" data-om-row="${start+i}" data-om-entry="${esc(row.key??row.id??row.index??"")}" style="top:${(start+i)*rowH}px;">${columns.map(c=>`<div role="cell">${c.cell(row)}</div>`).join("")}</div>`).join("");
+  }
+  host.scrollTop=opts.scroll||0;
+  host.onscroll=()=>{opts.onScroll?.(host.scrollTop);draw();};
+  host.onclick=e=>{
+    const sort=e.target.closest("[data-om-sort]");
+    if(sort){opts.onSort?.(sort.dataset.omSort);return;}
+    const row=e.target.closest("[data-om-row]");
+    if(row) opts.onClick?.(rows[Number(row.dataset.omRow)],e);
+  };
+  draw();
+  return {draw:()=>{draw.last=null;draw();}};
+}
+const omName = o => o?.name || t("未命名","Unnamed");
+const omRetainerHint = () => t("这份快照的引用图只记录已采到的关系，并非完整持有证明。","The snapshot reports captured references, not proof of ownership or reclaimability.");
+function omLeafCols(){
+  return [
+    {key:"name",title:t("名称","Name"),fr:"minmax(155px,2fr)",cell:o=>`<button class="om-link" title="${esc(omName(o))}">${esc(omName(o))}</button>`},
+    {key:"instance_id",title:"Instance ID",cell:o=>esc(o.instance_id??"—")},
+    {key:"class_name",title:t("类型","Type"),cell:o=>esc(o.class_name||"—")},
+    {key:"bytes",title:"Size",cell:o=>omBytes(o.bytes)},
+    {key:"refs",title:t("入引用","In refs"),cell:o=>omInt(o.referenced_by_count)},
+  ];
+}
+function omSortRows(xs,s,value,stable){
+  return xs.sort((a,b)=>{
+    const va=value(a,s.key),vb=value(b,s.key);
+    if((va==null)!==(vb==null))return va==null?1:-1;
+    let n=0;
+    if(s.key==="instance_id"&&va!=null&&vb!=null&&/^-?\d+$/.test(String(va))&&/^-?\d+$/.test(String(vb))){
+      const [ia,ib]=[BigInt(va),BigInt(vb)];n=ia===ib?0:ia<ib?-1:1;
+    }else if(typeof va==="number"&&typeof vb==="number")n=va-vb;
+    else if(va!=null)n=String(va).localeCompare(String(vb),undefined,{numeric:true});
+    return (s.asc?n:-n)||stable(a,b);
+  });
+}
+function omObjectValue(o,k){return k==="refs"?o.referenced_by_count:o[k];}
+function omQuery(o,q){
+  if(!q)return true;
+  if(q.startsWith("id:"))return String(o.instance_id??"")===q.slice(3).trim();
+  if(q.startsWith("#"))return String(o.index)===q.slice(1).trim();
+  return [o.name,o.class_name,o.instance_id].some(v=>v!=null&&String(v).toLocaleLowerCase().includes(q));
+}
+function omTreeModel(data,compare){
+  const objA=new Map((data.objects_a||data.objects||[]).map(o=>[o.index,o]));
+  const objB=new Map((data.objects_b||[]).map(o=>[o.index,o]));
+  const list=data.nodes||[];
+  const byId=new Map(list.map(n=>[n.id,n])),children=new Map();
+  for(const n of list){const k=n.parent_id??null;if(!children.has(k))children.set(k,[]);children.get(k).push(n);}
+  const getObjects=(n,side)=>((compare?n[side.toLowerCase()]?.self_objects:n.self_objects)||[]).map(i=>(side==="B"?objB:objA).get(i)).filter(Boolean);
+  return {list,byId,children,objA,objB,getObjects};
+}
+function omTreeRows(model,v,compare){
+  const {byId,children}=model, q=v.query.trim().toLocaleLowerCase(),keep=new Set(),matching=new Set();
+  function nodeMatch(n){
+    if(!q)return true;
+    if(n.label.toLocaleLowerCase().includes(q))return true;
+    return [...model.getObjects(n,"A"),...model.getObjects(n,"B")].some(o=>omQuery(o,q));
+  }
+  if(q)for(const n of model.list)if(nodeMatch(n)){
+    matching.add(n.id);let x=n;
+    while(x&&!keep.has(x.id)){keep.add(x.id);x=byId.get(x.parent_id);}
+  }
+  const stack=[],out=[];
+  const sorted=parent=>omSortRows([...(children.get(parent)||[])],v.sort,(n,k)=>{
+    if(k==="label")return n.label;
+    if(k==="instance_id"||k==="class_name"||k==="refs"){
+      const o=model.getObjects(n,"A")[0];return o?omObjectValue(o,k):null;
     }
-    const globalSearchHint = os.search ? ` <button class="chip" onclick="STATE.omem.mode='search';STATE.omem.offset=0;renderOmemLeft(true)">🔎 ${t(`在全量对象中搜索 "${os.search}"`, `Search all objects for "${os.search}"`)}</button>` : "";
-    wrap.innerHTML = `<div class="scroll-box" style="max-height:560px"><table class="data"><thead><tr><th>Class &amp; Name</th><th>Copies</th><th>Each</th><th>Wasted</th></tr></thead><tbody>
-      ${dups.map((d, di) => `<tr data-dup="${di}" class="clickable" onclick="inspectOmemDuplicateCluster('${esc(artId)}',${JSON.stringify(d.instance_ids).replace(/"/g, '&quot;')},${di})"><td><code>${esc(d.class_name)}</code> "${esc(d.name)}"</td><td style="white-space:nowrap">×${d.copies}</td><td style="white-space:nowrap">${fmtBytes(d.each_bytes)}</td><td style="white-space:nowrap"><strong style="color:#ef4444">${fmtBytes(d.wasted_bytes)}</strong></td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">${t("未检测到匹配的重复驻留资产", "No matching duplicate clusters")}${globalSearchHint}</td></tr>`}
-    </tbody></table></div>`;
-  } else {
-    const q = (os.search || "").toLowerCase();
-    const sfs = deep.serialized_files.filter(s => !q || s.bundle_name.toLowerCase().includes(q));
-    if (sfs.length) window.__omemFirstQuery = "#" + sfs[0].entry_index;
-    const globalSearchHint = os.search ? ` <button class="chip" onclick="STATE.omem.mode='search';STATE.omem.offset=0;renderOmemLeft(true)">🔎 ${t(`在全量对象中搜索 "${os.search}"`, `Search all objects for "${os.search}"`)}</button>` : "";
-    wrap.innerHTML = `<div class="scroll-box" style="max-height:560px"><table class="data"><thead><tr><th>AssetBundle / SerializedFile</th><th>Size</th><th>In Refs (C#)</th><th>Out Refs</th></tr></thead><tbody>
-      ${sfs.map(s => `<tr data-idx="${s.entry_index}" class="clickable ${os.selectedIdx === s.entry_index ? 'selected-row' : ''}" onclick="STATE.omem.activeDupIds=null;inspectOmemEntry('${esc(artId)}','#${s.entry_index}')"><td title="${esc(s.bundle_name)}"><code class="cell-trunc" style="max-width:300px">${esc(s.bundle_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(s.header_bytes)}</strong></td><td style="white-space:nowrap;color:${s.incoming_refs_count > 0 ? '#34d399' : 'var(--muted)'}"><strong>${s.incoming_refs_count}</strong></td><td style="white-space:nowrap">${s.outgoing_refs_count}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">${t("无匹配 AssetBundle 包头", "No matching AssetBundles")}${globalSearchHint}</td></tr>`}
-    </tbody></table></div>`;
+    if(k[1]==="."&&k[0]==="a")return n.a?.[k.slice(2)]??null;
+    if(k[1]==="."&&k[0]==="b")return n.b?.[k.slice(2)]??null;
+    return n[k];
+  },(a,b)=>a.id-b.id);
+  for(const n of sorted(null).reverse())stack.push([n,0]);
+  while(stack.length){
+    const [node,depth]=stack.pop();
+    if(q&&!keep.has(node.id))continue;
+    const kids=children.has(node.id), expanded=kids&&(q||v.expanded.has(node.id));
+    out.push({node,depth,kids,expanded,key:node.id,matched:matching.has(node.id)});
+    if(expanded)for(const child of sorted(node.id).reverse())stack.push([child,depth+1]);
   }
-
-  if (autoInspectFirst && window.__omemFirstQuery) {
-    await inspectOmemEntry(artId, window.__omemFirstQuery, { keepDupBar: os.mode === "duplicates" });
-  }
+  return out;
 }
-
-function inspectOmemDuplicateCluster(artId, instanceIds, dupRowIdx) {
-  STATE.omem.activeDupIds = instanceIds || [];
-  document.querySelectorAll("#omemLeftBox tr[data-dup]").forEach(tr => {
-    tr.classList.toggle("selected-row", Number(tr.getAttribute("data-dup")) === dupRowIdx);
-  });
-  if (instanceIds && instanceIds.length) {
-    inspectOmemEntry(artId, "id:" + instanceIds[0], { keepDupBar: true });
-  }
-}
-
-function goBackOmemInspector(artId) {
-  const hist = STATE.omem.inspectHistory;
-  if (!hist || !hist.length) return;
-  const prevIdx = hist.pop();
-  inspectOmemEntry(artId, "#" + prevIdx, { skipHistory: true });
-}
-
-function explainOmemZeroInDegree(n) {
-  if (n.kind === "RuntimeSummary") {
-    return t(
-      "引擎 / 操作系统运行时汇总账本项（如可执行镜像或托管堆总段，非 UnityEngine.Object 实例，不由 UnloadUnusedAssets 回收）",
-      "Engine / OS runtime summary ledger item (not a UnityEngine.Object; not reclaimed by UnloadUnusedAssets)"
+function omTreeColumns(tab,model,compare){
+  const first={key:"label",title:t("名称","Name"),fr:"minmax(205px,2.3fr)",cell:({node,depth,kids,expanded})=>`<span class="om-tree-label" style="padding-left:${Math.min(72,depth*13)}px">${kids?`<button class="om-toggle" data-om-expand aria-label="${expanded?t("折叠","Collapse"):t("展开","Expand")}" aria-expanded="${!!expanded}">${expanded?"▾":"▸"}</button>`:"<span class=om-toggle> </span>"}<button class="om-link" title="${esc(node.label)}">${esc(node.label)}</button></span>`};
+  if(compare) {
+    const deltaCount={key:"delta_count",title:t("数量 Δ","Count Δ"),cell:r=>omSigned(r.node.delta_count)};
+    const deltaBytes={key:"delta_bytes",title:t("总量 Δ","Total Δ"),cell:r=>omDelta(r.node.delta_bytes)};
+    const cols=[first,deltaBytes,deltaCount];
+    if(tab==="references")cols.push(
+      {key:"delta_self_bytes",title:"Self Δ",cell:r=>omDelta(r.node.delta_self_bytes)},
+      {key:"delta_child_bytes",title:"Children Δ",cell:r=>omDelta(r.node.delta_child_bytes)},
     );
+    for(const side of ["a","b"]){
+      const l=side.toUpperCase();
+      cols.push({key:side+".total_bytes",title:l+t(" 总量"," total"),cell:r=>r.node[side]?omBytes(r.node[side].total_bytes):"—"},
+        {key:side+".count",title:l+t(" 数量"," count"),cell:r=>r.node[side]?omInt(r.node[side].count):"—"});
+      if(tab==="references")cols.push({key:side+".self_bytes",title:l+" Self",cell:r=>omBytes(r.node[side]?.self_bytes)},
+        {key:side+".child_bytes",title:l+" Children",cell:r=>omBytes(r.node[side]?.child_bytes)});
+    }
+    return cols;
   }
-  if (n.kind === "NativeSubsystemAllocation" || n.class_name === "SerializedFile") {
-    return t(
-      "原生 C++ 子系统 / AssetBundle 包头驻留（需通过卸载对应 AssetBundle.Unload 释放包头，而非 UnloadUnusedAssets）",
-      "Native C++ subsystem / AssetBundle SerializedFile header (reclaim by unloading the AssetBundle)"
-    );
-  }
-  if (n.reason && n.reason.includes("DontSave")) {
-    return t(
-      "该对象标记了 HideFlags.DontSave / DontDestroyOnLoad（引擎不会自动回收，需业务代码显式 Destroy）",
-      "Marked HideFlags.DontSave / DontDestroyOnLoad (must be explicitly Destroyed by game code)"
-    );
-  }
-  if (n.reason && n.reason.includes("Builtin")) {
-    return t("Unity 引擎常驻内置默认资源（随引擎生命周期常驻）", "Built-in Unity default resource (engine-resident)");
-  }
-  if (n.reason && n.reason.includes("Scene")) {
-    return t("当前活动场景内对象（随场景卸载或 Object.Destroy 释放）", "Active scene object (freed on scene unload or Object.Destroy)");
-  }
-  return t(
-    "入度为 0（无场景或托管对象直接引用：① 若为孤立加载残余，调用 Resources.UnloadUnusedAssets() 可回收；② 若由未卸载 AssetBundle 加载，因轻量 .omem 不记录 C++ 包内子资产边，请结合「📦 Bundles」页签或全量 .snap 快照核查所属 Bundle）",
-    "In-degree = 0 (no scene/managed reference: reclaimable via Resources.UnloadUnusedAssets(), or retained by an open AssetBundle whose C++ container->asset edges are only serialized in full .snap captures — check 📦 Bundles or .snap)"
-  );
+  if(tab==="references")return [first,
+    {key:"total_bytes",title:"Total",cell:r=>omBytes(r.node.total_bytes)},
+    {key:"self_bytes",title:"Self",cell:r=>omBytes(r.node.self_bytes)},
+    {key:"child_bytes",title:"Children",cell:r=>omBytes(r.node.child_bytes)},
+    {key:"count",title:t("对象数","Objects"),cell:r=>omInt(r.node.count)},
+  ];
+  const object=n=>n.kind==="object"?model.getObjects(n,"A")[0]:null;
+  return [first,
+    {key:"instance_id",title:"Instance ID",cell:r=>esc(object(r.node)?.instance_id??"—")},
+    {key:"class_name",title:t("类型","Type"),cell:r=>esc(object(r.node)?.class_name||"—")},
+    {key:"total_bytes",title:"Size",cell:r=>omBytes(r.node.total_bytes)},
+    {key:"count",title:t("对象数","Objects"),cell:r=>omInt(r.node.count)},
+    {key:"refs",title:t("入引用","In refs"),cell:r=>omInt(object(r.node)?.referenced_by_count)},
+  ];
 }
-
-let __inspectOmemEpoch = 0;
-async function inspectOmemEntry(artId, query, opts) {
-  const box = document.getElementById("omemRightBox");
-  if (!box) return;
-  const epoch = ++__inspectOmemEpoch;
-  let info;
-  try {
-    info = await apiGet(`/api/omem/inspect?id=${encodeURIComponent(artId)}&q=${encodeURIComponent(query)}`);
-  } catch (e) {
-    if (epoch !== __inspectOmemEpoch) return;
-    box.innerHTML = `<h3 class="panel-title">⛓ ${t("Referenced By 根保留链检视器", "Referenced By & Retainer Inspector")}</h3><p style="color:var(--muted)">${esc(e.message)}</p>`;
-    return;
+const omNextSort=(s,key)=>({key,asc:s.key===key?!s.asc:["label","name","class_name","instance_id"].includes(key)});
+function omTabsState(a,b) {
+  const key=b?"compare:"+a.artifact_id+":"+b.artifact_id:"single:"+a.artifact_id;
+  if(!omNav.views.has(key)){
+    omNav.views.set(key,{tab:"category",lenses:{},budgetOpen:false});
+    if(omNav.views.size>40) omNav.views.delete(omNav.views.keys().next().value);
   }
-  if (epoch !== __inspectOmemEpoch || !box.isConnected) return;
-  const n = info.node;
-  if ((!opts || !opts.skipHistory) && STATE.omem.selectedIdx != null && STATE.omem.selectedIdx !== n.index) {
-    STATE.omem.inspectHistory.push(STATE.omem.selectedIdx);
-    if (STATE.omem.inspectHistory.length > 30) STATE.omem.inspectHistory.shift();
+  return omNav.views.get(key);
+}
+function omLensState(view,tab,compare){
+  const table=tab==="category"||tab==="references";
+  return view.lenses[tab] ||= {
+    query:"",sort:{key:table?(compare?"delta_bytes":"total_bytes"):(tab==="duplicates"?"bytes":"bytes"),asc:false},
+    expanded:new Set(),scroll:0,selfScroll:0,selectedNode:null,selfSelected:null,selfSort:{key:"bytes",asc:false},
+    side:"A",inspect:null,inspectBack:[],initialized:false,
+  };
+}
+async function omInspect(box,v,records,ref,opts={}){
+  if(!box)return;
+  if(!ref){v.inspect=null;box.innerHTML=`<p class="om-empty">${t("选择一个具体对象查看详情。","Select an object to inspect it.")}</p>`;return;}
+  const same=v.inspect && v.inspect.artifact===ref.artifact && v.inspect.q===ref.q;
+  if(!opts.fromBack && !opts.refresh && !same && v.inspect){
+    v.inspectBack.push(v.inspect);
+    if(v.inspectBack.length>30)v.inspectBack.shift();
   }
-  STATE.omem.selectedIdx = n.index;
-  document.querySelectorAll("#omemLeftBox tr[data-idx]").forEach(tr => {
-    tr.classList.toggle("selected-row", Number(tr.getAttribute("data-idx")) === n.index);
-  });
-  const dupBarHtml = (STATE.omem.activeDupIds && STATE.omem.activeDupIds.length > 1) ? `
-    <div style="margin-bottom:8px;padding:6px 8px;background:#090e1a;border:1px solid rgba(239,68,68,0.35);border-radius:6px;max-height:74px;overflow-y:auto">
-      <div class="chip-row">
-        <span style="font-size:11px;color:#fca5a5">${t("同源重复副本切换:", "Duplicate copies:")}</span>
-        ${STATE.omem.activeDupIds.map((iid, idx) => `<button class="chip ${iid === n.instance_id ? 'active' : ''}" onclick="inspectOmemEntry('${esc(artId)}','id:${iid}',{keepDupBar:true})">Copy #${idx + 1} (id:${iid})</button>`).join("")}
-      </div>
-    </div>` : "";
-  const backBtnHtml = STATE.omem.inspectHistory.length
-    ? `<button class="chip" onclick="goBackOmemInspector('${esc(artId)}')">◀ ${t("返回上一节点", "Back")} (${STATE.omem.inspectHistory.length})</button>`
-    : "";
-  box.innerHTML = `
-    <div class="panel-hdr"><h3 class="panel-title">🔍 #${n.index} ${esc(n.class_name)} "${esc(n.name || "<unnamed>")}"</h3><div class="chip-row">${backBtnHtml}<span class="badge b-omem">${fmtBytes(n.bytes)}</span></div></div>
-    ${dupBarHtml}
-    <div style="font-size:12px;color:var(--muted);margin-bottom:10px">InstanceID: <code>${n.instance_id}</code> · Kind: <code>${esc(n.kind)}</code> · Reason: <code>${esc(n.reason)}</code></div>
-    <h4 style="margin:10px 0 6px;color:#34d399">⛓ ${t("最短根保留路径 (点击节点继续追查)", "Shortest Root Retention Chains")} (${info.root_retention_chains.length})</h4>
-    <div class="scroll-box" style="max-height:225px;padding:8px;background:#090e1a;margin-bottom:12px">
-      ${info.root_retention_chains.length ? info.root_retention_chains.map((ch, idx) => `<div style="margin-bottom:8px;border-bottom:1px dashed #1e293b;padding-bottom:6px">
-        <div style="color:var(--muted);font-size:11px">Chain #${idx + 1}</div>
-        ${ch.map((step, si) => `<div style="padding-left:${si * 14}px;cursor:pointer" onclick="inspectOmemEntry('${esc(artId)}','#${step.index}',{keepDupBar:true})">↳ <code>#${step.index}</code> <strong>${esc(step.class_name || step.kind)}</strong> "${esc(step.name)}" <span style="color:var(--muted)">(${fmtBytes(step.bytes)})</span></div>`).join("")}
-      </div>`).join("") : `<div style="color:#f59e0b">${esc(explainOmemZeroInDegree(n))}</div>`}
-    </div>
-    <div class="grid-equal">
-      <div>
-        <h4 style="margin:0 0 6px;font-size:12px">▲ Referenced By (${info.referenced_by.length})</h4>
-        <div class="scroll-box" style="max-height:195px"><table class="data"><tbody>
-          ${info.referenced_by.map(r => `<tr class="clickable" onclick="inspectOmemEntry('${esc(artId)}','#${r.index}',{keepDupBar:true})"><td><code>#${r.index}</code> <span class="cell-trunc" style="max-width:120px" title="${esc(r.name)}">${esc(r.class_name)} "${esc(r.name)}"</span></td><td style="white-space:nowrap">${fmtBytes(r.bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">${t("无父级引用", "No incoming references")}</td></tr>`}
-        </tbody></table></div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px;font-size:12px">▼ References To (${info.references_to.length})</h4>
-        <div class="scroll-box" style="max-height:195px"><table class="data"><tbody>
-          ${info.references_to.map(r => `<tr class="clickable" onclick="inspectOmemEntry('${esc(artId)}','#${r.index}',{keepDupBar:true})"><td><code>#${r.index}</code> <span class="cell-trunc" style="max-width:120px" title="${esc(r.name)}">${esc(r.class_name)} "${esc(r.name)}"</span></td><td style="white-space:nowrap">${fmtBytes(r.bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">${t("无子级引用", "No outgoing references")}</td></tr>`}
-        </tbody></table></div>
-      </div>
+  v.inspect=ref;
+  const token=(v.inspectEpoch||0)+1;v.inspectEpoch=token;
+  if(omNav.inspectorCollapsed && !opts.refresh)return;
+  const current=()=>box.isConnected&&v.inspect===ref&&v.inspectEpoch===token;
+  box.textContent=t("正在加载对象详情…","Loading object details…");
+  try{
+    const info=await omApi("inspect",{id:ref.artifact,q:ref.q});
+    if(!current())return;
+    const n=info.node, parents=info.referenced_by||[], kids=info.references_to||[], chains=info.root_retention_chains||[];
+    const btn=(r,detail="")=>`<button class="om-link om-inspect-link" data-om-inspect-index="${r.index}">${esc([r.class_name||r.kind,omName(r)].filter(Boolean).join(" · "))}</button>${detail}`;
+    box.innerHTML=`<div class="panel-hdr"><h3 class="panel-title">${esc(omName(n))}</h3><span class="badge b-omem">${omBytes(n.bytes)}</span></div>
+    <div class="om-context">${ref.side?esc(ref.side+" · "):""}${esc(records.find(a=>a.artifact_id===ref.artifact)?.original_filename||"")}</div>
+    <p>Instance ID: <code>${esc(n.instance_id??"—")}</code> · ${esc(n.class_name||n.kind||"—")}<br>${esc(n.reason||"")}</p>
+    ${v.inspectBack.length?`<button data-om-inspect-back class="chip">← ${t("上一个对象","Previous object")}</button>`:""}
+    <h4>${t("根引用路径","Root reference paths")} (${chains.length})</h4>
+    <div class="scroll-box om-inspect-scroll">${chains.map((chain,i)=>`<div class="om-chain"><small>#${i+1}</small>${chain.map((step,j)=>`<div style="padding-left:${Math.min(72,j*12)}px">${btn(step,` <small>${omBytes(step.bytes)}</small>`)}</div>`).join("")}</div>`).join("")||`<p class="om-empty">${t("无已记录根路径。","No recorded root path.")}</p>`}</div>
+    <p class="om-context">${omRetainerHint()}</p>
+    <div class="om-inspect-edges">${[[t("被引用","Referenced by"),parents],[t("引用","References to"),kids]].map(([title,edges])=>`<div><h4>${title} (${edges.length})</h4><div class="scroll-box om-inspect-scroll">${edges.map(e=>`<div>${btn(e)}</div>`).join("")||"—"}</div></div>`).join("")}</div>`;
+    box.onclick=e=>{
+      const back=e.target.closest("[data-om-inspect-back]");
+      if(back && v.inspectBack.length)return omInspect(box,v,records,v.inspectBack.pop(),{fromBack:true});
+      const link=e.target.closest("[data-om-inspect-index]");
+      if(link)return omInspect(box,v,records,{...ref,q:"#"+link.dataset.omInspectIndex});
+    };
+  }catch(err){if(current())box.textContent=t("无法读取对象：","Could not load object: ")+err.message;}
+}
+async function omRenderLens(body,view,a,b,deep){
+  const tab=view.tab, compare=!!b, v=omLensState(view,tab,compare),main=body.querySelector("#omemLeftBox"),ins=body.querySelector("#omemRightBox");
+  const panel=body.querySelector(".om-lens"), lensToken=(panel.omLensToken||0)+1;panel.omLensToken=lensToken;
+  const current=()=>panel.isConnected&&panel.omLensToken===lensToken;
+  const getRecord=side=>side==="B"&&b?b:a;
+  const inspect=(o,side="A",reselect=false)=>{
+    if(!o)return omInspect(ins,v,[a,b].filter(Boolean),null);
+    v.side=side;
+    const ref={artifact:getRecord(side).artifact_id,side:compare?side:"",q:"#"+o.index};
+    return omInspect(ins,v,[a,b].filter(Boolean),ref,reselect?{refresh:true}:{});
+  };
+  const selfWrap=body.querySelector("#omSelfPane"), tabNote=body.querySelector("#omLensNote");
+  tabNote.textContent=tab==="references"
+    ?t("每个对象沿一条代表路径计一次。分支占用不是可回收量。","Each object contributes once along a representative path. Branch bytes are not reclaimable bytes.")
+    :tab==="orphans"||tab==="duplicates"?omRetainerHint():"";
+  selfWrap.hidden=true;main.textContent=t("正在加载…","Loading…");
+  let tree, painter;
+  try{
+    if(tab==="category"||tab==="references"||tab==="orphans"){
+      const kind=tab==="orphans"?"category":tab;
+      const treeData=await (compare?omCached("tree-diff",{left:a.artifact_id,right:b.artifact_id,kind}):omCached("tree",{id:a.artifact_id,kind}));
+      if(!current())return;tree=omTreeModel(treeData,compare);
+    }
+  }catch(err){if(current())main.textContent=err.message;return;}
+  const queryInput=body.querySelector("#omSearch");
+  let timer;
+  queryInput.value=v.query;
+  queryInput.oninput=()=>{
+    clearTimeout(timer);
+    timer=setTimeout(()=>{if(!current())return;v.query=queryInput.value;v.scroll=0;paint();},100);
+  };
+  queryInput.onkeydown=e=>{
+    if(e.key==="Enter"){clearTimeout(timer);v.query=queryInput.value;v.scroll=0;paint();}
+  };
+  body.querySelector("#omSearchClear").onclick=()=>{clearTimeout(timer);v.query="";v.scroll=0;queryInput.value="";paint();};
+  function self(n,reselect=false) {
+    if(!n||!tree){selfWrap.hidden=true;return;}
+    const poolA=tree.getObjects(n,"A"),poolB=tree.getObjects(n,"B");
+    const show=tab==="references" || compare&&n.kind==="object";
+    if(!show){selfWrap.hidden=true;return;}
+    selfWrap.hidden=false;
+    if(compare&&reselect==="node"){
+      if(v.side==="A"&&!poolA.length&&poolB.length)v.side="B";
+      else if(v.side==="B"&&!poolB.length&&poolA.length)v.side="A";
+    }
+    const side=compare?v.side:"A";
+    const rows=omSortRows([...(side==="B"?poolB:poolA)],v.selfSort,omObjectValue,(x,y)=>x.index-y.index);
+    const first=rows.find(o=>o.index===v.selfSelected)??rows[0];
+    if(!first)v.selfSelected=null;
+    selfWrap.innerHTML=`<div class="panel-hdr"><h4 class="panel-title">${t("当前节点的 Self 对象","Current node’s Self objects")}</h4>
+      ${compare?`<div class="subtabs"><button data-om-side="A" class="${side==="A"?"active":""}">A (${poolA.length})</button><button data-om-side="B" class="${side==="B"?"active":""}">B (${poolB.length})</button></div>`:`<span>${poolA.length}</span>`}</div>
+      <div class="om-virtual om-self-virtual"></div>`;
+    omWindow(selfWrap.querySelector(".om-virtual"),omLeafCols(),rows,{
+      scroll:v.selfScroll,sort:v.selfSort,selected:o=>o.index===v.selfSelected,
+      onScroll:n=>{v.selfScroll=n;},
+      onSort:key=>{v.selfSort=omNextSort(v.selfSort,key);v.selfScroll=0;self(n,false);},
+      onClick:o=>{v.selfSelected=o.index;self(n,false);inspect(o,side);},
+    });
+    selfWrap.querySelectorAll("[data-om-side]").forEach(el=>el.onclick=()=>{v.side=el.dataset.omSide;v.selfSelected=null;v.selfScroll=0;self(n,true);});
+    if(reselect){v.selfSelected=first?.index??null;inspect(first,side);if(first)self(n,false);}
+  }
+  function paint(){
+    if(!current())return;
+    if(tree && tab!=="orphans"){
+      if(!v.initialized){
+        for(const n of tree.children.get(null)||[]) if(n.kind==="root")v.expanded.add(n.id);
+        v.initialized=true;
+      }
+      const rows=omTreeRows(tree,v,compare),cols=omTreeColumns(tab,tree,compare);
+      painter=omWindow(main,cols,rows,{
+        sort:v.sort,scroll:v.scroll,selected:r=>r.node.id===v.selectedNode,
+        onScroll:n=>{v.scroll=n;},
+        onSort:key=>{v.sort=omNextSort(v.sort,key);v.scroll=0;paint();},
+        onClick:({node,kids},e)=>{
+          if(e.target.closest("[data-om-expand]")){
+            if(kids&&!v.query.trim()){if(v.expanded.has(node.id))v.expanded.delete(node.id);else v.expanded.add(node.id);paint();}
+            return;
+          }
+          v.selectedNode=node.id;v.selfSelected=null;v.selfScroll=0;
+          if(tab==="category"&&!compare){if(node.kind==="object")inspect(tree.getObjects(node,"A")[0]);else inspect(null);}
+          else if(tab==="category"&&node.kind!=="object")inspect(null);
+          self(node,"node");painter?.draw();
+        },
+      });
+    }else if(tab==="orphans"){
+      const q=v.query.trim().toLocaleLowerCase();
+      const os=omSortRows([...tree.objA.values()].filter(o=>o.orphan_candidate&&omQuery(o,q)),v.sort,omObjectValue,(x,y)=>x.index-y.index);
+      painter=omWindow(main,omLeafCols(),os,{sort:v.sort,scroll:v.scroll,selected:o=>o.index===v.selectedNode,onScroll:n=>{v.scroll=n;},
+        onSort:key=>{v.sort=omNextSort(v.sort,key);v.scroll=0;paint();},onClick:o=>{v.selectedNode=o.index;inspect(o);painter?.draw();}});
+    }else{
+      const q=v.query.trim().toLocaleLowerCase();
+      const groups=(deep?.report?.duplicate_clusters||[]).map((d,idx)=>({...d,key:idx,bytes:d.each_bytes}));
+      const ds=omSortRows(groups.filter(d=>!q||[d.name,d.class_name].some(x=>String(x).toLocaleLowerCase().includes(q))),v.sort,(d,k)=>d[k],(x,y)=>x.key-y.key);
+      const cols=[
+        {key:"name",title:t("名称","Name"),fr:"minmax(160px,2fr)",cell:o=>`<button class="om-link">${esc(omName(o))}</button>`},
+        {key:"class_name",title:t("类型","Type"),cell:o=>esc(o.class_name)},
+        {key:"copies",title:t("候选副本","Candidate copies"),cell:o=>omInt(o.copies)},
+        {key:"bytes",title:t("样本单份大小","Sample size"),cell:o=>omBytes(o.each_bytes)},
+      ];
+      painter=omWindow(main,cols,ds,{sort:v.sort,scroll:v.scroll,selected:d=>d.key===v.selectedNode,onScroll:n=>{v.scroll=n;},
+        onSort:key=>{v.sort=omNextSort(v.sort,key);v.scroll=0;paint();},
+        onClick:d=>{v.selectedNode=d.key;showDuplicates(d);painter?.draw();}});
+    }
+  }
+  function showDuplicates(d,activate=true){
+    const ids=(d.instance_ids||[]).map(String);
+    if(!ids.length){inspect(null);return;}
+    selfWrap.hidden=false;
+    selfWrap.innerHTML=`<div class="panel-hdr"><h4>${t("同组候选对象","Candidate objects in this group")}</h4></div><div class="chip-row">${ids.map(x=>`<button class="chip" data-om-dup-id="${esc(x)}">Instance ID ${esc(x)}</button>`).join("")}</div>`;
+    const open=id=>omInspect(ins,v,[a],{artifact:a.artifact_id,q:"id:"+id});
+    selfWrap.querySelectorAll("[data-om-dup-id]").forEach(el=>el.onclick=()=>open(el.dataset.omDupId));
+    if(activate)open(ids[0]);
+  }
+  paint();
+  if(tree&&v.selectedNode!=null)self(tree.byId.get(v.selectedNode),false);
+  if(tab==="duplicates"&&v.selectedNode!=null&&deep?.report?.duplicate_clusters?.[v.selectedNode])
+    showDuplicates(deep.report.duplicate_clusters[v.selectedNode],false);
+  omInspect(ins,v,[a,b].filter(Boolean),v.inspect,{refresh:true});
+}
+async function renderOmemWorkspace(app) {
+  const os=STATE.omem, epoch=++omNav.epoch;
+  const type=["archive","trend","analyze","compare"].includes(os.view)?os.view:"archive";
+  if(type!==os.view)os.view=type;
+  const title={archive:t("采集记录","Captures"),trend:t("趋势","Trends"),analyze:t("单份采集详情","Capture detail"),compare:t("对比详情","Compare captures")};
+  app.innerHTML=`${type==="archive"?"":`<div class="ws-bar om-route"><button class="btn" id="omReturn">← ${t("返回","Back")}</button><strong>${title[type]}</strong></div>`}<div id="omemBody"></div>`;
+  const body=app.querySelector("#omemBody"); if(type!=="archive")app.querySelector("#omReturn").onclick=()=>omReturn();
+  if(!os.artifacts.length){body.innerHTML=renderEmptyFormatHero("omem");return;}
+  try {const listing=await omApi("workbench");if(epoch!==omNav.epoch||!body.isConnected)return;omNav.records=listing.records||[];omNav.summaryError="";}
+  catch(err){if(epoch!==omNav.epoch||!body.isConnected)return;omNav.records=[];omNav.summaryError=err.message;}
+  if(type==="archive"){omRenderArchive(body);return;}
+  if(type==="trend"){omRenderTrend(body);return;}
+  const records=omRecords(), compare=type==="compare";
+  const find=id=>records.find(a=>a.artifact_id===id);
+  const foundA=find(compare?os.compLeft:os.activeId),foundB=compare?find(os.compRight):null;
+  if(!foundA?.blob_available||compare&&!foundB?.blob_available){
+    body.textContent=t("原始快照不可用。请返回采集列表选择可用记录。","The original snapshot is unavailable. Return to the capture list to select an available record.");return;
+  }
+  const budget=r=>omApi("budget",{id:r.artifact_id}).then(x=>({...r,...(x.record||x)})).catch(()=>r);
+  const [a,b,deep]=await Promise.all([budget(foundA),foundB?budget(foundB):null,compare?null:omCached("deep",{id:foundA.artifact_id}).catch(()=>null)]);
+  if(epoch!==omNav.epoch||!body.isConnected)return;
+  const view=omTabsState(a,b),lensLabels=omLenses();
+  const tabs=compare?["category","references"]:["category","orphans","duplicates","references"];
+  body.innerHTML=`<div class="panel om-capture-head"><div class="panel-hdr"><h2 class="panel-title">${esc(b?a.original_filename+"  ⇄  "+b.original_filename:a.original_filename)}</h2>
+    ${b?`<div class="chip-row"><button class="chip" id="omOpenA">${t("打开 A","Open A")}</button><button class="chip" id="omOpenB">${t("打开 B","Open B")}</button><button class="btn" id="omSwap">${t("交换基线","Swap baseline")}</button></div>`:""}</div>
+    <p>${[a,b].filter(Boolean).map((r,i)=>esc((b?(i?"B · ":"A · "):"")+[r.device_model,r.scene,r.app_version,omDate(r)].filter(Boolean).join(" · "))).join(" / ")}</p></div>
+    ${omMetricCards(a,b,deep)}
+    ${b?"":omBudgetDetail(a)}
+    <div class="om-split ${omNav.inspectorCollapsed?"is-collapsed":""}">
+      <section class="panel om-lens">
+        <div class="panel-hdr"><div class="subtabs" id="omemLensTabs">${tabs.map(tab=>`<button data-om-tab="${tab}" class="${view.tab===tab?"active":""}">${lensLabels[tab]}</button>`).join("")}</div>
+        <div class="chip-row"><input id="omSearch" placeholder="${t("搜索名称、类型或 Instance ID","Search name, type or Instance ID")}" aria-label="${t("搜索对象","Search objects")}"><button id="omSearchClear" class="chip">${t("清除","Clear")}</button></div></div>
+        <p id="omLensNote" class="om-context"></p>
+        <div class="om-virtual" id="omemLeftBox" tabindex="0"></div>
+        <section id="omSelfPane" hidden></section>
+      </section>
+      <aside class="panel om-inspector"><div class="panel-hdr"><h3 class="panel-title">${t("对象详情","Object Inspector")}</h3>
+      <button class="chip" id="omInspectorToggle" aria-expanded="${!omNav.inspectorCollapsed}" aria-controls="omemRightBox" title="${t("展开或收起对象详情","Toggle object inspection")}">${omNav.inspectorCollapsed?"←":"→"}</button></div>
+        <div id="omemRightBox" ${omNav.inspectorCollapsed?"hidden":""}></div>
+      </aside>
     </div>`;
-}
-
-async function renderOmemArchiveAndGateView(container) {
-  const os = STATE.omem;
-  const filteredArts = filterArchiveArtifacts(os.artifacts, os.filterScene);
-  const allowedIds = new Set(filteredArts.map(a => a.artifact_id));
-  const [trends, defaultBudget] = await Promise.all([
-    apiGet("/api/trends/format?format=omem&last=30"),
-    apiGet("/api/budget/default?format=omem"),
-  ]);
-  const pts = (trends.points || []).filter(p => !os.filterScene || allowedIds.has(p.artifact_id));
-
-  container.innerHTML = `
-    <div class="panel">
-      <div class="panel-hdr">
-        <h3 class="panel-title">🧩 ${t("Object Memory (.omem) 独立采样记录表", "Object Memory (.omem) Samples")} (${filteredArts.length}/${os.artifacts.length})</h3>
-        <div class="chip-row">
-          <input placeholder="${t("按场景或文件名过滤...", "Filter scene/file...")}" value="${esc(os.filterScene)}" oninput="STATE.omem.filterScene=this.value.trim()" onchange="STATE.omem.filterScene=this.value.trim();renderApp()" onkeydown="if(event.key==='Enter'){STATE.omem.filterScene=this.value.trim();renderApp();}" />
-          ${os.filterScene ? `<button class="chip active" onclick="STATE.omem.filterScene='';renderApp()">✕ ${t("清除筛选", "Clear")}</button>` : ""}
-          <button class="btn btn-primary" onclick="openCaptureModal('omem')">+ ${t("采样 / 导入 .omem", "Sample / Import .omem")}</button>
-        </div>
-      </div>
-      <div class="scroll-box" style="max-height:320px">
-        <table class="data">
-          <thead>
-            <tr>
-              <th>${t("样本文件 / 场景", "Sample / Scene")}</th>
-              <th>${t("平台 / 版本", "Platform / Ver")}</th>
-              <th>${t("Unity 对象数", "Unity Objs")}</th>
-              <th>Tracked Total</th>
-              <th>Unity Objects Mem</th>
-              <th>Orphans / Dup Waste</th>
-              <th>${t("操作", "Actions")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredArts.map(a => {
-              const o = a.payload || {};
-              return `<tr>
-                <td><a href="javascript:void(0)" style="color:#34d399;font-weight:700;text-decoration:none" onclick="switchModuleView('analyze','${esc(a.artifact_id)}')">${esc(a.original_filename)}</a><div style="font-size:11px;color:var(--muted)">${esc(a.scene)} · ${fmtBytes(a.raw_size_bytes)}</div></td>
-                <td>${esc(a.platform)}<div style="font-size:11px;color:var(--muted)">v${esc(a.app_version)}</div></td>
-                <td style="white-space:nowrap"><strong>${(o.unity_objects_count || 0).toLocaleString()}</strong></td>
-                <td style="white-space:nowrap"><strong style="color:#34d399">${fmtBytes(o.total_tracked_bytes || 0)}</strong></td>
-                <td style="white-space:nowrap">${fmtBytes(o.unity_objects_bytes || 0)}</td>
-                <td style="white-space:nowrap">${fmtBytes(o.orphan_native_bytes || 0)} / ${fmtBytes(o.duplicate_waste_bytes || 0)}</td>
-                <td style="white-space:nowrap">
-                  <button class="chip" onclick="switchModuleView('analyze','${esc(a.artifact_id)}')">${t("检视", "Open")}</button>
-                  <button class="chip" onclick="STATE.omem.compLeft='${esc(a.artifact_id)}';STATE.omem.compareSub='diff';switchModuleView('compare')">A</button>
-                  <button class="chip" onclick="STATE.omem.compRight='${esc(a.artifact_id)}';STATE.omem.compareSub='diff';switchModuleView('compare')">B</button>
-                  <button class="chip" onclick="STATE.omem.compRet='${esc(a.artifact_id)}';STATE.omem.compareSub='leak3';switchModuleView('compare')">A'</button>
-                  <button class="chip ${a.pinned_baseline ? 'active' : ''}" onclick="togglePinArtifact('${esc(a.artifact_id)}',${!a.pinned_baseline})">${a.pinned_baseline ? "★" : "☆"}</button>
-                </td>
-              </tr>`;
-            }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:22px">${t("无匹配该场景的 .omem 记录（点击右上 ✕ 清除筛选恢复全部）", "No .omem samples match this scene filter")}</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-hdr">
-          <h3 class="panel-title">📈 ${t(".omem 对象内存与孤儿资产趋势 (依次点击两点跳转对比)", ".omem Object & Orphan Trend")}</h3>
-          <span id="omemTrendPickMsg" style="font-size:11.5px;color:#34d399"></span>
-        </div>
-        <canvas id="cvOmemTrend" class="viz" height="220"></canvas>
-        <div class="scroll-box" style="max-height:175px;margin-top:10px">
-          <table class="data"><thead><tr><th>Sample</th><th>Tracked / Orphans</th><th>Asset Regression Blame</th></tr></thead><tbody>
-            ${pts.slice().reverse().map(p => {
-              const o = p.payload || {};
-              return `<tr>
-                <td><strong>${esc(p.label)}</strong></td>
-                <td style="white-space:nowrap">${fmtBytes(o.total_tracked_bytes || 0)} / ${fmtBytes(o.orphan_native_bytes || 0)}</td>
-                <td>${p.regressions.length ? p.regressions.map(rg => `<span class="badge b-crit">${esc(localizeBackendText(rg.summary))}</span> <span style="font-size:11px">${rg.top_contributors.map(c => esc(localizeBackendText(c))).join(", ")}</span>`).join("<br/>") : `<span class="badge b-ok">OK</span>`}</td>
-              </tr>`;
-            }).join("")}
-          </tbody></table>
-        </div>
-      </div>
-
-      ${renderFormatGatePanelHtml("omem", os.artifacts, defaultBudget)}
-    </div>`;
-
-  drawFormatTrendChart(document.getElementById("cvOmemTrend"), pts, [
-    { get: p => (p.payload?.total_tracked_bytes || 0) / 1048576, label: "Tracked (MiB)", color: "#34d399" },
-    { get: p => (p.payload?.unity_objects_bytes || 0) / 1048576, label: "Unity Objs (MiB)", color: "#38bdf8" },
-    { get: p => (p.payload?.orphan_native_bytes || 0) / 1048576, label: "Orphans (MiB)", color: "#f59e0b" },
-  ], "omem", "omemTrendPickMsg");
-  if (os.artifacts.length) runFormatGateEval("omem");
+  const split=body.querySelector(".om-split"), inspector=body.querySelector("#omemRightBox");
+  body.querySelector("#omInspectorToggle").onclick=e=>{
+    omNav.inspectorCollapsed=!omNav.inspectorCollapsed;
+    split.classList.toggle("is-collapsed",omNav.inspectorCollapsed);
+    inspector.hidden=omNav.inspectorCollapsed;e.target.textContent=omNav.inspectorCollapsed?"←":"→";
+    e.target.setAttribute("aria-expanded",String(!omNav.inspectorCollapsed));
+    if(!omNav.inspectorCollapsed) {
+      const v=omLensState(view,view.tab,compare);
+      omInspect(inspector,v,[a,b].filter(Boolean),v.inspect,{refresh:true});
+    }
+  };
+  body.querySelectorAll("[data-om-tab]").forEach(el=>el.onclick=()=>{
+    view.tab=el.dataset.omTab;
+    for(const x of body.querySelectorAll("[data-om-tab]"))x.classList.toggle("active",x===el);
+    inspector.textContent="";
+    omRenderLens(body,view,a,b,deep);
+  });
+  if(compare){
+    body.querySelector("#omOpenA").onclick=()=>omRoute("analyze",{activeId:a.artifact_id});
+    body.querySelector("#omOpenB").onclick=()=>omRoute("analyze",{activeId:b.artifact_id});
+    body.querySelector("#omSwap").onclick=()=>{
+      Object.assign(os,{compLeft:b.artifact_id,compRight:a.artifact_id});
+      history.replaceState(null,"",omUrl());omTabsState(b,a).tab=view.tab;renderApp();
+    };
+  }else{
+    const details=body.querySelector("#omBudgetDetails");
+    details.open=view.budgetOpen;details.ontoggle=()=>{view.budgetOpen=details.open;};
+  }
+  await omRenderLens(body,view,a,b,deep);
 }
 
 // ============================================================================
@@ -4879,6 +5006,10 @@ function applyHashToState() {
   }
   if(parts[1]) STATE[mod].view=parts[1];
   try { if(parts[2]) STATE[mod].activeId=decodeURIComponent(parts[2]); } catch(_){return false;}
+  if(mod==="omem"){
+    if(STATE.omem.view==="compare"){STATE.omem.compLeft=sp.get("left")||STATE.omem.compLeft;STATE.omem.compRight=sp.get("right")||STATE.omem.compRight;}
+    if(STATE.omem.view==="trend")omNav.trendIds=sp.has("id")?sp.getAll("id"):null;
+  }
   if(mod==="alt") STATE.alt.seq=sp.get("seq")?Number(sp.get("seq")):null;
   return true;
 }
