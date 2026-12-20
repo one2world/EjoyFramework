@@ -1680,7 +1680,8 @@ async function renderRawCompareView(container) {
       if(ep!==markerRequest||!box.isConnected)return;
       box.innerHTML=`<p><strong>${esc(name)}</strong> · ${t("横轴为选区内帧序号，右键打开实际帧","X-axis: frame position in selection. Right-click to open a recorded frame.")}</p>${plots.map(({points},i)=>{
         const known=points.filter(p=>p.self_ms!=null), vals=known.map(p=>p.self_ms), avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null;
-        return `<div class="sub" style="color:${colors[i]}">${sides[i]} · ${t("平均","Mean")} ${cpuCmpNumeric(avg)} ms · ${t("峰值","Peak")} ${cpuCmpNumeric(vals.length?vals.reduce((a,b)=>Math.max(a,b),0):null)} ms · ${known.length}/${points.length} ${t("帧","frames")}</div>`;
+        const low=vals.length?vals.reduce((a,b)=>Math.min(a,b),Infinity):null, hits=known.filter(p=>p.calls>0).length;
+        return `<div class="sub" style="color:${colors[i]}">${sides[i]} · ${t("平均","Mean")} ${cpuCmpNumeric(avg)} ms · ${t("峰值","Peak")} ${cpuCmpNumeric(vals.length?vals.reduce((a,b)=>Math.max(a,b),0):null)} ms · ${t("最小","Min")} ${cpuCmpNumeric(low)} ms · ${t("出现帧","Frames with calls")} ${hits}/${known.length} · ${t("覆盖","Coverage")} ${known.length}/${points.length}</div>`;
       }).join("")}<canvas id="cvCompareMarker" class="viz" height="185"></canvas><div id="cpuCompareMarkerMenu" class="chip-row" role="group"></div>`;
       mountCpuCompareMarker(pick("cvCompareMarker"),plots.map(p=>p.points),colors,(points)=>{
         const menu=pick("cpuCompareMarkerMenu");menu.replaceChildren();

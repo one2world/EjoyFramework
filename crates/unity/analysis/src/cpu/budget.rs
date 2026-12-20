@@ -558,6 +558,17 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
     result
 }
 
+/// Exact frame counter only: an unobserved counter is not evidence of zero allocation.
+pub fn measured_gc_mean(session:&CpuProfileSession, frames:&[&ProfilerFrame]) -> Option<f64> {
+    let frame_count = frames.len();
+    if frame_count==0 || frames.iter().any(|f| f.duration_ns==0) { return None; }
+        let mut ids = session.markers.values().filter(|m| m.name == "GC Allocated In Frame").map(|m| m.id);
+        ids.next().filter(|_| ids.next().is_none()).and_then(|id| frames.iter().try_fold(0.0, |sum, f| {
+            f.counters.get(&id).copied().filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| sum + v).filter(|sum| sum.is_finite())
+        })).map(|sum| sum / frame_count as f64)
+}
+
 impl DeviceMatch {
     fn jank_cutoff_ms(&self) -> Option<f64> {
         let fps = self.target_fps?;
@@ -572,11 +583,7 @@ impl DeviceMatch {
         if frame_count == 0 || frames.iter().any(|f| f.duration_ns == 0) {
             return StoredSpecial {jank_cutoff_ms, ..Default::default()};
         }
-        let mut ids = session.markers.values().filter(|m| m.name == "GC Allocated In Frame").map(|m| m.id);
-        let gc_mean = ids.next().filter(|_| ids.next().is_none()).and_then(|id| frames.iter().try_fold(0.0, |sum, f| {
-            f.counters.get(&id).copied().filter(|v| v.is_finite() && *v >= 0.0)
-                .map(|v| sum + v).filter(|sum| sum.is_finite())
-        })).map(|sum| sum / frame_count as f64);
+        let gc_mean = measured_gc_mean(session,frames);
         let jank_percent = jank_cutoff_ms.map(|cutoff|
             100.0 * frames.iter().filter(|f| f.frame_ms() > cutoff).count() as f64 / frame_count as f64);
         StoredSpecial {gc_mean, jank_percent, jank_cutoff_ms}

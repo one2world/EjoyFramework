@@ -1,6 +1,7 @@
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use unity_analysis::cpu::budget::measured_gc_mean;
 use unity_analysis::cpu_analysis::{
     compare_marker_series, compute_frame_distribution, detail_threads, exact_compare_tree,
 };
@@ -43,9 +44,7 @@ pub(crate) fn scope(state: &SharedAppState, q: &HashMap<String, String>) -> Resu
             "median_ms": distribution.median_ms, "p95_ms": distribution.p95_ms,
             "mean_ms": distribution.mean_ms, "fps": distribution.avg_fps,
             "low_fps": distribution.low_1pct_fps, "jank": distribution.jank_count, "big_jank": distribution.big_jank_count,
-            "gc_per_frame": if frames.is_empty() { None } else {
-                Some(frames.iter().map(|f|u128::from(f.gc_alloc_bytes)).sum::<u128>() as f64 / frames.len() as f64)
-            }
+            "gc_per_frame": measured_gc_mean(&s,&frames),
         }
     }))
 }
