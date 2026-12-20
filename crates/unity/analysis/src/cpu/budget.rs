@@ -19,6 +19,7 @@ pub struct CpuBudgetConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectConfig {
+    #[serde(with = "model_rules")]
     pub models: Vec<ModelRule>,
     pub hardware: Vec<HardwareRule>,
     pub tiers: BTreeMap<String, DeviceBudget>,
@@ -43,6 +44,75 @@ pub struct ModelRule {
     pub model: String,
     pub tier: String,
     pub budget: Option<DeviceBudget>,
+}
+
+// Keep the matcher on one normalized representation; read the former flat
+// array as well as the editable platform → tier → model list format.
+mod model_rules {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Override {
+        model: String,
+        budget: DeviceBudget,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Model(String),
+        Override(Override),
+    }
+
+    type Grouped = BTreeMap<String, BTreeMap<String, Vec<Entry>>>;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Grouped(Grouped),
+        Flat(Vec<ModelRule>),
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ModelRule>, D::Error> {
+        match Input::deserialize(deserializer)? {
+            Input::Flat(rows) => Ok(rows),
+            Input::Grouped(grouped) => {
+                let mut rows = Vec::new();
+                for (platform, tiers) in grouped {
+                    if platform.trim().is_empty() {
+                        return Err(serde::de::Error::custom("empty platform name in models"));
+                    }
+                    for (tier, models) in tiers {
+                        if !TIERS.contains(&tier.as_str()) {
+                            return Err(serde::de::Error::custom(format!("unknown device tier in models: {tier}")));
+                        }
+                        for entry in models {
+                            let (model, budget) = match entry {
+                                Entry::Model(model) => (model, None),
+                                Entry::Override(row) => (row.model, Some(row.budget)),
+                            };
+                            rows.push(ModelRule { platform: platform.clone(), tier: tier.clone(), model, budget });
+                        }
+                    }
+                }
+                Ok(rows)
+            }
+        }
+    }
+
+    pub(super) fn serialize<S: Serializer>(rows: &[ModelRule], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut grouped = Grouped::new();
+        for row in rows {
+            let entry = match &row.budget {
+                Some(budget) => Entry::Override(Override { model: row.model.clone(), budget: budget.clone() }),
+                None => Entry::Model(row.model.clone()),
+            };
+            grouped.entry(row.platform.clone()).or_default().entry(row.tier.clone()).or_default().push(entry);
+        }
+        grouped.serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -770,6 +840,32 @@ mod tests {
         let duplicate = p.models[0].clone();
         p.models.push(duplicate);
         assert_eq!(resolve_device(Some(p),"iOS","none",Some(&raw)).match_source,"conflict");
+    }
+
+    #[test]
+    fn grouped_model_lists_preserve_legacy_matching_and_overrides() {
+        let flat = base_config();
+        let normalized = serde_json::to_value(&flat).unwrap();
+        assert_eq!(normalized["projects"]["Game"]["models"]["Android"]["high"][0], "X");
+        assert_eq!(normalized["projects"]["Game"]["models"]["iOS"]["low"][0]["model"], "iPhone10,3");
+        let grouped = CpuBudgetConfig::from_bytes(&serde_json::to_vec(&normalized).unwrap()).unwrap();
+        let raw = RawDeviceIdentity { model: Some("iPhone10,3".into()), ..Default::default() };
+        for config in [&flat, &grouped] {
+            let p = config.projects.get("Game");
+            let d = resolve_device(p, "IPhonePlayer", "none", Some(&raw));
+            assert_eq!((d.tier.as_deref(), d.target_fps), (Some("low"), Some(30.0)));
+            assert_eq!(resolve_device(p, "Android", "manual", None).tier.as_deref(), Some("high"));
+            assert!(resolve_device(p, "Android", "unmatched", Some(&raw)).tier.is_none());
+        }
+        assert_eq!(rule_version(flat.projects.get("Game")), rule_version(grouped.projects.get("Game")));
+    }
+
+    #[test]
+    fn grouped_models_reject_invalid_tiers_and_preserve_duplicate_conflicts() {
+        assert!(CpuBudgetConfig::from_bytes(br#"{"projects":{"Game":{"models":{"iOS":{"invalid":[]}}}}}"#).is_err());
+        let config = config(r#"{"projects":{"Game":{"models":{"iOS":{"low":["Phone"],"high":["Phone"]}}}}}"#);
+        let raw = RawDeviceIdentity { model: Some("Phone".into()), ..Default::default() };
+        assert_eq!(resolve_device(config.projects.get("Game"), "iOS", "none", Some(&raw)).match_source, "conflict");
     }
 
     #[test]
