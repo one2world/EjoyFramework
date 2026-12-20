@@ -17,14 +17,29 @@ pub struct CpuBudgetConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct ProjectConfig {
-    #[serde(with = "model_rules")]
+    #[serde(flatten)]
+    platforms: BTreeMap<String, BTreeMap<String, PlatformTier>>,
+    #[serde(with = "model_rules", skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelRule>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hardware: Vec<HardwareRule>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tiers: BTreeMap<String, DeviceBudget>,
     pub metrics: Vec<ModuleMetric>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub record_devices: BTreeMap<String, RecordDevice>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PlatformTier {
+    models: Vec<model_rules::Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    limits: Vec<MetricLimit>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -52,18 +67,27 @@ mod model_rules {
     use super::*;
     use serde::{Deserializer, Serializer};
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Debug, Clone, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Override {
-        model: String,
-        budget: DeviceBudget,
+    pub(super) struct Override {
+        pub(super) model: String,
+        pub(super) budget: DeviceBudget,
     }
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Debug, Clone, Serialize, Deserialize)]
     #[serde(untagged)]
-    enum Entry {
+    pub(super) enum Entry {
         Model(String),
         Override(Override),
+    }
+
+    impl Entry {
+        pub(super) fn name(&self) -> &str {
+            match self { Self::Model(name) => name, Self::Override(row) => &row.model }
+        }
+        pub(super) fn budget(&self) -> Option<&DeviceBudget> {
+            match self { Self::Model(_) => None, Self::Override(row) => Some(&row.budget) }
+        }
     }
 
     type Grouped = BTreeMap<String, BTreeMap<String, Vec<Entry>>>;
@@ -324,12 +348,33 @@ impl CpuBudgetConfig {
                 || rules.record_devices.values().any(|m| m.tier.as_deref().is_some_and(|t| !valid_tier(t))) {
                 bail!("{project}: invalid tier or hardware matcher");
             }
-            for budget in rules.tiers.values().chain(rules.models.iter().filter_map(|m| m.budget.as_ref())) {
-                if budget.target_fps.is_some_and(|x| !x.is_finite() || x <= 0.0) {
+            if !rules.platforms.is_empty() && (!rules.models.is_empty() || !rules.tiers.is_empty()) {
+                bail!("{project}: use platform blocks or legacy project-level models/tiers, not both");
+            }
+            let mut platform_keys = BTreeSet::new();
+            for (platform, tiers) in &rules.platforms {
+                let normalized = normal_platform(platform);
+                if !matches!(normalized.as_str(), "iOS" | "Android" | "Windows" | "macOS" | "Linux" | "WebGL" | "tvOS" | "visionOS")
+                    || !platform_keys.insert(normalized) {
+                    bail!("{project}: invalid or duplicate platform block {platform}");
+                }
+                if tiers.iter().any(|(tier, spec)| !valid_tier(tier)
+                    || spec.models.iter().any(|m| m.name().trim().is_empty())) {
+                    bail!("{project}: invalid tier or model in platform {platform}");
+                }
+            }
+            let legacy = rules.tiers.values().chain(rules.models.iter().filter_map(|m| m.budget.as_ref()))
+                .map(|b| (b.target_fps, b.limits.as_slice()));
+            let platform_tiers = rules.platforms.values().flat_map(|tiers| tiers.values());
+            let tier_budgets = platform_tiers.clone().map(|b| (b.target_fps, b.limits.as_slice()));
+            let overrides = platform_tiers.flat_map(|t| t.models.iter().filter_map(model_rules::Entry::budget))
+                .map(|b| (b.target_fps, b.limits.as_slice()));
+            for (target_fps, limits) in legacy.chain(tier_budgets).chain(overrides) {
+                if target_fps.is_some_and(|x| !x.is_finite() || x <= 0.0) {
                     bail!("{project}: target_fps must be positive");
                 }
                 let mut seen = BTreeSet::new();
-                for limit in &budget.limits {
+                for limit in limits {
                     if limit.stat != Statistic::Mean {
                         bail!("{project}: only per-frame mean is budgetable for {}; remove the non-mean limit rather than reusing its threshold", limit.metric);
                     }
@@ -369,18 +414,30 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
         limits: vec![],
     };
     let Some(project) = project else { return result; };
+    let platform_rules = project.platforms.iter()
+        .find(|(name, _)| normal_platform(name) == platform).map(|(_, tiers)| tiers);
     let mut device_override = None;
     if let Some(tier) = record.and_then(|r| r.tier.as_ref()) {
         result.tier = Some(tier.clone());
         result.match_source = "manual_tier";
     } else {
-        let exact = model.into_iter().flat_map(|name| project.models.iter().filter(move |m| m.model == name))
-            .filter(|m| normal_platform(&m.platform) == platform).collect::<Vec<_>>();
+        let mut exact = Vec::new();
+        if let Some(name) = model {
+            if let Some(tiers) = platform_rules {
+                for (tier, spec) in tiers {
+                    exact.extend(spec.models.iter().filter(|m| m.name() == name)
+                        .map(|m| (tier, m.budget())));
+                }
+            } else {
+                exact.extend(project.models.iter().filter(|m| m.model == name && normal_platform(&m.platform) == platform)
+                    .map(|m| (&m.tier, m.budget.as_ref())));
+            }
+        }
         if exact.len() > 1 { result.match_source = "conflict"; return result; }
-        if let Some(rule) = exact.first() {
-            result.tier = Some(rule.tier.clone());
+        if let Some(&(tier, budget)) = exact.first() {
+            result.tier = Some(tier.clone());
             result.match_source = if raw_model.is_some() { "exact_model" } else { "manual_model" };
-            device_override = rule.budget.as_ref();
+            device_override = budget;
         } else {
             let soc = identity.and_then(|id| id.soc.as_deref()).or_else(|| record.and_then(|r| r.soc.as_deref()));
             let cpu = identity.and_then(|id| id.cpu.as_deref()).or_else(|| record.and_then(|r| r.cpu.as_deref()));
@@ -397,9 +454,17 @@ pub fn resolve_device(project: Option<&ProjectConfig>, platform: &str, artifact:
             }
         }
     }
-    for b in result.tier.as_ref().and_then(|t| project.tiers.get(t)).into_iter().chain(device_override) {
-        if b.target_fps.is_some() { result.target_fps = b.target_fps; }
-        for l in &b.limits {
+    let tier_budget = result.tier.as_ref().and_then(|tier| {
+        if !project.platforms.is_empty() {
+            platform_rules?.get(tier).map(|b| (b.target_fps, b.limits.as_slice()))
+        } else {
+            project.tiers.get(tier).map(|b| (b.target_fps, b.limits.as_slice()))
+        }
+    });
+    for (target_fps, limits) in tier_budget.into_iter()
+        .chain(device_override.map(|b| (b.target_fps, b.limits.as_slice()))) {
+        if target_fps.is_some() { result.target_fps = target_fps; }
+        for l in limits {
             result.limits.retain(|old| old.metric != l.metric || old.stat != l.stat);
             result.limits.push(l.clone());
         }
@@ -858,6 +923,45 @@ mod tests {
             assert!(resolve_device(p, "Android", "unmatched", Some(&raw)).tier.is_none());
         }
         assert_eq!(rule_version(flat.projects.get("Game")), rule_version(grouped.projects.get("Game")));
+    }
+
+    #[test]
+    fn platform_blocks_keep_same_tier_budgets_independent() {
+        let c = config(r#"{"projects":{"Game":{
+            "iOS":{"low":{"models":["Phone",{"model":"FastPhone","budget":{"target_fps":60}}],
+                "target_fps":30,"limits":[{"metric":"frame_time","op":"lte","value":32}]}},
+            "Android":{"low":{"models":["Phone"],"target_fps":45}},
+            "hardware":[{"platform":"Android","soc":"chip","tier":"low"}],
+            "record_devices":{"manual":{"tier":"low"}}
+        }}}"#);
+        let p = c.projects.get("Game");
+        let phone = |name: &str| RawDeviceIdentity { model: Some(name.into()), ..Default::default() };
+        assert_eq!(resolve_device(p,"IPhonePlayer","capture",Some(&phone("Phone"))).target_fps,Some(30.0));
+        assert_eq!(resolve_device(p,"Android","capture",Some(&phone("Phone"))).target_fps,Some(45.0));
+        let fast = resolve_device(p,"iOS","capture",Some(&phone("FastPhone")));
+        assert_eq!(fast.target_fps,Some(60.0));
+        assert_eq!(fast.metric("frame_time","Frame","ms",Statistic::Mean,Some(30.0),false).budget,Some(32.0));
+        assert_eq!(resolve_device(p,"Windows","manual",None).target_fps,None);
+        let android_hardware = RawDeviceIdentity { soc: Some("chip".into()), ..Default::default() };
+        assert_eq!(resolve_device(p,"Android","capture",Some(&android_hardware)).target_fps,Some(45.0));
+        let serialized = serde_json::to_value(&c).unwrap();
+        let project = &serialized["projects"]["Game"];
+        assert_eq!(project["iOS"]["low"]["models"][0],"Phone");
+        assert!(project.get("models").is_none() && project.get("tiers").is_none());
+        let bytes = serde_json::to_vec(&c).unwrap();
+        assert!(CpuBudgetConfig::from_bytes(&bytes).is_ok());
+    }
+
+    #[test]
+    fn platform_blocks_reject_alias_duplicates_typos_and_mixed_styles() {
+        for json in [
+            r#"{"projects":{"Game":{"iOS":{},"ios":{}}}}"#,
+            r#"{"projects":{"Game":{"typo":{}}}}"#,
+            r#"{"projects":{"Game":{"iOS":{"low":{"model":[]}}}}}"#,
+            r#"{"projects":{"Game":{"iOS":{},"tiers":{"low":{"target_fps":30}}}}}"#,
+        ] {
+            assert!(CpuBudgetConfig::from_bytes(json.as_bytes()).is_err(),"{json}");
+        }
     }
 
     #[test]
