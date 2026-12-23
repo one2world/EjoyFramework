@@ -8,7 +8,7 @@ namespace EjoyFramework.Online;
 
 internal record LiveCommand(string Action, string Key = null, Guid RequestId = default, string Target = null,
     string Value = null, long Version = 0, long Score = 0, int Offset = 0, int Limit = 20,
-    long Start = 0, long End = 0, string Item = null, int Count = 0);
+    long Start = 0, long End = 0, string Item = null, int Count = 0, int Rollout = 100);
 internal record Schedule(long Start, long End, string Payload);
 internal record Letter(string Id, string Title, string Body, string Sender, long Sent, long End,
     string Item, int Count, MailState Status);
@@ -16,15 +16,15 @@ internal record GuildRecord(string Name, GuildMember[] Members);
 
 internal sealed partial class OnlineState
 {
-    public Dictionary<string, Dictionary<string, CloudSaveData>> Saves { get; init; } = new();
-    public Dictionary<string, Dictionary<string, long>> Boards { get; init; } = new();
-    public Dictionary<string, Dictionary<string, Letter>> Letters { get; init; } = new();
-    public Dictionary<string, GuildRecord> Guilds { get; init; } = new();
-    public Dictionary<string, Schedule> Activities { get; init; } = new();
-    public Dictionary<string, string> Settings { get; init; } = new();
+    public RecordMap<Dictionary<string, CloudSaveData>> Saves { get; init; } = new();
+    public RecordMap<Dictionary<string, long>> Boards { get; init; } = new();
+    public RecordMap<Dictionary<string, Letter>> Letters { get; init; } = new();
+    public RecordMap<GuildRecord> Guilds { get; init; } = new();
+    public RecordMap<Schedule> Activities { get; init; } = new();
+    public RecordMap<string> Settings { get; init; } = new();
 }
 
-internal sealed class LiveOperations(OnlineState state, HashSet<string> players)
+internal sealed partial class LiveOperations(OnlineState state, HashSet<string> players)
 {
     private static readonly object Conflict = new { error = "Conflict" };
     private static readonly object Missing = new { error = "NotFound" };
@@ -49,7 +49,9 @@ internal sealed class LiveOperations(OnlineState state, HashSet<string> players)
                 var rows = Ranking.Rank(scores.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => (x.Key, x.Key, x.Value)));
                 return new { error = "None", rows = rows.Skip(Math.Max(0, command.Offset)).Take(Math.Clamp(command.Limit, 1, 100)).ToArray() };
             case "Config":
-                return state.Settings.TryGetValue(command.Key, out var value) ? new { error = "None", value } : Missing;
+                return ReadConfig(actor, command.Key);
+            case "Progress":
+                return Progress(actor, command.Key, 0);
             case "Activity":
                 if (!state.Activities.TryGetValue(command.Key, out var schedule)) return Missing;
                 var calendar = new ActivitySchedule(() => Now);
@@ -71,24 +73,36 @@ internal sealed class LiveOperations(OnlineState state, HashSet<string> players)
     {
         switch (command.Action)
         {
+            case "CloseSeason":
+                if (!state.Boards.ContainsKey(command.Key)) return Missing;
+                state.ClosedSeasons[command.Key] = true;
+                return Success;
+            case "DefineAchievement":
+            case "DefineQuest":
+                if (command.Count < 1 || state.Goals.ContainsKey(command.Key)) return Conflict;
+                state.Goals[command.Key] = new(command.Count, command.Action == "DefineAchievement");
+                return Success;
+            case "ReportProgress":
+                if (!state.Known(players, command.Target)) return Missing;
+                return command.Count > 0 ? Progress(command.Target, command.Key, command.Count) : Conflict;
             case "Score":
-                if (!players.Contains(command.Target)) return Missing;
+                if (state.ClosedSeasons.ContainsKey(command.Key)) return Conflict;
+                if (!state.Known(players, command.Target)) return Missing;
                 if (!state.Boards.TryGetValue(command.Key, out var board))
                     state.Boards[command.Key] = board = new();
                 board[command.Target] = Math.Max(board.GetValueOrDefault(command.Target, long.MinValue), command.Score);
                 return Success;
             case "SetConfig":
-                if (command.Value == null) return Conflict;
-                state.Settings[command.Key] = command.Value;
-                return Success;
+            case "Rollback":
+                return PublishConfig(command);
             case "Schedule":
                 if (command.End <= command.Start || command.Start < 0) return Conflict;
                 state.Activities[command.Key] = new(command.Start, command.End, command.Value);
                 return Success;
             case "Deliver":
-                if (!players.Contains(command.Target)) return Missing;
+                if (!state.Known(players, command.Target)) return Missing;
                 if ((command.End != 0 && command.End <= Now) || command.Count < 0 ||
-                    (command.Count > 0 && string.IsNullOrWhiteSpace(command.Item))) return Conflict;
+                    (command.Count > 0 && (string.IsNullOrWhiteSpace(command.Item) || command.Item.Length > 96))) return Conflict;
                 if (!state.Letters.TryGetValue(command.Target, out var inbox))
                     state.Letters[command.Target] = inbox = new();
                 string id = command.RequestId.ToString("N");
@@ -132,6 +146,12 @@ internal sealed class LiveOperations(OnlineState state, HashSet<string> players)
             IReadOnlyList<MailAttachment> attachments = null;
             if (command.Action == "ReadMail") box.MarkRead(letter.Id);
             else if (!box.TryClaim(letter.Id, out attachments)) return Conflict;
+            if (attachments != null && letter.Count > 0)
+            {
+                var grant = state.Settle("mail", new(actor, "mail:" + letter.Id,
+                    [new AssetChange("Item", letter.Item, letter.Count)]));
+                if (grant.Error != "None") return new { error = grant.Error };
+            }
             inbox[letter.Id] = letter with { Status = mail.State };
             return new { error = "None", grantId = letter.Id, attachments };
         }

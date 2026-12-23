@@ -1,0 +1,87 @@
+# 在线服务部署、升级与验收
+
+首次接入先阅读[在线服务协议](OnlinePlatform.md)。客户端与宿主锁定同一 Git 提交。下述指令从 Framework 源码根目录运行。使用 .NET 8 SDK，服务端新增 Microsoft.Data.Sqlite 8.0.22 和 Npgsql 8.0.8，NuGet 还原依赖。Unity 客户端不会引用数据库驱动。
+
+## 选择存储
+
+| 环境 | 设置 | 事务范围 |
+|---|---|---|
+| 原项目联调 | EJOY_STORAGE=json，默认 | 兼容 online.json 和 friends.json，本机文件锁 |
+| 单机联调 | EJOY_STORAGE=sqlite | EJOY_STATE/online.db，SQLite 写事务 |
+| 多个服务实例 | EJOY_STORAGE=postgres，EJOY_DATABASE 从部署环境注入 | 同一 PostgreSQL 数据库，同一 EJOY_SCOPE 内以行锁串行协调 |
+
+不同游戏、正式服和测试服使用独立 EJOY_SCOPE 和凭据。共享 scope 的各实例必须使用相同身份配置、时钟基准及 EJOY_OUTBOX 设置。数据库表 ejoy_scopes 保存模式版本、提交版本、消息序号。ejoy_records 以 scope、集合、ID 为主键。按 ID 查询只读对应聚合，保存时比较原值，仅写变更行。房间清扫、匹配队列、会话管理等枚举仍扫描对应集合。当前每个 scope 串行处理事务，横向增加 HTTP 节点不会线性增加数据库吞吐量。
+
+设置 EJOY_PRODUCTION=true 启用启动检查，要求 SQL、显式 EJOY_SCOPE、EJOY_REQUIRE_SESSION=true，服务只接受 HTTPS，专服命令强制 instanceId。额外按玩家限制每秒 60 次操作。默认兼容模式只允许回环 HTTP 或 HTTPS。正式部署需配置证书、数据库权限、密钥分发、日志访问控制、备份、归档和告警。
+
+### 首次迁移
+
+1. 停止旧版本写入，完整备份目录。只有 friends.json 时先用 JSON 模式完成一次有效社交同步，产生 online.json。
+2. 准备全新的 scope，设置 EJOY_STATE 指向备份副本所在的受保护目录。升级前清理在途匹配、暂缓发奖，核对旧业务已经领取的附件。旧邮件不会自动补发。
+3. 执行以下命令。import 只接受 schema 1 及空 scope。verify 检查反序列化和好友关系双向性。export 会拒绝覆盖已有 online.export.json。
+
+```bash
+dotnet build Server~/Online -c Release
+app=Server~/Online/bin/Release/net8.0/EjoyFramework.Online.dll
+dotnet "$app" migrate
+dotnet "$app" import
+dotnet "$app" verify
+dotnet "$app" export
+dotnet "$app"
+```
+
+全新部署跳过 import。导出文件含账号摘要、票据及聊天等敏感数据。恢复演练时将导出副本命名为 online.json 并导入新的空 scope，逐项核对成员、账本、云存档和消息游标。SQL 导出不能代替数据库备份。回退旧宿主必须使用升级前备份，保留新库用于对账，避免旧程序覆盖新版本的数据。正式变更前完成离线回退演练。
+
+## P0 身份、资产与客户端
+
+- EJOY_OPERATORS 采用和 EJOY_ACCOUNTS 相同的 ID 到随机凭据映射，仅供可信账号和运维服务使用。/accounts 的 Provision 生成独立玩家及初始凭据，可用作游客。Rotate 更换动态账号凭据。Suspend、Restore 处理停用和恢复。Bind 用 playerId、provider、subject 唯一绑定。SignInBound 用 provider、subject、device 换取设备会话。调用方必须先验证平台身份。客户端没有直接签发权限。账号合并、实名、注销和平台 SDK 由业务及部署方接入。
+- /session 的 Devices、RevokeDevice 管理已登录设备。Renew 轮换同一设备的令牌。OnlineSession.RenewAsync 返回新实例，成功后旧实例释放，重新绑定订阅及传输。登录期间每个设备使用稳定且独立的 device。
+- EJOY_PUBLISHERS 允许 /publish 和 /settle。可信服务提交 target、operationId 和 changes。每条 change 包含 kind（Currency 或 Item）、key、amount。正数增加，负数消耗。按玩家和 operationId 永久去重，同键不同内容返回 Conflict，整批失败不部分入账。使用业务事件 ID，例如赛季、对局、奖励类型的组合。禁止玩家自己提交结算。冲正使用独立流水。
+- /live Claim 在同一事务内将邮件附件作为 Item 入账，保留 mail: 前缀。**已有项目迁移后关闭原来的客户端或业务重复发放路径。** 存量 Grant 可用于对账。/assets 传 key 为 operationId 查询余额及回执。货币奖励用可信结算接口。
+- SQL 普通操作回执保留 60 分钟。过期后重试先查询状态。将 EJOY_OUTBOX=true 设在所有实例上，可将通知与领域变更一起提交。单个可信下游通过 /outbox Read 每批读取 64 条，按 scope 和 event.sequence 幂等应用，再提交 Ack 和 after。应答丢失可重复读取。无消费者时关闭或监控积压。
+
+### Unity 调用
+
+使用 EjoyFramework.GamePlay.Online 和 EjoyFramework.GamePlay.Matchmaking。以下代码中的 account 由登录层持有，长期订阅由大厅持有。
+
+```csharp
+using var service = new HttpRosterService(account);
+var room = await service.CreateAsync("Friends", 4, true, Guid.NewGuid(), token);
+if (room.Error != OnlineError.None) return;
+var sync = await service.SyncAsync(RosterKind.Room, room.Value.Id, token);
+if (sync.Error != OnlineError.None) return;
+var change = Guid.NewGuid();
+var error = await service.SetPropertiesAsync(sync.Value,
+    new[] { new RosterProperty("map", selectedMap) }, change, resetReady: true, token: token);
+```
+
+Party 和 Room 复用 /roster。SetProperties 仅队长或房主可调用，可选 resetReady。SetMemberProperties 只更新当前账号，禁止指定 target 或 playerId。命令携带 kind、id、revision、requestId 和 properties 数组，每项 key、value。每组最多 16 项，每项值最多 256 UTF-8 字节。每位成员最多 4 项，每项值最多 64 字节。键最长 32 个字符，空值删除。Sync 恢复后使用 snapshot.GetProperty("map")、snapshot.GetProperty("look", playerId)。属性随成员离开清理，不进入公开目录。修改会递增 revision，使开局前已绑定的匹配过期。
+
+HttpRosterService 同时实现 IRoomDirectory。JoinByInviteAsync 的 InviteCredential 传指定接收人的在线邀请 ID。权限与有效期由服务核验。HttpSocialService 实现 ISocialService，订阅后主动 PollAsync，按需定时刷新。HttpChatTransport 实现 IChatTransport，Connect 后按频道类型 PollAsync，持久化 Cursor。account.CloudSaves 实现 ICloudSaveBackend，回调 Upload 的 Version 为待写入的新版本。优先使用显式 expectedVersion 的 SaveAsync，初始值为 0。GetAssetsAsync、GetMailAsync、ClaimMailAsync、GetLeaderboardAsync、GetActivityAsync、GetConfigAsync、GetProgressAsync、GuildAsync 返回强类型响应。见[双客户端示例](../Tools~/Online/OnlineIntegrationTests.cs)。
+
+## P1 运行与调度
+
+- /messages Read 和 SSE 按设备恢复游标，Ack 保留其他设备的读取权。旧直连凭据使用账号游标。在线通知环形窗口为 256，History 按 after 分页读取最近 1024 条聊天。正式长期聊天历史需归档。SQL 模式跨节点以 20 秒心跳到期判断离线，宿主退出后可能短暂保留在线状态。
+- /match Start 传 requireAcceptance=true，或使用 QueueAsync(request, true)。整场进入 Confirming 后每位成员调用 ConfirmMatchAsync，全部同意后发放独立票据。15 秒超时或任一玩家拒绝释放整场。GetMatchAsync 查询当前状态。原有单次匹配接口默认无需确认。
+- 独立节点执行 dotnet "$app" agent，复用 Workers 配置监督进程，子进程获取每次启动独立的 EJOY_INSTANCE_ID。节点配置可由部署系统下发。游戏专服负责向统一 Online 宿主注册，所有 /server 命令传同一个 instanceId，Admit 的 generation 从 1 递增，重试沿用同一连接 ID 和代次。租约过期后以新实例重新注册。先 Drain 并继续心跳，等待存量对局结束再更新进程。
+- 可选 LAN 房主由服务配置 LanHosts__玩家ID 指定允许的 IP:端口。队长在 /match Start 传 lan=true，或 GroupAttributes["hosting"]="Lan"，teamSize 必须等于实际队伍人数。房主每 10 秒 LanHeartbeat，逐个 LanAdmit 传 searchId、playerId、ticketId、connectionId、generation。开局前队长 Cancel，结束 LanFinish，均携带 searchId。下一轮生成新 searchId。LAN 只对该队可用，无法进入普通专服池。房主不获得运营权限，游戏另行验证地址可达性。
+- /health 提供最近 2048 次请求延迟分位、失败数、托管内存和队列指标。/admin 由 Operator 查询 Audit、Ledger、Servers、Releases。Tools~/Online/admin.py 读取 EJOY_URL 和对应角色的 EJOY_ADMIN_TOKEN，从标准输入接收命令，拒绝重定向和输出新签发的密钥。
+
+## P2 网络、检查点与运营
+
+- 匹配可声明 region 和 fallbackRegion，优先主区域，其次允许的备选，必须同 buildId。跨区需要共享权威存储。专服在 Playing 时提交 /server Checkpoint，携带 matchId、递增 tick 和不透明 payload（最多 49152 字符，请求总量仍限 64 KiB）。Migrate 指定 destination 专服 ID。原租约到期时，后续清扫会尝试使用检查点和剩余容量切换，否则结束为 Expired。新专服在 assignments 中看到 recovering，调用 Restore 加载状态后再准入。MatchId 保持，票据轮换。业务负责检查点完整性、版本、模拟恢复及旧进程停止。
+- EJOY_UDP_PORT 默认关闭。EJOY_UDP_BIND 默认 127.0.0.1。/datagram Open 仅允许已分配的玩家和专服。双方分别使用绑定的 IPv4 UDP 套接字发送 32 字节 probe，同一套接字接收 32 字节 proof，HTTP Confirm 回传大写十六进制 proof。30 秒内重复 Confirm 续期和获取对端候选。DatagramRoute.OpenAsync 通过注入的 exchange 完成握手。双方从原套接字同时探测直连，SelectAsync 使用游戏提供的可取消认证探测，失败回退 Relay。地址变化时重新 Open。结束 Close。双方必须使用同一中继节点，单包最多 1200 字节，最多 512 个端点。中继本身不加密游戏载荷，公网部署前需保护游戏数据并实测跨 NAT 和限流。不支持完整 ICE/TURN 或透明跨节点中继。
+- /publish SetConfig 传 rollout（0–100），复用 StableHash 稳定分流。Rollback 指定历史 version 并生成新版本。CloseSeason 冻结对应榜单，新赛季使用新 key。DefineQuest、DefineAchievement 传 count 定义单目标，ReportProgress 传 target、count。/live Progress 查询。复杂目标、奖励和赛季规则由业务定义。
+
+## 自动化验收
+
+```bash
+dotnet build Server~/Tests/RelayProbe -c Release
+(cd Server~/Tests && python3 -B -m unittest online platform_tests operations live production)
+# EJOY_DATABASE 必须指向隔离测试库，测试使用独立随机 scope
+(cd Server~/Tests && TEST_STORAGE=postgres python3 -B -m unittest production)
+python3 -B Tools~/Online/load.py --players 100 --rounds 2 --concurrency 8
+python3 -B Tools~/Online/unity_probe.py "$UNITY_EDITOR" "$DISPOSABLE_UNITY_PROJECT" "$REPORT_XML"
+```
+
+Unity 测试工程需将 Framework 加入 testables。压测只使用临时 SQLite 和模拟账号，不能替代公网、长期稳定性或生产容量测试。上线前应完成真实证书和平台验证、数据库恢复演练、跨机器网络验证、业务对局恢复、监控告警和容量验收。

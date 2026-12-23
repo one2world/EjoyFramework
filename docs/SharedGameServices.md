@@ -1,6 +1,6 @@
 # 跨项目接入与独立服务
 
-新项目从[在线服务接入指南](OnlinePlatform.md)开始。下文保留旧协议迁移和本地 API。
+数据库升级、权威资产入账和设备游标见[部署指南](OnlineDeployment.md)。新项目从[在线服务接入指南](OnlinePlatform.md)开始。下文保留旧协议迁移和本地 API。
 
 ## 迁移顺序
 
@@ -67,7 +67,7 @@ session.Connect();
 - baseUrl 传服务根地址。另一个账号用 `service.ExecuteAsync(RosterKind.Room, roomId, RosterAction.Join, null, -1, requestId, token)`，成功后 SyncAsync 获取快照和容量。重新连接可省略 SyncAsync 的 id，按账号恢复当前成员资格。
 - 在 Unity 主线程定时调用 `service.Poll()`，建议每 1 至 4 秒一次。每类只订阅一份，旧请求完成前不重复轮询。60 秒无同步或有效活动后，服务端下一次清扫释放席位。掉线时断开订阅，恢复后重新 Connect。主动离开使用 Leave，切账号时先 Dispose 会话再释放服务。
 - 等待 IsSynchronized 再使用 session.ExecuteAsync 发送 Ready、Unready、Remove、TransferOwnership、Leave。换座调用 `service.MoveAsync(room.Id, seat, session.Revision, requestId)`。命令结果通过后续同步反映在模型中。版本冲突先同步再决定是否产生新操作。
-- 创建、加入、修改都需要非空 Guid。重试保留原键、版本和参数。每个账号按请求键回放原结果 2 分钟，最多缓存 4096 条，全局满时返回 Unavailable。超时或本地取消后服务端仍可能已提交。过期、重启或重试结果与当前状态不一致时先 Sync，再决定下一步。
+- 创建、加入、修改都需要非空 Guid。重试保留原键、版本和参数。JSON 模式每个账号按请求键回放原结果 2 分钟，最多缓存 4096 条，全局满时返回 Unavailable。超时或本地取消后服务端仍可能已提交。过期、重启或重试结果与当前状态不一致时先 Sync，再决定下一步。
 - 回包只包含成员和状态。传输端将操作失败报告给 SyncFailed，业务收到 NotFound 或 Forbidden 时应释放对应会话，清空 UI 并退出关联匹配。其他错误由调用者处理重连策略。
 
 ## 本地房主与回合

@@ -6,7 +6,8 @@ namespace EjoyFramework.Online;
 /// <summary>A per-match duplex channel. Both authenticated endpoints must reach the same host.</summary>
 internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
 {
-    private readonly record struct Link(string Match, string Player);
+    internal readonly record struct Link(string Match, string Player, string Assignment = null);
+    internal record Access(bool Server, Link Link);
     private sealed class Peer
     {
         public readonly Channel<byte[]> Outgoing = Channel.CreateBounded<byte[]>(32);
@@ -15,16 +16,18 @@ internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
     private readonly object m_Gate = new();
     private readonly Dictionary<(Link, bool), Peer> m_Peers = new();
 
-    private Task<Identity> Resolve(Link link, string credential, CancellationToken token) =>
+    internal Task<Access> Resolve(Link link, string credential, CancellationToken token) =>
         store.Run(state =>
         {
             var user = identities.Authenticate(state, credential, false);
-            if (user == null || user.Role == Role.Publisher || (!user.Server && user.Id != link.Player)) return null;
+            if (user == null || user.Role is not (Role.Player or Role.Server) || (!user.Server && user.Id != link.Player)) return null;
             var search = state.Searches.Values.FirstOrDefault(t => t.MatchId == link.Match &&
-                t.Status == SearchStatus.Playing && t.Until > state.Now && t.Players.Contains(link.Player));
+                (t.Status is SearchStatus.Assigned or SearchStatus.Playing) && t.Until > state.Now && t.Players.Contains(link.Player));
             if (search == null || (user.Server && user.Id != search.Server) ||
                 state.Servers[search.Server].Until <= state.Now) return null;
-            return user;
+            string assignment = search.Tickets[link.Player];
+            if (link.Assignment != null && link.Assignment != assignment) return null;
+            return new Access(user.Server, link with { Assignment = assignment });
         }, token);
 
     public async Task Accept(HttpContext context, string match, string player, CancellationToken stopping)
@@ -35,6 +38,7 @@ internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
         string credential = (string)context.Items["credential"];
         var identity = await Resolve(link, credential, lifetime.Token);
         if (identity == null) { context.Response.StatusCode = 403; return; }
+        link = identity.Link;
         var key = (link, identity.Server);
         var peer = new Peer();
         lock (m_Gate)

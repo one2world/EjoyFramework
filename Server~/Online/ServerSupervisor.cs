@@ -26,6 +26,7 @@ internal sealed class ServerSupervisor(IConfiguration configuration, ILogger<Ser
         int delay = 1;
         while (!token.IsCancellationRequested)
         {
+            start.Environment["EJOY_INSTANCE_ID"] = Guid.NewGuid().ToString("N");
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start game server.");
             log.LogInformation("Started worker {Worker} with PID {Pid}", worker.Key, process.Id);
             long began = Stopwatch.GetTimestamp();

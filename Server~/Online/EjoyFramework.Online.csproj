@@ -6,6 +6,12 @@
     <LiveOps>../../Runtime/GamePlay/LiveOps</LiveOps>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.22" />
+    <PackageReference Include="Npgsql" Version="8.0.8" />
+    <Compile Include="../../Runtime/GamePlay/Items/*.cs" />
+    <Compile Include="$(LiveOps)/Quest/*.cs;$(LiveOps)/Achievements/*.cs;$(LiveOps)/Experiments/*.cs" />
+    <Compile Include="../../Runtime/Core/Text/StringHash.cs;../../Runtime/Core/Text/StringHashRegistry.cs" />
+    <Compile Include="../../Runtime/Core/FrameworkException.cs;../../Runtime/Core/Log/*.cs;../../Runtime/Core/Utility/Utility.Text.cs" />
     <Compile Include="$(LiveOps)/Social/ISocialService.cs;$(LiveOps)/Social/Party.cs;$(LiveOps)/Social/PartySlot.cs" />
     <Compile Include="$(LiveOps)/Matchmaking/Room*.cs;$(LiveOps)/Matchmaking/RosterSession.cs" />
     <Compile Include="$(LiveOps)/Chat/ChatMessage.cs" />

@@ -12,15 +12,15 @@ internal record Contact(string Id, bool Online,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Look);
 internal record PendingInvitation(string Id, string Peer, bool Outgoing, bool Room,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Look,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Kind);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Kind, long ExpiresAt, string GroupId);
 internal record SocialSnapshot(string Actor, string Error, Contact[] Contacts, PendingInvitation[] Pending, string Join);
 internal record PresenceLease(string Actor, DateTimeOffset Seen, string Room, int Look, string Instance);
 
 internal sealed partial class OnlineState
 {
-    public Dictionary<string, PresenceLease> Presence { get; init; } = new();
-    public Dictionary<string, string> LanInvites { get; init; } = new();
-    public Dictionary<string, HashSet<string>> Blocked { get; init; } = new();
+    public RecordMap<PresenceLease> Presence { get; init; } = new();
+    public RecordMap<string> LanInvites { get; init; } = new();
+    public RecordMap<HashSet<string>> Blocked { get; init; } = new();
 
     public bool IsBlocked(string a, string b) =>
         (Blocked.TryGetValue(a, out var left) && left.Contains(b)) ||
@@ -49,7 +49,7 @@ internal sealed class PresenceHost : IDisposable
 
 internal sealed class SocialService(OnlineState state, HashSet<string> players, PresenceHost instance)
 {
-    private bool Live(PresenceLease lease) => lease != null && instance.Active(lease.Instance) &&
+    private bool Live(PresenceLease lease) => lease != null && (state.Persistent || instance.Active(lease.Instance)) &&
         state.Now - lease.Seen < TimeSpan.FromSeconds(20);
 
     private PresenceLease Latest(string player) => state.Presence.Values
@@ -96,14 +96,15 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
     public SocialSnapshot Snapshot(string actor, SocialCommand command, OnlineError error, string join = "")
     {
         int? Appearance(string player) => command.Look.HasValue ? Latest(player)?.Look ?? 0 : null;
-        var contacts = players.Where(id => state.Friends.Contains(Friendship.Between(id, actor)))
+        var contacts = state.Contacts(actor).Where(id => players.Contains(id) || state.Accounts.ContainsKey(id))
             .Select(id => new Contact(id, Latest(id) != null, Appearance(id))).ToArray();
         var pending = state.Invitations.Values.Where(i => i.State == InvitationState.Pending &&
             (i.SenderId == actor || i.RecipientId == actor)).Select(i =>
         {
             string peer = i.SenderId == actor ? i.RecipientId : i.SenderId;
             return new PendingInvitation(i.Id, peer, i.SenderId == actor, i.Kind == InvitationKind.Room,
-                Appearance(peer), i.Kind == InvitationKind.Friend || state.LanInvites.ContainsKey(i.Id) ? null : i.Kind.ToString());
+                Appearance(peer), i.Kind == InvitationKind.Friend || state.LanInvites.ContainsKey(i.Id) ? null : i.Kind.ToString(),
+                i.ExpiresAt.ToUnixTimeMilliseconds(), state.LanInvites.ContainsKey(i.Id) ? null : i.TargetId);
         }).ToArray();
         return new(actor, error.ToString(), contacts, pending, join);
     }
@@ -127,7 +128,7 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
             var result = invitation.Respond(actor, response, state.Now, () =>
             {
                 if (invitation.Kind == InvitationKind.Friend)
-                    state.Friends.Add(Friendship.Between(actor, invitation.SenderId));
+                    state.SetFriends(Friendship.Between(actor, invitation.SenderId), true);
                 else if (!lan)
                 {
                     if (!state.Groups.TryGetValue(invitation.TargetId, out var group) ||
@@ -142,20 +143,20 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
             {
                 var host = state.Presence.GetValueOrDefault(source);
                 if (state.Now >= invitation.ExpiresAt || !Live(host) || host.Room != invitation.TargetId ||
-                    !state.Friends.Contains(Friendship.Between(actor, invitation.SenderId))) return OnlineError.Expired;
+                    !state.AreFriends(Friendship.Between(actor, invitation.SenderId))) return OnlineError.Expired;
                 join = invitation.TargetId;
             }
             return result;
         }
 
-        if (actor == target || !players.Contains(target)) return OnlineError.NotFound;
+        if (actor == target || !state.Known(players, target)) return OnlineError.NotFound;
         var pair = Friendship.Between(actor, target);
         if (command.Action is "remove" or "block" or "unblock")
         {
             if (!state.Blocked.TryGetValue(actor, out var blocked)) state.Blocked[actor] = blocked = new();
             if (command.Action == "unblock") { blocked.Remove(target); return OnlineError.None; }
             if (command.Action == "block") blocked.Add(target);
-            state.Friends.Remove(pair);
+            state.SetFriends(pair, false);
             foreach (var item in state.Invitations.Values)
                 if (Friendship.Between(item.SenderId, item.RecipientId) == pair)
                     item.Respond(item.SenderId, InvitationState.Revoked, state.Now);
@@ -165,7 +166,7 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
         if (state.IsBlocked(actor, target) || command.Action is not ("friend" or "invite" or "inviteGroup"))
             return OnlineError.Forbidden;
         bool friend = command.Action == "friend";
-        if (friend == state.Friends.Contains(pair)) return OnlineError.Forbidden;
+        if (friend == state.AreFriends(pair)) return OnlineError.Forbidden;
         var kindToSend = friend ? InvitationKind.Friend : InvitationKind.Room;
         string destination = null;
         if (command.Action == "inviteGroup")

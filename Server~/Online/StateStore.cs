@@ -16,27 +16,55 @@ internal readonly record struct Friendship(string First, string Second)
 internal record Membership(RosterSnapshot Snapshot, Dictionary<string, DateTimeOffset> Seen, bool Private);
 internal record Receipt(string Actor, Guid Id, string Request, JsonElement Result, DateTimeOffset Until);
 internal record Login(string Player, string Device, DateTimeOffset Until, string Account);
-internal record Notice(long Sequence, string Type, string Source, string Value, DateTimeOffset At);
+internal record Notice(long Sequence, string Type, string Source, string Value, DateTimeOffset At, string Channel = null);
 
 internal sealed partial class OnlineState
 {
     public int Schema { get; init; } = 1;
     public long Version { get; set; }
     public HashSet<Friendship> Friends { get; init; } = new();
-    public Dictionary<string, Invitation> Invitations { get; init; } = new();
-    public Dictionary<string, Membership> Groups { get; init; } = new();
-    public Dictionary<string, Login> Sessions { get; init; } = new();
+    public RecordMap<Invitation> Invitations { get; init; } = new();
+    public RecordMap<Membership> Groups { get; init; } = new();
+    public RecordMap<Login> Sessions { get; init; } = new();
     public List<Receipt> Receipts { get; init; } = new();
-    public Dictionary<string, List<Notice>> Inbox { get; init; } = new();
+    public RecordMap<List<Notice>> Inbox { get; init; } = new();
     public long Sequence { get; set; }
 
     [JsonIgnore] public DateTimeOffset Now { get; set; }
     [JsonIgnore] public bool Dirty { get; set; }
 
+    [JsonIgnore] public bool Persistent { get; init; }
+    public RecordMap<HashSet<string>> Relations { get; init; } = new();
+    public RecordMap<Receipt> Operations { get; init; } = new();
+    public IEnumerable<string> Contacts(string id) => Relations.TryGetValue(id, out var contacts) ? contacts : [];
+    public bool AreFriends(Friendship pair) => Contacts(pair.First).Contains(pair.Second);
+    public void SetFriends(Friendship pair, bool add)
+    {
+        void Update(string id, string peer)
+        {
+            if (!Relations.TryGetValue(id, out var contacts)) Relations[id] = contacts = new();
+            if (add) contacts.Add(peer);
+            else contacts.Remove(peer);
+        }
+        Update(pair.First, pair.Second);
+        Update(pair.Second, pair.First);
+    }
+
+    public void MigrateLegacy()
+    {
+        foreach (var pair in Friends) SetFriends(pair, true);
+        Friends.Clear();
+        foreach (var item in Receipts) Operations[item.Actor + "/" + item.Id] = item;
+        Receipts.Clear();
+    }
+
+    [JsonIgnore] public bool EnableOutbox { get; set; }
+
     public void Notify(string player, string type, string source, string value)
     {
         if (!Inbox.TryGetValue(player, out var list)) Inbox[player] = list = new();
         list.Add(new Notice(++Sequence, type, source, value, Now));
+        if (EnableOutbox) Outbox.Add(Sequence.ToString(), new(player, list[^1]));
         if (list.Count > 256)
         {
             Dropped[player] = list[0].Sequence;
@@ -48,14 +76,16 @@ internal sealed partial class OnlineState
     public object Once<T>(string actor, Guid id, T request, Func<object> run)
     {
         if (id == Guid.Empty) return new { error = OnlineError.Conflict };
-        Receipts.RemoveAll(x => x.Until <= Now);
+        if (!Persistent)
+            foreach (var entry in Operations)
+                if (entry.Value.Until <= Now) Operations.Remove(entry.Key);
+        string key = actor + "/" + id;
         string fingerprint = Digest(typeof(T).Name + JsonSerializer.Serialize(request));
-        var prior = Receipts.Find(x => x.Actor == actor && x.Id == id);
-        if (prior != null)
+        if (Operations.TryGetValue(key, out var prior) && prior.Until > Now)
             return prior.Request == fingerprint ? prior.Result : new { error = OnlineError.Conflict };
-        if (Receipts.Count >= 4096) return new { error = OnlineError.Unavailable };
+        if (!Persistent && Operations.Count >= 4096) return new { error = OnlineError.Unavailable };
         var result = run();
-        Receipts.Add(new(actor, id, fingerprint, JsonSerializer.SerializeToElement(result, StateStore.Json), Now.AddMinutes(2)));
+        Operations[key] = new(actor, id, fingerprint, JsonSerializer.SerializeToElement(result, StateStore.Json), Now.AddMinutes(Persistent ? 60 : 2));
         Dirty = true;
         return result;
     }
@@ -64,7 +94,7 @@ internal sealed partial class OnlineState
 }
 
 /// <summary>Small deployments sharing one local directory. Never expose an uncommitted object.</summary>
-internal sealed class StateStore(string folder, TimeProvider clock)
+internal sealed class StateStore(string folder, TimeProvider clock, SqlDatabase database = null)
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -86,6 +116,13 @@ internal sealed class StateStore(string folder, TimeProvider clock)
         await m_Writer.WaitAsync(cancellation);
         try
         {
+            if (database != null)
+            {
+                bool changed = false;
+                var value = await database.ExecuteAsync(db => db.Run(action, clock, out changed), cancellation);
+                if (changed) SignalChange();
+                return value;
+            }
             using var lease = await AcquireAsync(cancellation);
             OnlineState state;
             if (File.Exists(m_Path))
@@ -101,6 +138,7 @@ internal sealed class StateStore(string folder, TimeProvider clock)
                 if (File.Exists(legacy))
                     state.Friends.UnionWith(JsonSerializer.Deserialize<Friendship[]>(File.ReadAllBytes(legacy), Json));
             }
+            state.MigrateLegacy();
             state.Now = clock.GetUtcNow();
             T result = action(state);
             if (state.Dirty)
@@ -113,12 +151,15 @@ internal sealed class StateStore(string folder, TimeProvider clock)
                     output.Flush(flushToDisk: true);
                 }
                 File.Move(temporary, m_Path, true);
-                Interlocked.Exchange(ref m_Changed, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+                SignalChange();
             }
             return result;
         }
         finally { m_Writer.Release(); }
     }
+
+    private void SignalChange() =>
+        Interlocked.Exchange(ref m_Changed, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
     private async Task<FileStream> AcquireAsync(CancellationToken token)
     {

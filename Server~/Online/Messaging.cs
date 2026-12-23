@@ -9,27 +9,40 @@ internal record Delivery(long Cursor, bool Gap, Notice[] Items);
 
 internal sealed partial class OnlineState
 {
-    public Dictionary<string, long> Dropped { get; init; } = new();
-    public Dictionary<string, long> Acknowledged { get; init; } = new();
+    public RecordMap<long> Dropped { get; init; } = new();
+    public RecordMap<long> Acknowledged { get; init; } = new();
 
-    public Delivery ReadInbox(string player, long after)
+    public RecordMap<List<Notice>> ChatHistory { get; init; } = new();
+
+    private string Consumer(Identity user) => user.Session == null ? user.Id :
+        user.Id + "/" + Digest(Sessions[user.Session].Device);
+
+    public Delivery ReadInbox(Identity user, long after)
     {
-        long cursor = Math.Max(after, Acknowledged.GetValueOrDefault(player));
+        string player = user.Id;
+        long cursor = Math.Max(after, Acknowledged.GetValueOrDefault(Consumer(user)));
         var entries = Inbox.TryGetValue(player, out var list)
             ? list.Where(n => n.Sequence > cursor).Take(64).ToArray() : [];
         return new(entries.LastOrDefault()?.Sequence ?? cursor, cursor < Dropped.GetValueOrDefault(player), entries);
     }
 
-    public object Message(string player, MessageCommand request)
+    public object Message(Identity user, MessageCommand request)
     {
-        if (request.Action == "Read") return ReadInbox(player, request.After);
+        string player = user.Id;
+        if (request.Action == "Read") return ReadInbox(user, request.After);
+        if (request.Action == "History")
+        {
+            var history = ChatHistory.GetValueOrDefault(player) ?? [];
+            var items = history.Where(n => n.Sequence > request.After).Take(64).ToArray();
+            return new Delivery(items.LastOrDefault()?.Sequence ?? request.After, false, items);
+        }
         if (request.Action == "Ack")
         {
             if (request.After > Sequence || request.After < 0) return new { error = "Conflict" };
-            if (request.After > Acknowledged.GetValueOrDefault(player))
+            string consumer = Consumer(user);
+            if (request.After > Acknowledged.GetValueOrDefault(consumer))
             {
-                Acknowledged[player] = request.After;
-                if (Inbox.TryGetValue(player, out var inbox)) inbox.RemoveAll(n => n.Sequence <= request.After);
+                Acknowledged[consumer] = request.After;
                 Dirty = true;
             }
             return new { error = "None" };
@@ -39,7 +52,7 @@ internal sealed partial class OnlineState
         return Once(player, request.RequestId, request, () =>
         {
             IEnumerable<string> recipients;
-            if (request.Channel == "Direct" && Friends.Contains(Friendship.Between(player, request.Target)))
+            if (request.Channel == "Direct" && AreFriends(Friendship.Between(player, request.Target)))
                 recipients = [player, request.Target];
             else if (request.Channel == "Group" && Groups.TryGetValue(request.Target, out var group)
                      && group.Seen.ContainsKey(player)) recipients = group.Seen.Keys;
@@ -47,8 +60,15 @@ internal sealed partial class OnlineState
             var message = new ChatMessage(Guid.NewGuid().ToString("N"), request.Target, player, player,
                 request.Text, Now.ToUnixTimeMilliseconds());
             foreach (string recipient in recipients)
-                if (!IsBlocked(player, recipient)) Notify(recipient, "Chat", player,
-                    JsonSerializer.Serialize(message, StateStore.Json));
+            {
+                if (IsBlocked(player, recipient)) continue;
+                var copy = request.Channel == "Direct" && recipient != player
+                    ? new ChatMessage(message.Id, player, player, player, request.Text, message.EpochMs) : message;
+                Notify(recipient, "Chat", player, JsonSerializer.Serialize(copy, StateStore.Json));
+                if (!ChatHistory.TryGetValue(recipient, out var history)) ChatHistory[recipient] = history = new();
+                history.Add(Inbox[recipient][^1] with { Channel = request.Channel });
+                if (history.Count > 1024) history.RemoveAt(0);
+            }
             return new { error = "None", message.Id };
         });
     }
@@ -75,7 +95,7 @@ internal static class EventStream
                 var batch = await store.Run(state =>
                 {
                     var user = identities.Authenticate(state, key, false);
-                    return user is { Role: Role.Player } ? state.ReadInbox(user.Id, cursor) : null;
+                    return user is { Role: Role.Player } ? state.ReadInbox(user, cursor) : null;
                 }, lifetime.Token);
                 if (batch == null)
                 {

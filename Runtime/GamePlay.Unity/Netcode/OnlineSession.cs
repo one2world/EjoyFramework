@@ -12,10 +12,10 @@ using UnityEngine;
 
 namespace EjoyFramework.GamePlay.Online
 {
-    public enum OnlineEndpoint { Roster, Social, Messages, Match, Live }
+    public enum OnlineEndpoint { Roster, Social, Messages, Match, Live, Assets, Datagram }
 
     /// <summary>Owns one authenticated device. All endpoints share the same origin and cancellation lifetime.</summary>
-    public sealed class OnlineSession : IDisposable
+    public sealed partial class OnlineSession : IDisposable
     {
         private readonly IHttpClient m_Http;
         private readonly string m_BaseUrl;
@@ -74,6 +74,8 @@ namespace EjoyFramework.GamePlay.Online
                 OnlineEndpoint.Social => "social",
                 OnlineEndpoint.Messages => "messages",
                 OnlineEndpoint.Roster => "roster",
+                OnlineEndpoint.Assets => "assets",
+                OnlineEndpoint.Datagram => "datagram",
                 OnlineEndpoint.Live => "live",
                 OnlineEndpoint.Match => "match",
                 _ => throw new ArgumentOutOfRangeException(nameof(endpoint))

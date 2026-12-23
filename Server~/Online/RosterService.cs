@@ -5,7 +5,7 @@ namespace EjoyFramework.Online;
 
 internal record RosterCommand(string Kind, string Action, string Id = null, Guid RequestId = default,
     long Revision = -1, string Target = null, int Capacity = 0, int Seat = -1, bool Private = false,
-    string Cursor = null, int PageSize = 20, int MinimumFreeSlots = 1);
+    string Cursor = null, int PageSize = 20, int MinimumFreeSlots = 1, RosterProperty[] Properties = null, bool ResetReady = false, string Name = null, string Invite = null);
 
 internal record RosterReply(OnlineError Error, RosterSnapshot Snapshot = null);
 
@@ -21,7 +21,7 @@ internal sealed class RosterService(OnlineState state)
                 g.Snapshot.Slots.Count - g.Seen.Count >= Math.Max(1, command.MinimumFreeSlots) &&
                 string.CompareOrdinal(g.Snapshot.Id, command.Cursor) > 0)
                 .OrderBy(g => g.Snapshot.Id, StringComparer.Ordinal).Take(Math.Clamp(command.PageSize, 1, 64) + 1)
-                .Select(g => new { g.Snapshot.Id, capacity = g.Snapshot.Slots.Count, playerCount = g.Seen.Count }).ToList();
+                .Select(g => new { g.Snapshot.Id, g.Snapshot.Name, capacity = g.Snapshot.Slots.Count, playerCount = g.Seen.Count }).ToList();
             string cursor = null;
             if (items.Count > Math.Clamp(command.PageSize, 1, 64))
             {
@@ -42,7 +42,23 @@ internal sealed class RosterService(OnlineState state)
             }
             return new RosterReply(OnlineError.None, group.Snapshot);
         }
-        return state.Once(actor, command.RequestId, command, () => Apply(kind, actor, command));
+        return state.Once(actor, command.RequestId, command, () => command.Action == "JoinByInvite"
+            ? Accept(actor, kind, command.Invite) : Apply(kind, actor, command));
+    }
+
+    private RosterReply Accept(string actor, RosterKind kind, string id)
+    {
+        if (string.IsNullOrEmpty(id) || !state.Invitations.TryGetValue(id, out var invitation) ||
+            state.LanInvites.ContainsKey(id) || invitation.RecipientId != actor || invitation.Kind.ToString() != kind.ToString())
+            return new(OnlineError.InvalidCredential);
+        if (invitation.ExpiresAt <= state.Now) return new(OnlineError.Expired);
+        if (!state.Groups.TryGetValue(invitation.TargetId, out var group) || group.Snapshot.OwnerId != invitation.SenderId)
+            return new(OnlineError.Forbidden);
+        var error = invitation.Respond(actor, InvitationState.Accepted, state.Now, () =>
+            Apply(kind, actor, new(kind.ToString(), "Join", invitation.TargetId), true).Error);
+        if (error != OnlineError.None) return new(error);
+        return Find(kind, actor)?.Snapshot is { } joined && joined.Id == invitation.TargetId
+            ? new(OnlineError.None, joined) : new(OnlineError.Conflict);
     }
 
     private Membership Find(RosterKind kind, string player) =>
@@ -54,15 +70,16 @@ internal sealed class RosterService(OnlineState state)
         Membership group;
         if (command.Action == "Create")
         {
-            if (current != null || command.Capacity is < 1 or > 64) return new(OnlineError.Conflict);
+            if (command.Name?.Length > 64 || current != null || command.Capacity is < 1 or > 64) return new(OnlineError.Conflict);
             string id = Guid.NewGuid().ToString("N");
             var slots = Enumerable.Range(0, command.Capacity).Select(i => new RoomSlot(i, null, false)).ToArray();
-            group = new(new(kind, id, 0, null, slots), new(), command.Private);
+            group = new(new(kind, id, 0, null, slots, name: command.Name, isPrivate: command.Private), new(), command.Private);
         }
         else if (string.IsNullOrEmpty(command.Id) || !state.Groups.TryGetValue(command.Id, out group)
                  || group.Snapshot.Kind != kind) return new(OnlineError.NotFound);
 
         var previous = group.Snapshot;
+        var properties = previous.Properties.ToList();
         var room = kind == RosterKind.Room ? new Room(previous.Id, previous.Id, previous.Slots.Count, isPrivate: group.Private) : null;
         var party = kind == RosterKind.Party ? new Party(previous.Id, previous.Slots.Count) : null;
         room?.Apply(previous);
@@ -90,12 +107,37 @@ internal sealed class RosterService(OnlineState state)
             }
             switch (command.Action)
             {
+                case "SetProperties":
+                case "SetMemberProperties":
+                    bool personal = command.Action == "SetMemberProperties";
+                    if ((!personal && previous.OwnerId != actor) || (personal && command.ResetReady) ||
+                        !string.IsNullOrEmpty(command.Target)) return new(OnlineError.Forbidden);
+                    string author = personal ? actor : null;
+                    int limit = personal ? 4 : 16;
+                    if (command.Properties == null || command.Properties.Length > limit) return new(OnlineError.Conflict);
+                    var keys = new HashSet<string>();
+                    foreach (var field in command.Properties)
+                    {
+                        if (field == null || !string.IsNullOrEmpty(field.PlayerId) || string.IsNullOrWhiteSpace(field.Key)
+                            || field.Key.Length > 32 || !keys.Add(field.Key) || field.Key.Any(char.IsControl)
+                            || field.Value == null || System.Text.Encoding.UTF8.GetByteCount(field.Value) > (personal ? 64 : 256))
+                            return new(OnlineError.Conflict);
+                        properties.RemoveAll(p => p.PlayerId == author && p.Key == field.Key);
+                        if (field.Value.Length > 0) properties.Add(new(field.Key, field.Value, author));
+                    }
+                    if (properties.Count(p => p.PlayerId == author) > limit) return new(OnlineError.Full);
+                    if (command.ResetReady)
+                        foreach (string member in group.Seen.Keys)
+                            if (room != null) room.SetReady(member, false);
+                            else party.SetReady(member, false);
+                    break;
                 case "Leave":
                 case "Remove":
                     string departing = command.Action == "Leave" ? actor : target;
                     if (room != null) room.Leave(departing);
                     else party.Leave(departing);
                     group.Seen.Remove(departing);
+                    properties.RemoveAll(p => p.PlayerId == departing);
                     state.Notify(departing, "Left", previous.Id, kind.ToString());
                     break;
                 case "TransferOwnership":
@@ -116,7 +158,7 @@ internal sealed class RosterService(OnlineState state)
         }
 
         var updated = new RosterSnapshot(kind, previous.Id, previous.Revision + 1, room?.HostId ?? party?.LeaderId,
-            room?.Slots ?? party.Slots.Select(s => new RoomSlot(s.Index, s.PlayerId, s.IsReady)).ToArray());
+            room?.Slots ?? party.Slots.Select(s => new RoomSlot(s.Index, s.PlayerId, s.IsReady)).ToArray(), properties: properties, name: previous.Name, isPrivate: group.Private);
         if (group.Seen.Count == 0) state.Groups.Remove(previous.Id);
         else state.Groups[previous.Id] = group with { Snapshot = updated };
         foreach (var player in group.Seen.Keys) state.Notify(player, "Roster", updated.Id, updated.Revision.ToString());

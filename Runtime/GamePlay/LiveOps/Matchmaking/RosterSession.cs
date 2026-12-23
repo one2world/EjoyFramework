@@ -15,6 +15,20 @@ namespace EjoyFramework.GamePlay.Matchmaking
     public enum RosterKind { Party, Room }
     public enum RosterAction { Join, Leave, Ready, Unready, Remove, TransferOwnership }
 
+    /// <summary>Bounded public text visible only to current roster members.</summary>
+    public sealed class RosterProperty
+    {
+        public string Key { get; }
+        public string Value { get; }
+        public string PlayerId { get; }
+        public RosterProperty(string key, string value, string playerId = null)
+        {
+            Key = key;
+            Value = value;
+            PlayerId = playerId;
+        }
+    }
+
     /// <summary>全量快照。复用不可变的 RoomSlot 表示固定座位，包含空位。</summary>
     public sealed class RosterSnapshot
     {
@@ -25,8 +39,20 @@ namespace EjoyFramework.GamePlay.Matchmaking
         public RoomState State { get; }
         public IReadOnlyList<RoomSlot> Slots { get; }
 
+        public string Name { get; }
+        public bool IsPrivate { get; }
+        public IReadOnlyList<RosterProperty> Properties { get; }
+
+        public string GetProperty(string key, string playerId = null)
+        {
+            foreach (var property in Properties)
+                if (property.Key == key && property.PlayerId == playerId) return property.Value;
+            return null;
+        }
+
         public RosterSnapshot(RosterKind kind, string id, long revision, string ownerId,
-            IReadOnlyList<RoomSlot> slots, RoomState state = RoomState.Waiting)
+            IReadOnlyList<RoomSlot> slots, RoomState state = RoomState.Waiting,
+            IReadOnlyList<RosterProperty> properties = null, string name = null, bool isPrivate = false)
         {
             if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException(nameof(id));
             if (revision < 0) throw new ArgumentOutOfRangeException(nameof(revision));
@@ -54,6 +80,10 @@ namespace EjoyFramework.GamePlay.Matchmaking
             OwnerId = ownerId;
             State = state;
             Slots = Array.AsReadOnly(copy);
+            Name = string.IsNullOrWhiteSpace(name) ? id : name;
+            IsPrivate = isPrivate;
+            Properties = properties == null ? Array.Empty<RosterProperty>() :
+                new List<RosterProperty>(properties).AsReadOnly();
         }
     }
 
@@ -81,6 +111,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         public string Id => m_Party != null ? m_Party.Id : m_Room.Id;
         public RosterKind Kind => m_Party != null ? RosterKind.Party : RosterKind.Room;
         public long Revision { get; private set; } = -1;
+        public RosterSnapshot Snapshot { get; private set; }
         public bool IsSynchronized { get; private set; }
 
         public RosterSession(IRosterService service, Party party)
@@ -133,6 +164,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             IsSynchronized = false;
             CancelSearch();
             if (generation != m_Generation || Revision >= snapshot.Revision || PlayerId != m_Service.PlayerId) return;
+            Snapshot = snapshot;
             Revision = snapshot.Revision;
             IsSynchronized = true;
             if (!member || (Kind == RosterKind.Room && snapshot.State == RoomState.Closed)) Dispose();

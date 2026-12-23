@@ -76,5 +76,5 @@ BindMatch 写入 partyId、partyRevision、searchId。使用内置服务时 Team
 
 - [在线服务接入指南](OnlinePlatform.md)说明 OnlineSession、认证传输、专服租约、远端取消和 WebSocket 中继。自定义后端可实现 IMatchmakerTransport。
 - INetTransport.Send 支持 NetDeliveryMethod.ReliableOrdered，已有 TCP 和 UDP 传输。连接内可靠有序不保证断线后的业务投递。TickAuthoritativeServer.AuthorizePeer 可在业务校验通过后授权连接。连接 ID 不能用作稳定玩家 ID。
-- ServerQueryClient 查询可达服务器信息。公网部署、NAT 穿透、对局状态迁移和生产身份签发由项目基础设施提供。
+- ServerQueryClient 查询可达服务器信息。[部署指南](OnlineDeployment.md)说明 UDP 候选探测、中继、检查点和权威切换。游戏负责对局序列化和恢复。
 - Tests/Editor/GamePlay.Tests/Matchmaking 验证客户端契约，Server~/Tests 启动本机独立进程验证服务端协议。
