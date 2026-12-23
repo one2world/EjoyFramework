@@ -4,6 +4,8 @@
 
 [资源作用域、场景切换与独立内容发布](docs/ResourceLifecycle.md) 包含接入示例、所有权规则、发布格式及回滚流程。
 
+[好友、组队和自定义房间](docs/OnlineSessions.md) 说明权威同步、邀请、整队匹配与在线服务边界。
+
 **从 3.0.0 升级到当前开发分支**时，请先阅读[公共 API 命名与升级对照](docs/DirectoryConventions.md#naming-migration)。接口实现、命名实参及存档删除结果需要同步调整。
 
 ```json

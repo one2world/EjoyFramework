@@ -360,6 +360,17 @@ namespace EjoyFramework.GamePlay.Social
             return null;
         }
 
+        internal void Apply(Matchmaking.RosterSnapshot snapshot)
+        {
+            m_LeaderId = snapshot.OwnerId;
+            for (int i = 0; i < m_MaxSize; i++)
+            {
+                m_SlotPlayers[i] = snapshot.Slots[i].PlayerId;
+                m_SlotReady[i] = snapshot.Slots[i].IsReady;
+            }
+            RaiseChanged();
+        }
+
         private void RaiseChanged()
         {
             Action<Party> handler = OnChanged;

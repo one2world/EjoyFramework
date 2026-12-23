@@ -439,6 +439,14 @@ namespace EjoyFramework.GamePlay.Matchmaking
             return null;
         }
 
+        internal void Apply(RosterSnapshot snapshot)
+        {
+            m_HostId = snapshot.OwnerId;
+            m_State = snapshot.State;
+            for (int i = 0; i < m_MaxPlayers; i++) m_Slots[i] = snapshot.Slots[i];
+            RaiseChanged();
+        }
+
         /// <summary>
         /// 触发 <see cref="OnChanged"/>。先快照委托引用，避免“迭代中订阅者增删自身”的风险。
         /// </summary>

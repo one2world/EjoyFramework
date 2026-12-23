@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Online sessions
+
+- Added versioned party and room subscriptions, party ticket binding, a paginated room directory with a local adapter, and social service contracts with invitation transitions. See the [integration guide](docs/OnlineSessions.md).
+
 ### Resource lifecycle and content delivery
 
 - Added hierarchical resource scopes, bundle leases, owner snapshots and awaitable release. Merged reads reserve references before delivering callbacks. Delayed unloads verify handle identity and generation.
