@@ -1,5 +1,7 @@
 # 好友、组队和自定义房间接入
 
+[独立联调服务与跨项目接入](SharedGameServices.md) 覆盖好友、权威房间、LAN 组队码、换座和本地分档。
+
 客户端引用 `EjoyFramework.GamePlay.LiveOps` 和 `EjoyFramework.GamePlay.Core`，使用
 `EjoyFramework.GamePlay.Social` 与 `EjoyFramework.GamePlay.Matchmaking`。
 原有 `IMatchmakingBackend`、`MatchmakingClient`、`MemoryMatchmakingBackend`、`NullMatchmakingBackend`
@@ -72,7 +74,7 @@ BindMatch 写入 partyId、partyRevision、searchId。TeamSize 保留玩法定�
 
 ## 网络边界
 
-- HttpMatchmakerTransport 可发送 GroupAttributes。需要认证头或不同响应格式时实现 IMatchmakerTransport。框架不提供账号签发、跨网好友目录、在线状态存储、服务端分配器或持久化去重。
+- HttpMatchmakerTransport 可发送 GroupAttributes。需要认证头或不同响应格式时实现 IMatchmakerTransport。内置联调服务支持预配置账号的好友和在线状态。生产账号签发、专服分配及跨实例持久化去重需要另外接入。
 - INetTransport.Send 支持 NetDeliveryMethod.ReliableOrdered，已有 TCP 和 UDP 传输。连接内可靠有序不保证断线后的业务投递。TickAuthoritativeServer.AuthorizePeer 可在业务校验通过后授权连接。连接 ID 不能用作稳定玩家 ID。
 - ServerQueryClient 用于查询可达服务器信息。公网可达专服、NAT 穿透、中继、身份验证、心跳过期、专服调度和迁移需要独立基础设施。
 - 自动化用例见 Tests/Editor/GamePlay.Tests/Matchmaking/OnlineSessionTests.cs。可控异步调度验证客户端契约，不覆盖真实跨网服务。

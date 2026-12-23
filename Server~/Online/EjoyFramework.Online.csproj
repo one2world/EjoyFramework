@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <LiveOps>../../Runtime/GamePlay/LiveOps</LiveOps>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(LiveOps)/Social/ISocialService.cs;$(LiveOps)/Social/Party.cs;$(LiveOps)/Social/PartySlot.cs" />
+    <Compile Include="$(LiveOps)/Matchmaking/Room*.cs;$(LiveOps)/Matchmaking/RosterSession.cs" />
+  </ItemGroup>
+</Project>

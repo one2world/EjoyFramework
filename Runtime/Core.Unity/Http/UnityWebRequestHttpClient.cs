@@ -109,6 +109,7 @@ namespace EjoyFramework.Core.Unity
         {
             string method = string.IsNullOrEmpty(request.Method) ? HttpMethods.Get : request.Method.ToUpperInvariant();
             var www = new UnityWebRequest(request.Url, method);
+            if (request.DisableRedirects) www.redirectLimit = 0;
             www.downloadHandler = new DownloadHandlerBuffer();
 
             if (request.Body != null && request.Body.Length > 0)

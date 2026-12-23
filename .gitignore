@@ -29,6 +29,7 @@ obj/
 *.tmp
 
 # Standalone framework validation projects are intentional repository inputs.
+!Server~/**/*.csproj
 !Tools~/Core/*.csproj
 !Tools~/Combat/EjoyFramework.Combat.Collision.csproj
 !Tools~/Combat/EjoyFramework.Combat.Collision.Tests.csproj
@@ -62,3 +63,7 @@ obj/
 .env
 .env.*
 !.env.example
+
+# Local online service state
+/Server~/Online/state/
+/state/

@@ -1,0 +1,74 @@
+//------------------------------------------------------------
+// EjoyGame Framework
+// Copyright (c) 2024-2026 EjoyGame. All rights reserved.
+//------------------------------------------------------------
+
+using System;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using EjoyFramework.Core.Http;
+using EjoyFramework.GamePlay.Matchmaking;
+using NUnit.Framework;
+
+namespace EjoyFramework.GamePlay.Tests.Matchmaking
+{
+    public sealed class HttpRosterServiceTests
+    {
+        private sealed class Transport : IHttpClient
+        {
+            public int Count;
+            public Action<HttpResponse> Reply;
+            public HttpRequest Request;
+
+            public void Send(HttpRequest request, Action<HttpResponse> onComplete)
+            {
+                Count++;
+                Request = request;
+                Reply = onComplete;
+            }
+        }
+
+        private const string Body = @"{""error"":""None"",""snapshot"":{""kind"":""Room"",""id"":""x"",
+            ""revision"":3,""ownerId"":""a"",""state"":""Waiting"",""slots"":[
+            {""index"":0,""playerId"":""a"",""isReady"":true},{""index"":1,""playerId"":null,""isReady"":false}]}}";
+
+        [Test]
+        public async Task SingleFlight_IgnoresDisposedSubscriptions()
+        {
+            var http = new Transport();
+            using var client = new HttpRosterService(http, "http://127.0.0.1:8000", "a", "token");
+            int delivered = 0;
+            var subscription = client.Subscribe(RosterKind.Room, "x", _ => delivered++);
+            client.Poll();
+            Assert.AreEqual(1, http.Count);
+            Assert.IsTrue(http.Request.DisableRedirects);
+            Assert.AreEqual("Bearer token", http.Request.Headers["Authorization"]);
+            Assert.AreEqual("http://127.0.0.1:8000/roster", http.Request.Url);
+            subscription.Dispose();
+            http.Reply(HttpResponse.Success(200, Encoding.UTF8.GetBytes(Body)));
+            var task = client.SyncAsync(RosterKind.Room, "x");
+            http.Reply(HttpResponse.Success(200, Encoding.UTF8.GetBytes(Body)));
+            var snapshot = (await task).Value;
+            Assert.AreEqual(3, snapshot.Revision);
+            Assert.IsTrue(snapshot.Slots[0].IsReady);
+            Assert.IsTrue(snapshot.Slots[1].IsEmpty);
+            Assert.AreEqual(0, delivered);
+        }
+
+        [Test]
+        public async Task NoDeliveryAfterLogoutOrCancellation()
+        {
+            var http = new Transport();
+            Assert.Throws<ArgumentException>(() => new HttpRosterService(http, "http://example.org", "a", "token"));
+            var client = new HttpRosterService(http, "https://example.org", "a", "token");
+            var cancelled = await client.SyncAsync(RosterKind.Room, "x", new CancellationToken(true));
+            Assert.AreEqual(OnlineError.Cancelled, cancelled.Error);
+            Assert.AreEqual(0, http.Count);
+            var pending = client.CreateAsync(RosterKind.Room, 4, Guid.NewGuid());
+            client.Dispose();
+            http.Reply(HttpResponse.Success(200, Encoding.UTF8.GetBytes(Body)));
+            Assert.AreEqual(OnlineError.Cancelled, (await pending).Error);
+        }
+    }
+}

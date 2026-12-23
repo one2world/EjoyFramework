@@ -323,6 +323,29 @@ namespace EjoyFramework.GamePlay.Matchmaking
             return true;
         }
 
+        /// <summary>等待阶段仅允许移至空位。默认清除准备状态，保留房主身份。</summary>
+        public bool MovePlayer(string playerId, int destination, bool keepReady = false)
+        {
+            if (m_State != RoomState.Waiting || string.IsNullOrEmpty(playerId) ||
+                (uint)destination >= (uint)m_MaxPlayers || !m_Slots[destination].IsEmpty) return false;
+            int source = IndexOfPlayer(playerId);
+            if (source < 0) return false;
+            m_Slots[destination] = new RoomSlot(destination, playerId, keepReady && m_Slots[source].IsReady);
+            m_Slots[source] = new RoomSlot(source, null, false);
+            RaiseChanged();
+            return true;
+        }
+
+        /// <summary>由权威调用方校验操作者权限。只转移房间管理权，不改变网络宿主。</summary>
+        public bool TransferHost(string playerId)
+        {
+            if (m_State == RoomState.Closed || string.IsNullOrEmpty(playerId) ||
+                playerId == m_HostId || !Contains(playerId)) return false;
+            m_HostId = playerId;
+            RaiseChanged();
+            return true;
+        }
+
         /// <summary>
         /// 强制将房主迁移给“下一个”占位玩家（按座位顺序选取首个非当前房主的占位者；
         /// 若房主当前缺位，则选取首个占位者）。无可迁移对象时返回 false。

@@ -30,6 +30,9 @@ namespace EjoyFramework.Core.Http
         /// <summary>超时时间（秒）。&lt;=0 由底层使用默认值。默认 15 秒。</summary>
         public int TimeoutSeconds = 15;
 
+        /// <summary>禁止自动跟随重定向。带有账号凭据的请求应启用。</summary>
+        public bool DisableRedirects;
+
         /// <summary>
         /// 是否允许 POST 等非幂等方法自动重试。默认 false，避免网络失败后重复下单/扣费。
         /// GET/PUT/DELETE 等幂等方法无需设置此字段。

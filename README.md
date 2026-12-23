@@ -1,5 +1,7 @@
 # EjoyFramework
 
+[独立联调服务与跨项目接入](docs/SharedGameServices.md) 覆盖好友、权威房间、LAN 组队码、换座和本地分档。
+
 独立 Unity Package Manager 包，最低声明版本为 Unity 6000.4。下方安装示例依赖对应 Git 标签已发布，详见[包迁移记录](docs/PackageMigration.md)。
 
 [资源作用域、场景切换与独立内容发布](docs/ResourceLifecycle.md) 包含接入示例、所有权规则、发布格式及回滚流程。

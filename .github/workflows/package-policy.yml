@@ -13,6 +13,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - name: Verify standalone online services
+        run: |
+          dotnet build Server~/Online --configuration Release
+          python3 -B Server~/Tests/online.py
       - name: Test self-authored ECS
         run: dotnet test Tools~/Ecs/EjoyFramework.Core.Ecs.Tests.csproj --configuration Release
       - name: Test entity instance lifecycle
