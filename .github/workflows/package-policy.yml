@@ -16,7 +16,9 @@ jobs:
       - name: Verify standalone online services
         run: |
           dotnet build Server~/Online --configuration Release
-          python3 -B Server~/Tests/online.py
+          dotnet build Server~/Tests/RelayProbe --configuration Release
+          cd Server~/Tests
+          python3 -B -m unittest online platform_tests operations live
       - name: Test self-authored ECS
         run: dotnet test Tools~/Ecs/EjoyFramework.Core.Ecs.Tests.csproj --configuration Release
       - name: Test entity instance lifecycle

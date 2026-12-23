@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Online sessions
 
+- Added revocable sessions, durable private rosters, party matchmaking, dedicated server leases and admission, replayable events, chat, match relay, live operations and native mobile LAN discovery. See [online platform](docs/OnlinePlatform.md).
 - Added a standalone .NET 8 social and roster host, Unity HTTP roster adapter, room seat transfers, ordered room commands, IPv4 join codes and profile preferences. See [shared game services](docs/SharedGameServices.md).
 - Added versioned party and room subscriptions, party ticket binding, a paginated room directory with a local adapter, and social service contracts with invitation transitions. See the [integration guide](docs/OnlineSessions.md).
 

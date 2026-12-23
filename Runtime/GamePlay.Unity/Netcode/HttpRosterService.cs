@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EjoyFramework.Core.Http;
 using UnityEngine;
+using EjoyFramework.GamePlay.Online;
 
 namespace EjoyFramework.GamePlay.Matchmaking
 {
@@ -17,9 +18,8 @@ namespace EjoyFramework.GamePlay.Matchmaking
     /// </summary>
     public sealed class HttpRosterService : IRosterService, IDisposable
     {
-        private readonly IHttpClient m_Http;
-        private readonly string m_BaseUrl;
-        private readonly string m_Authorization;
+        private readonly OnlineSession m_Session;
+        private readonly bool m_OwnsSession;
         private readonly Subscription[] m_Subscriptions = new Subscription[2];
         private readonly CancellationTokenSource m_Lifetime = new CancellationTokenSource();
         private bool m_Disposed;
@@ -27,18 +27,12 @@ namespace EjoyFramework.GamePlay.Matchmaking
         public event Action<RosterKind, string, OnlineError> SyncFailed;
 
         public HttpRosterService(IHttpClient http, string baseUrl, string playerId, string token)
+            : this(new OnlineSession(http, baseUrl, playerId, token)) => m_OwnsSession = true;
+
+        public HttpRosterService(OnlineSession session)
         {
-            m_Http = http ?? throw new ArgumentNullException(nameof(http));
-            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.UserInfo.Length != 0 ||
-                uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
-                !(uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback)))
-                throw new ArgumentException("Expected HTTPS or loopback HTTP.", nameof(baseUrl));
-            if (string.IsNullOrWhiteSpace(playerId)) throw new ArgumentException(nameof(playerId));
-            if (string.IsNullOrWhiteSpace(token) || token.Contains("\r") || token.Contains("\n"))
-                throw new ArgumentException(nameof(token));
-            PlayerId = playerId;
-            m_Authorization = "Bearer " + token;
-            m_BaseUrl = uri.AbsoluteUri.TrimEnd('/');
+            m_Session = session ?? throw new ArgumentNullException(nameof(session));
+            PlayerId = session.PlayerId;
         }
 
         public IDisposable Subscribe(RosterKind kind, string id, Action<RosterSnapshot> receive)
@@ -63,6 +57,10 @@ namespace EjoyFramework.GamePlay.Matchmaking
         public Task<OnlineResult<RosterSnapshot>> CreateAsync(RosterKind kind, int capacity, Guid requestId,
             CancellationToken token = default) => ReadAsync(new Command(kind, "Create", null, requestId)
                 { capacity = capacity }, token);
+
+        public Task<OnlineResult<RosterSnapshot>> CreatePrivateAsync(RosterKind kind, int capacity, Guid requestId,
+            CancellationToken token = default) => ReadAsync(new Command(kind, "Create", null, requestId)
+                { capacity = capacity, @private = true }, token);
 
         public Task<OnlineResult<RosterSnapshot>> SyncAsync(RosterKind kind, string id = null,
             CancellationToken token = default) => ReadAsync(new Command(kind, "Sync", id, Guid.Empty), token);
@@ -91,23 +89,14 @@ namespace EjoyFramework.GamePlay.Matchmaking
         private async Task<(OnlineError Error, RosterSnapshot Snapshot)> SendAsync(Command command, CancellationToken token)
         {
             EnsureActive();
-            var request = HttpRequest.PostJson(m_BaseUrl + "/roster", JsonUtility.ToJson(command))
-                .SetHeader("Authorization", m_Authorization);
-            request.DisableRedirects = true;
-            request.TimeoutSeconds = 5;
-            var completion = new TaskCompletionSource<HttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var lifetime = m_Lifetime.Token.Register(() => completion.TrySetResult(null));
-            using var caller = token.Register(() => completion.TrySetResult(null));
-            if (!completion.Task.IsCompleted) m_Http.Send(request, response => completion.TrySetResult(response));
-            var response = await completion.Task;
-            if (m_Disposed || token.IsCancellationRequested) return (OnlineError.Cancelled, null);
-            if (response == null || !response.IsSuccess)
-                return (response?.IsTimeout == true ? OnlineError.Timeout :
-                    response?.StatusCode == 401 ? OnlineError.Forbidden : OnlineError.Unavailable, null);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(m_Lifetime.Token, token);
+            var response = await m_Session.PostAsync(OnlineEndpoint.Roster, command, linked.Token);
+            if (m_Disposed || linked.IsCancellationRequested) return (OnlineError.Cancelled, null);
+            if (response.Error != OnlineError.None) return (response.Error, null);
 
             try
             {
-                var reply = JsonUtility.FromJson<Reply>(response.Text);
+                var reply = JsonUtility.FromJson<Reply>(response.Value);
                 if (reply == null || !Enum.TryParse(reply.error, out OnlineError error))
                     return (OnlineError.Unavailable, null);
                 if (error != OnlineError.None || command.action == "Leave") return (error, null);
@@ -128,7 +117,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
 
         private void EnsureActive()
         {
-            if (m_Disposed) throw new ObjectDisposedException(nameof(HttpRosterService));
+            if (m_Disposed || m_Session.IsDisposed) throw new ObjectDisposedException(nameof(HttpRosterService));
         }
 
         public void Dispose()
@@ -138,6 +127,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             foreach (var subscription in m_Subscriptions) subscription?.Dispose();
             m_Lifetime.Cancel();
             m_Lifetime.Dispose();
+            if (m_OwnsSession) m_Session.Dispose();
         }
 
         private sealed class Subscription : IDisposable
@@ -186,6 +176,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             public string kind, action, id, requestId, target;
             public long revision = -1;
             public int capacity, seat = -1;
+            public bool @private;
 
             public Command(RosterKind kind, string action, string id, Guid requestId)
             {

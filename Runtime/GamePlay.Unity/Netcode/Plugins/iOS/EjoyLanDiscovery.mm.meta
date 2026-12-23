@@ -1,0 +1,25 @@
+fileFormatVersion: 2
+guid: f59bef0c09d046ab885904ffef248bd3
+PluginImporter:
+  externalObjects: {}
+  serializedVersion: 2
+  defineConstraints: []
+  isPreloaded: 0
+  isOverridable: 0
+  isExplicitlyReferenced: 0
+  validateReferences: 1
+  platformData:
+  - first:
+      Any:
+    second:
+      enabled: 0
+      settings: {}
+  - first:
+      iPhone: iOS
+    second:
+      enabled: 1
+      settings:
+        CompileFlags: -fobjc-arc
+  userData:
+  assetBundleName:
+  assetBundleVariant:

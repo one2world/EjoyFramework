@@ -5,6 +5,8 @@
 
 using System;
 using System.Diagnostics;
+using System.Text;
+using EjoyFramework.Core.Http;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +18,48 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
     [TestFixture]
     public sealed class ServerQueryAndMatchmakerTests
     {
+        private sealed class QueueHttp : IHttpManager
+        {
+            public string BaseUrl { get; set; }
+            public HttpRetryPolicy RetryPolicy { get; set; }
+            public string SearchId;
+            public int Calls;
+            public void SetDefaultHeader(string key, string value) => throw new NotSupportedException();
+            public void SetClient(IHttpClient client) => throw new NotSupportedException();
+            public void Get(string url, Action<HttpResponse> done) => throw new NotSupportedException();
+            public void PostJson(string url, string json, Action<HttpResponse> done) => throw new NotSupportedException();
+
+            public void Send(HttpRequest request, Action<HttpResponse> done)
+            {
+                Assert.IsTrue(request.DisableRedirects);
+                Assert.AreEqual("Bearer session", request.Headers["Authorization"]);
+                string body = Encoding.UTF8.GetString(request.Body);
+                Assert.That(body, Does.Contain(SearchId));
+                Calls++;
+                if (Calls == 2) Assert.That(body, Does.Contain("Current"));
+                if (Calls == 3) Assert.That(body, Does.Contain("Cancel"));
+                string status = Calls == 1 ? "Queued" : Calls == 2 ? "Assigned" : "Cancelled";
+                string response = $@"{{""error"":""None"",""status"":""{status}"",""searchId"":""{SearchId}"",
+                    ""serverHost"":""localhost"",""serverPort"":7777,""ticketId"":""a"",""matchId"":""m""}}";
+                done(HttpResponse.Success(200, Encoding.UTF8.GetBytes(response)));
+            }
+        }
+
+        [Test]
+        public async Task QueueTransport_PollsAndExplicitlyCancelsRemoteTicket()
+        {
+            var search = Guid.NewGuid();
+            var http = new QueueHttp { SearchId = search.ToString("N") };
+            const string url = "https://example.org/match";
+            var transport = new HttpMatchmakerTransport(http, "session", url);
+            var ticket = new MatchmakingTicketRequest { PlayerId = "player" };
+            ticket.GroupAttributes["searchId"] = http.SearchId;
+            var result = await transport.ExchangeAsync(url, ticket, default);
+            Assert.AreEqual("m", result.Assignment.MatchId);
+            Assert.IsTrue(await transport.CancelSearchAsync(url, search));
+            Assert.AreEqual(3, http.Calls);
+        }
+
         [TestCase("localhost", 1, true)]
         [TestCase("localhost", 65535, true)]
         [TestCase("localhost", 0, false)]

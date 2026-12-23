@@ -1,12 +1,14 @@
 # 跨项目接入与独立服务
 
+新项目从[在线服务接入指南](OnlinePlatform.md)开始。下文保留旧协议迁移和本地 API。
+
 ## 迁移顺序
 
 | 项目 | 可由 Framework 承担 | 项目继续负责 |
 |---|---|---|
-| EjoyArena | 独立社交服务、好友原子落盘、在线心跳、邀请生命周期、IPv4 组队码、可选权威房间 | 本地档案与登录、角色外观、好友面板、地址确认、地图与玩法、真实对局入场 |
-| EjoyMOBA | 房间换座、房主指定转让、请求序号与阶段过滤、可选权威房间 | 红蓝阵营、机器人、选将锁定、回合规则、战斗票据、原生网络发现与界面 |
-| EjoyGame | 原生类型分档、临时练习档案、嵌套保存合并 | 档案选择、旧键映射、角色、关卡、结算奖励和迁移策略 |
+| EjoyArena | 设备会话、好友与邀请、LAN 发现和组队码、权威房间、整队匹配、专服入场校验 | 本地档案与登录、角色外观、好友面板、地址确认、地图与玩法、真实对局入场 |
+| EjoyMOBA | 房间换座、房主指定转让、请求序号与阶段过滤、LAN 发现、权威房间、对局分配 | 红蓝阵营、机器人、选将锁定、回合规则、战斗连接授权与界面 |
+| EjoyGame | 原生类型分档、临时练习档案、嵌套保存合并、云存档、邮件、活动、排行榜 | 档案选择、旧键映射、角色、关卡、结算奖励和迁移策略 |
 
 每次只迁移一项并比较原有行为。旧 LAN 房主和在线服务不能同时修改同一份席位。替换宿主时先停止旧进程，保留原服务和数据备份供回退。
 
@@ -24,26 +26,26 @@ python3 -B Server~/Tests/online.py
 | 变量 | 用法 |
 |---|---|
 | EJOY_ACCOUNTS | JSON 对象，键为区分大小写的测试玩家 ID（1 至 64 位 ASCII 字母、数字、下划线或连字符），值为各自独立的至少 32 字符随机凭据。兼容 ARENA_ACCOUNTS |
-| EJOY_STATE | 实例独占的可写目录。兼容 ArenaState。默认使用工作目录下的 state |
+| EJOY_STATE | 受保护的本机可写目录。兼容 ArenaState。默认使用工作目录下的 state |
 | ASPNETCORE_URLS | 例如 http://127.0.0.1:5077。非回环访问要求 HTTPS |
 
 ```bash
 dotnet Server~/Online/bin/Release/net8.0/EjoyFramework.Online.dll
 ```
 
-只在受控环境使用。测试账号由宿主预配置，不含生产账号注册、凭据轮换或多设备会话。不要把凭据放入仓库、安装包、截图或日志。两个接口均使用 POST、Authorization Bearer 和 JSON，请求体上限 2048 字节。账号由认证头确定，客户端传给 HttpRosterService 的 playerId 必须对应同一账号。
+只在受控环境使用。测试账号由宿主预配置，不含生产账号注册或外部身份提供商。不要把凭据放入仓库、安装包、截图或日志。两个接口均使用 POST、Authorization Bearer 和 JSON，请求体上限 64 KiB。账号由认证头确定，客户端传给 HttpRosterService 的 playerId 必须对应同一账号。
 
 ### 兼容好友与 LAN 邀请
 
 `/social` 保留已有 action、target、room、可选 look 请求和 actor、error、contacts、pending、join 响应。支持 sync、friend、invite、accept、decline、revoke、remove。周期同步建议每 4 秒一次。每次请求携带当前房主地址，留空表示停止公布。look 为不透明整数，只有带 look 的请求返回联系人和邀请对方的 look。服务不解释外观。
 
-20 秒无请求视为离线。好友申请 10 分钟、房间邀请 2 分钟有效。每个账号对最多一个待处理邀请，服务最多保留 4096 个邀请，过期一分钟后在下次请求清理。好友关系采用兼容的 friends.json，单进程写临时文件后替换。重启清除在线状态、未决邀请和房间。
+20 秒无请求视为离线。好友申请 10 分钟、房间邀请 2 分钟有效。每个账号对最多一个待处理邀请，服务最多保留 4096 个邀请，过期一分钟后在下次请求清理。首次启动兼容旧 friends.json，后续读取 online.json。重启后会话、好友、邀请和席位按各自期限恢复。LAN 地址依赖活跃心跳。
 
 `LanJoinCode.Encode(IPEndPoint)` 和 `LanJoinCode.TryDecode(code, out endpoint)` 支持原有 IPv4 组队码，端口非零。接受 LAN 邀请返回房主声明的地址，不保证容量，不代表入场授权。连接前保留显式确认，实际席位由原有游戏宿主决定。不要把该地址当作下文的 roster ID。
 
 ### 可选的权威房间与队伍
 
-`/roster` 适用于开放房间或队伍的单进程联调。每位玩家最多加入一个 Room 和一个 Party，各有 1 至 64 个席位。未提供私密房间验证、跨实例持久化或专服票据。已使用 LAN 宿主的项目可先只采用下面的本地 API。
+`/roster` 支持开放和私密房间或队伍。每位玩家最多加入一个 Room 和一个 Party，各有 1 至 64 个席位。私密加入由邀请接受操作原子完成。已使用 LAN 宿主的项目可先只采用下面的本地 API。
 
 Unity 工程引用 EjoyFramework.GamePlay.Unity、EjoyFramework.GamePlay.LiveOps 和 EjoyFramework.Core.Unity。使用 EjoyFramework.GamePlay.Matchmaking 命名空间。以下对象由大厅持有，UnityWebRequestHttpClient 需要已初始化的协程模块。
 

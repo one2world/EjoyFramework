@@ -47,7 +47,7 @@ namespace EjoyFramework.Core
         }
 
         // Framework 在 Editor 下首帧轮询时做一次"必需配置缺失"诊断；置位后不再重复检查，保证至多告警一次。
-        internal bool m_ConfigChecked;
+        internal bool m_ConfigChecked = false;
 
         /// <summary>
         /// 游戏框架模块轮询。

@@ -55,7 +55,7 @@ InviteCredential.GetToken 仅限传输和校验边界。凭证不得写入公开
 ## 整队匹配
 
 ```csharp
-// 每次搜索由权威服务签发同一个 searchId 给全队。下一局使用新 ID。
+// 队长用 Guid.NewGuid() 生成 searchId，重试沿用，下一局更新。
 var ticket = new MatchmakingTicketRequest {
     PlayerId = session.PlayerId, GameMode = mode, Map = map, BuildId = buildId, TeamSize = teamSize
 };
@@ -67,14 +67,14 @@ if (result.IsSuccess && !cancellation.IsCancellationRequested && currentSearchId
     ConnectToServer(result.Assignment);
 ```
 
-BindMatch 写入 partyId、partyRevision、searchId。TeamSize 保留玩法定义，成员列表从权威快照读取。
-服务端验证玩家身份、成员版本和匹配参数，按三字段唯一创建整队票据，预留全队席位并返回相同 MatchId 与服务器端点。
+BindMatch 写入 partyId、partyRevision、searchId。使用内置服务时 TeamSize 填本场总人数，成员列表从权威快照读取。
+服务端验证玩家身份、成员版本和匹配参数，按 searchId 创建整队搜索并校验队伍和版本，预留全队席位并返回相同 MatchId 与服务器端点。
 各成员独立获得入场授权。MatchmakerClient.Cancel 只取消本客户端等待，版本更新、断线和释放会话会取消上述 lifetime。
 整队取消需服务端作废搜索并通知全员。结束比赛只清理票据和连接，保留 RosterSession。
 
 ## 网络边界
 
-- HttpMatchmakerTransport 可发送 GroupAttributes。需要认证头或不同响应格式时实现 IMatchmakerTransport。内置联调服务支持预配置账号的好友和在线状态。生产账号签发、专服分配及跨实例持久化去重需要另外接入。
+- [在线服务接入指南](OnlinePlatform.md)说明 OnlineSession、认证传输、专服租约、远端取消和 WebSocket 中继。自定义后端可实现 IMatchmakerTransport。
 - INetTransport.Send 支持 NetDeliveryMethod.ReliableOrdered，已有 TCP 和 UDP 传输。连接内可靠有序不保证断线后的业务投递。TickAuthoritativeServer.AuthorizePeer 可在业务校验通过后授权连接。连接 ID 不能用作稳定玩家 ID。
-- ServerQueryClient 用于查询可达服务器信息。公网可达专服、NAT 穿透、中继、身份验证、心跳过期、专服调度和迁移需要独立基础设施。
-- 自动化用例见 Tests/Editor/GamePlay.Tests/Matchmaking/OnlineSessionTests.cs。可控异步调度验证客户端契约，不覆盖真实跨网服务。
+- ServerQueryClient 查询可达服务器信息。公网部署、NAT 穿透、对局状态迁移和生产身份签发由项目基础设施提供。
+- Tests/Editor/GamePlay.Tests/Matchmaking 验证客户端契约，Server~/Tests 启动本机独立进程验证服务端协议。

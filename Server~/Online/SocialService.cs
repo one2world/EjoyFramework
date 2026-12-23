@@ -6,90 +6,109 @@ using EjoyFramework.GamePlay.Social;
 
 namespace EjoyFramework.Online;
 
-internal record SocialCommand(string Action, string Target, string Room, int? Look = null);
+internal record SocialCommand(string Action, string Target, string Room, int? Look = null,
+    Guid RequestId = default, string GroupId = null);
 internal record Contact(string Id, bool Online,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Look);
 internal record PendingInvitation(string Id, string Peer, bool Outgoing, bool Room,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Look);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Look,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Kind);
 internal record SocialSnapshot(string Actor, string Error, Contact[] Contacts, PendingInvitation[] Pending, string Join);
+internal record PresenceLease(string Actor, DateTimeOffset Seen, string Room, int Look, string Instance);
 
-/// <summary>One authority per host. Polls renew presence and advertise the current LAN endpoint.</summary>
-internal sealed class SocialService
+internal sealed partial class OnlineState
 {
-    private readonly record struct Player(DateTimeOffset Seen, string Room, int Look = 0);
-    private readonly Dictionary<string, Player> m_Players;
-    private readonly Dictionary<string, Invitation> m_Invitations = new();
-    private readonly object m_Gate = new();
-    private readonly FriendshipStore m_Friends;
-    private readonly TimeProvider m_Clock;
+    public Dictionary<string, PresenceLease> Presence { get; init; } = new();
+    public Dictionary<string, string> LanInvites { get; init; } = new();
+    public Dictionary<string, HashSet<string>> Blocked { get; init; } = new();
 
-    public SocialService(IEnumerable<string> players, FriendshipStore friends, TimeProvider clock)
+    public bool IsBlocked(string a, string b) =>
+        (Blocked.TryGetValue(a, out var left) && left.Contains(b)) ||
+        (Blocked.TryGetValue(b, out var right) && right.Contains(a));
+}
+
+// Preserve presence across cooperating local hosts, but invalidate it on orderly shutdown.
+// After an abrupt process loss the heartbeat TTL still applies.
+internal sealed class PresenceHost : IDisposable
+{
+    private readonly FileStream m_Marker;
+    private readonly string m_Folder;
+    public string Id { get; } = Guid.NewGuid().ToString("N");
+
+    public PresenceHost(string folder)
     {
-        m_Players = players.ToDictionary(id => id, _ => new Player(DateTimeOffset.MinValue, ""));
-        m_Friends = friends;
-        m_Clock = clock;
+        m_Folder = folder;
+        m_Marker = new FileStream(Marker(Id), FileMode.CreateNew, FileAccess.Write,
+            FileShare.Read | FileShare.Delete, 1, FileOptions.DeleteOnClose);
     }
 
-    private bool Online(string player, DateTimeOffset now) =>
-        now - m_Players[player].Seen < TimeSpan.FromSeconds(20);
+    private string Marker(string id) => Path.Combine(m_Folder, ".presence-" + id);
+    public bool Active(string id) => id == Id || (Guid.TryParseExact(id, "N", out _) && File.Exists(Marker(id)));
+    public void Dispose() => m_Marker.Dispose();
+}
 
-    public SocialSnapshot Execute(string actor, SocialCommand command)
+internal sealed class SocialService(OnlineState state, HashSet<string> players, PresenceHost instance)
+{
+    private bool Live(PresenceLease lease) => lease != null && instance.Active(lease.Instance) &&
+        state.Now - lease.Seen < TimeSpan.FromSeconds(20);
+
+    private PresenceLease Latest(string player) => state.Presence.Values
+        .Where(p => p.Actor == player && Live(p)).MaxBy(p => p.Seen);
+
+    public object Execute(Identity user, SocialCommand command)
     {
+        string actor = user.Id;
+        string device = user.Session ?? actor;
         string room = "";
         if (!string.IsNullOrEmpty(command.Room))
         {
             if (!IPEndPoint.TryParse(command.Room, out var endpoint) ||
                 endpoint.Port == 0 || endpoint.AddressFamily != AddressFamily.InterNetwork)
-                return new(actor, "InvalidRoom", [], [], "");
+                return new SocialSnapshot(actor, "InvalidRoom", [], [], "");
             room = endpoint.ToString();
         }
 
-        lock (m_Gate)
+        foreach (var (id, item) in state.Invitations)
         {
-            var now = m_Clock.GetUtcNow();
-            Expire(now);
-            var previous = m_Players[actor];
-            m_Players[actor] = new Player(now, room, command.Look ?? previous.Look);
-            if (previous.Room != room)
-                foreach (var item in m_Invitations.Values)
-                    if (item.SenderId == actor && item.Kind == InvitationKind.Room)
-                        item.Respond(actor, InvitationState.Revoked, now);
-
-            string join = "";
-            OnlineError error;
-            try { error = Dispatch(actor, command, now, out join); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            if (item.Refresh(state.Now) == InvitationState.Pending && state.LanInvites.TryGetValue(id, out string source)
+                && (!Live(state.Presence.GetValueOrDefault(source)) || (source == device && item.TargetId != room)))
+                item.Respond(item.SenderId, InvitationState.Revoked, state.Now);
+            if (state.Now > item.ExpiresAt.AddMinutes(1))
             {
-                error = OnlineError.Unavailable;
+                state.Invitations.Remove(id);
+                state.LanInvites.Remove(id);
             }
-            // Older clients omit look. Keep their exact payload and treat appearance IDs as opaque.
-            int? Appearance(string player) => command.Look.HasValue ? m_Players[player].Look : null;
-            var contacts = m_Players.Keys.Where(id => m_Friends.Contains(Friendship.Between(id, actor)))
-                .Select(id => new Contact(id, Online(id, now), Appearance(id))).ToArray();
-            var pending = m_Invitations.Values.Where(i => i.State == InvitationState.Pending &&
-                (i.SenderId == actor || i.RecipientId == actor))
-                .Select(i =>
-                {
-                    string peer = i.SenderId == actor ? i.RecipientId : i.SenderId;
-                    return new PendingInvitation(i.Id, peer, i.SenderId == actor,
-                        i.Kind == InvitationKind.Room, Appearance(peer));
-                }).ToArray();
-            return new(actor, error.ToString(), contacts, pending, join);
         }
-    }
-
-    private void Expire(DateTimeOffset now)
-    {
-        foreach (var item in m_Invitations.Values)
+        foreach (var (key, lease) in state.Presence)
+            if (state.Now - lease.Seen >= TimeSpan.FromSeconds(20)) state.Presence.Remove(key);
+        var previous = state.Presence.GetValueOrDefault(device);
+        state.Presence[device] = new(actor, state.Now, room, command.Look ?? previous?.Look ?? 0, instance.Id);
+        state.Dirty = true;
+        object Run()
         {
-            if (item.Refresh(now) == InvitationState.Pending && item.Kind == InvitationKind.Room &&
-                !Online(item.SenderId, now))
-                item.Respond(item.SenderId, InvitationState.Revoked, now);
-            if (now - item.ExpiresAt > TimeSpan.FromMinutes(1)) m_Invitations.Remove(item.Id);
+            var result = Dispatch(actor, device, command, out string join);
+            return Snapshot(actor, command, result, join);
         }
+        return command.RequestId == Guid.Empty || command.Action == "sync" ? Run()
+            : state.Once(actor, command.RequestId, command, Run);
     }
 
-    private OnlineError Dispatch(string actor, SocialCommand command, DateTimeOffset now, out string join)
+    public SocialSnapshot Snapshot(string actor, SocialCommand command, OnlineError error, string join = "")
+    {
+        int? Appearance(string player) => command.Look.HasValue ? Latest(player)?.Look ?? 0 : null;
+        var contacts = players.Where(id => state.Friends.Contains(Friendship.Between(id, actor)))
+            .Select(id => new Contact(id, Latest(id) != null, Appearance(id))).ToArray();
+        var pending = state.Invitations.Values.Where(i => i.State == InvitationState.Pending &&
+            (i.SenderId == actor || i.RecipientId == actor)).Select(i =>
+        {
+            string peer = i.SenderId == actor ? i.RecipientId : i.SenderId;
+            return new PendingInvitation(i.Id, peer, i.SenderId == actor, i.Kind == InvitationKind.Room,
+                Appearance(peer), i.Kind == InvitationKind.Friend || state.LanInvites.ContainsKey(i.Id) ? null : i.Kind.ToString());
+        }).ToArray();
+        return new(actor, error.ToString(), contacts, pending, join);
+    }
+
+    private OnlineError Dispatch(string actor, string device, SocialCommand command, out string join)
     {
         join = "";
         if (command.Action == "sync") return OnlineError.None;
@@ -97,51 +116,78 @@ internal sealed class SocialService
         if (string.IsNullOrEmpty(target)) return OnlineError.NotFound;
         if (command.Action is "accept" or "decline" or "revoke")
         {
-            if (!m_Invitations.TryGetValue(target, out var invitation)) return OnlineError.NotFound;
+            if (!state.Invitations.TryGetValue(target, out var invitation)) return OnlineError.NotFound;
             var response = command.Action switch
             {
                 "accept" => InvitationState.Accepted,
                 "decline" => InvitationState.Declined,
                 _ => InvitationState.Revoked
             };
-            var result = invitation.Respond(actor, response, now, () =>
+            bool lan = state.LanInvites.TryGetValue(target, out string source);
+            var result = invitation.Respond(actor, response, state.Now, () =>
             {
                 if (invitation.Kind == InvitationKind.Friend)
-                    m_Friends.Set(Friendship.Between(actor, invitation.SenderId), true);
+                    state.Friends.Add(Friendship.Between(actor, invitation.SenderId));
+                else if (!lan)
+                {
+                    if (!state.Groups.TryGetValue(invitation.TargetId, out var group) ||
+                        group.Snapshot.OwnerId != invitation.SenderId) return OnlineError.Forbidden;
+                    var kind = group.Snapshot.Kind;
+                    return new RosterService(state).Apply(kind, actor,
+                        new(kind.ToString(), "Join", invitation.TargetId), true).Error;
+                }
                 return OnlineError.None;
             });
-            if (result == OnlineError.None && invitation.Kind == InvitationKind.Room && response == InvitationState.Accepted)
+            if (result == OnlineError.None && lan && response == InvitationState.Accepted)
             {
-                if (now >= invitation.ExpiresAt || !Online(invitation.SenderId, now) ||
-                    m_Players[invitation.SenderId].Room != invitation.TargetId ||
-                    !m_Friends.Contains(Friendship.Between(actor, invitation.SenderId))) return OnlineError.Expired;
+                var host = state.Presence.GetValueOrDefault(source);
+                if (state.Now >= invitation.ExpiresAt || !Live(host) || host.Room != invitation.TargetId ||
+                    !state.Friends.Contains(Friendship.Between(actor, invitation.SenderId))) return OnlineError.Expired;
                 join = invitation.TargetId;
             }
             return result;
         }
 
-        if (actor == target || !m_Players.ContainsKey(target)) return OnlineError.NotFound;
+        if (actor == target || !players.Contains(target)) return OnlineError.NotFound;
         var pair = Friendship.Between(actor, target);
-        if (command.Action == "remove")
+        if (command.Action is "remove" or "block" or "unblock")
         {
-            m_Friends.Set(pair, false);
-            foreach (var item in m_Invitations.Values)
+            if (!state.Blocked.TryGetValue(actor, out var blocked)) state.Blocked[actor] = blocked = new();
+            if (command.Action == "unblock") { blocked.Remove(target); return OnlineError.None; }
+            if (command.Action == "block") blocked.Add(target);
+            state.Friends.Remove(pair);
+            foreach (var item in state.Invitations.Values)
                 if (Friendship.Between(item.SenderId, item.RecipientId) == pair)
-                    item.Respond(item.SenderId, InvitationState.Revoked, now);
+                    item.Respond(item.SenderId, InvitationState.Revoked, state.Now);
             return OnlineError.None;
         }
 
-        if (command.Action is not ("friend" or "invite")) return OnlineError.Forbidden;
-        bool room = command.Action == "invite";
-        if (room != m_Friends.Contains(pair)) return OnlineError.Forbidden;
-        if (room && (m_Players[actor].Room.Length == 0 || !Online(target, now))) return OnlineError.Unavailable;
-        foreach (var item in m_Invitations.Values)
+        if (state.IsBlocked(actor, target) || command.Action is not ("friend" or "invite" or "inviteGroup"))
+            return OnlineError.Forbidden;
+        bool friend = command.Action == "friend";
+        if (friend == state.Friends.Contains(pair)) return OnlineError.Forbidden;
+        var kindToSend = friend ? InvitationKind.Friend : InvitationKind.Room;
+        string destination = null;
+        if (command.Action == "inviteGroup")
+        {
+            if (command.GroupId == null || !state.Groups.TryGetValue(command.GroupId, out var group) ||
+                group.Snapshot.OwnerId != actor) return OnlineError.Forbidden;
+            destination = command.GroupId;
+            kindToSend = group.Snapshot.Kind == RosterKind.Room ? InvitationKind.Room : InvitationKind.Party;
+        }
+        else if (!friend)
+        {
+            destination = state.Presence[device].Room;
+            if (destination.Length == 0 || Latest(target) == null) return OnlineError.Unavailable;
+        }
+        foreach (var item in state.Invitations.Values)
             if (item.State == InvitationState.Pending && Friendship.Between(item.SenderId, item.RecipientId) == pair)
-                return item.SenderId == actor ? OnlineError.None : OnlineError.Conflict;
-        if (m_Invitations.Count >= 4096) return OnlineError.Unavailable;
+                return item.SenderId == actor && item.TargetId == destination ? OnlineError.None : OnlineError.Conflict;
+        if (state.Invitations.Count >= 4096) return OnlineError.Unavailable;
         string id = Guid.NewGuid().ToString("N");
-        m_Invitations.Add(id, new Invitation(id, room ? InvitationKind.Room : InvitationKind.Friend,
-            actor, target, room ? m_Players[actor].Room : null, now.AddMinutes(room ? 2 : 10)));
+        state.Invitations.Add(id, new Invitation(id, kindToSend, actor, target, destination, state.Now.AddMinutes(friend ? 10 : 2)));
+        if (command.Action == "invite") state.LanInvites[id] = device;
+        state.Notify(target, "Invitation", actor, id);
         return OnlineError.None;
     }
 }

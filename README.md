@@ -1,5 +1,7 @@
 # EjoyFramework
 
+[自研在线服务](docs/OnlinePlatform.md) 提供设备会话、整队匹配、专服调度、通知与聊天、中继和运营数据接入。
+
 [独立联调服务与跨项目接入](docs/SharedGameServices.md) 覆盖好友、权威房间、LAN 组队码、换座和本地分档。
 
 独立 Unity Package Manager 包，最低声明版本为 Unity 6000.4。下方安装示例依赖对应 Git 标签已发布，详见[包迁移记录](docs/PackageMigration.md)。

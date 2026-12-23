@@ -8,5 +8,9 @@
   <ItemGroup>
     <Compile Include="$(LiveOps)/Social/ISocialService.cs;$(LiveOps)/Social/Party.cs;$(LiveOps)/Social/PartySlot.cs" />
     <Compile Include="$(LiveOps)/Matchmaking/Room*.cs;$(LiveOps)/Matchmaking/RosterSession.cs" />
+    <Compile Include="$(LiveOps)/Chat/ChatMessage.cs" />
+    <Compile Include="$(LiveOps)/Social/Guild*.cs;$(LiveOps)/Mail/*.cs;$(LiveOps)/Activities/*.cs" />
+    <Compile Include="$(LiveOps)/CloudSave/CloudSaveData.cs;$(LiveOps)/Leaderboard/LeaderboardEntry.cs;$(LiveOps)/Leaderboard/Ranking.cs" />
+    <Compile Include="../../Runtime/Core/FrameworkModule.cs" />
   </ItemGroup>
 </Project>

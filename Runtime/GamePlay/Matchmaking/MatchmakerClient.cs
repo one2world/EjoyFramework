@@ -284,10 +284,24 @@ namespace EjoyFramework.GamePlay.Matchmaking
     public sealed class HttpMatchmakerTransport : IMatchmakerTransport
     {
         private readonly IHttpManager m_Http;
+        private readonly string m_Token;
+        private readonly string m_Endpoint;
+        private readonly CancellationToken m_Session;
 
         public HttpMatchmakerTransport(IHttpManager http)
         {
             m_Http = http ?? throw new ArgumentNullException(nameof(http));
+        }
+
+        /// <summary>Enable the Framework queue protocol. Use a dedicated transport per signed-in session.</summary>
+        public HttpMatchmakerTransport(IHttpManager http, string sessionToken, string endpoint, CancellationToken session = default) : this(http)
+        {
+            if (string.IsNullOrWhiteSpace(sessionToken) || sessionToken.Contains("\r") || sessionToken.Contains("\n"))
+                throw new ArgumentException(nameof(sessionToken));
+            if (string.IsNullOrWhiteSpace(endpoint)) throw new ArgumentException(nameof(endpoint));
+            m_Token = sessionToken;
+            m_Endpoint = endpoint;
+            m_Session = session;
         }
 
         public async Task<MatchmakingResult> ExchangeAsync(
@@ -296,31 +310,81 @@ namespace EjoyFramework.GamePlay.Matchmaking
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var linked = m_Session.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, m_Session) : null;
+            if (linked != null) cancellationToken = linked.Token;
             string body = BuildJsonPayload(request);
-            var httpReq = HttpRequest.PostJson(endpoint, body);
-            var tcs = new TaskCompletionSource<HttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using (cancellationToken.Register(static state => ((TaskCompletionSource<HttpResponse>)state).TrySetCanceled(), tcs))
-            {
-                m_Http.Send(httpReq, response => tcs.TrySetResult(response));
-                HttpResponse resp = await tcs.Task.ConfigureAwait(false);
-                if (resp == null || !resp.IsSuccess)
-                {
-                    return MatchmakingResult.Failure(
-                        resp == null ? "Empty HTTP response." : (string.IsNullOrEmpty(resp.Error) ? ("HTTP " + resp.StatusCode) : resp.Error));
-                }
+            Guid search = default;
+            if (m_Token != null && (!request.GroupAttributes.TryGetValue("searchId", out string value) ||
+                !Guid.TryParse(value, out search) || search == Guid.Empty))
+                return MatchmakingResult.Failure("A non-empty searchId is required.");
 
-                string text = resp.Text ?? string.Empty;
+            while (true)
+            {
+                var response = await PostAsync(endpoint, body, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (response == null || !response.IsSuccess)
+                    return MatchmakingResult.Failure(response == null ? "Empty HTTP response." :
+                        string.IsNullOrEmpty(response.Error) ? "HTTP " + response.StatusCode : response.Error);
+
+                string text = response.Text;
+                if (m_Token != null)
+                {
+                    string error = ExtractJsonString(text, "error");
+                    if (error != "None") return MatchmakingResult.Failure(error ?? "Missing match status.");
+                    if (ExtractJsonString(text, "searchId") != search.ToString("N"))
+                        return MatchmakingResult.Failure("Unexpected search identifier.");
+                    string status = ExtractJsonString(text, "status");
+                    if (status == "Queued")
+                    {
+                        body = Control("Current", search);
+                        await Task.Delay(500, cancellationToken);
+                        continue;
+                    }
+                    if (status == "Cancelled") return MatchmakingResult.Cancelled();
+                    if (status != "Assigned" && status != "Playing")
+                        return MatchmakingResult.Failure(status ?? "Invalid match status.");
+                }
                 string host = ExtractJsonString(text, "serverHost") ?? ExtractJsonString(text, "host");
                 int port = ExtractJsonInt(text, "serverPort", ExtractJsonInt(text, "port", 0));
                 string ticketId = ExtractJsonString(text, "ticketId") ?? string.Empty;
                 string matchId = ExtractJsonString(text, "matchId") ?? string.Empty;
-
-                if (string.IsNullOrEmpty(host) || port <= 0 || port > 65535)
-                {
+                if (string.IsNullOrEmpty(host) || port <= 0 || port > 65535 ||
+                    (m_Token != null && (ticketId.Length == 0 || matchId.Length == 0)))
                     return MatchmakingResult.Failure("Invalid assignment payload from matchmaker.");
-                }
                 return MatchmakingResult.Success(new MatchAssignment(ticketId, matchId, host, port));
             }
+        }
+
+        /// <summary>Explicit leader operation. Cancelling a local wait never cancels other participants.</summary>
+        public async Task<bool> CancelSearchAsync(string endpoint, Guid searchId, CancellationToken token = default)
+        {
+            if (m_Token == null || searchId == Guid.Empty) throw new InvalidOperationException("Missing session or search.");
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, m_Session);
+            var response = await PostAsync(endpoint, Control("Cancel", searchId), linked.Token);
+            return response?.IsSuccess == true && ExtractJsonString(response.Text, "status") == "Cancelled"
+                && ExtractJsonString(response.Text, "searchId") == searchId.ToString("N");
+        }
+
+        private static string Control(string action, Guid id) =>
+            "{\"action\":\"" + action + "\",\"searchId\":\"" + id.ToString("N") + "\"}";
+
+        private async Task<HttpResponse> PostAsync(string endpoint, string body, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var request = HttpRequest.PostJson(endpoint, body);
+            if (m_Token != null)
+            {
+                if (endpoint != m_Endpoint || !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.UserInfo.Length != 0 ||
+                    !(uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback)))
+                    throw new ArgumentException("Expected HTTPS or loopback HTTP.", nameof(endpoint));
+                request.DisableRedirects = true;
+                request.SetHeader("Authorization", "Bearer " + m_Token);
+            }
+            var completion = new TaskCompletionSource<HttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = token.Register(() => completion.TrySetCanceled());
+            m_Http.Send(request, response => completion.TrySetResult(response));
+            return await completion.Task;
         }
 
         private static string BuildJsonPayload(MatchmakingTicketRequest req)

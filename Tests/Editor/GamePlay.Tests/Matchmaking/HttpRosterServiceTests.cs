@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using EjoyFramework.Core.Http;
 using EjoyFramework.GamePlay.Matchmaking;
 using NUnit.Framework;
+using EjoyFramework.GamePlay.Online;
 
 namespace EjoyFramework.GamePlay.Tests.Matchmaking
 {
@@ -32,6 +33,26 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
         private const string Body = @"{""error"":""None"",""snapshot"":{""kind"":""Room"",""id"":""x"",
             ""revision"":3,""ownerId"":""a"",""state"":""Waiting"",""slots"":[
             {""index"":0,""playerId"":""a"",""isReady"":true},{""index"":1,""playerId"":null,""isReady"":false}]}}";
+
+        [Test]
+        public async Task SharedDeviceSession_UsesExchangedTokenAndCancelsOutstandingRequestsOnLogout()
+        {
+            var http = new Transport();
+            var login = OnlineSession.LoginAsync(http, "https://example.org", "credential", "phone");
+            Assert.AreEqual("Bearer credential", http.Request.Headers["Authorization"]);
+            http.Reply(HttpResponse.Success(200, Encoding.UTF8.GetBytes(
+                @"{""error"":""None"",""playerId"":""a"",""token"":""device-token""}")));
+            using var session = (await login).Value;
+            using var client = new HttpRosterService(session);
+            var pending = client.CreatePrivateAsync(RosterKind.Room, 2, Guid.NewGuid());
+            Assert.AreEqual("Bearer device-token", http.Request.Headers["Authorization"]);
+            var late = http.Reply;
+            var logout = session.LogoutAsync();
+            http.Reply(HttpResponse.Success(200, Encoding.UTF8.GetBytes(@"{""error"":""None""}")));
+            Assert.AreEqual(OnlineError.None, await logout);
+            late(HttpResponse.Success(200, Encoding.UTF8.GetBytes(Body)));
+            Assert.AreEqual(OnlineError.Cancelled, (await pending).Error);
+        }
 
         [Test]
         public async Task SingleFlight_IgnoresDisposedSubscriptions()

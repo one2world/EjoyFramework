@@ -18,20 +18,26 @@ APP = Path(__file__).resolve().parents[1] / "Online/bin/Release/net8.0/EjoyFrame
 ACCOUNTS = {name: secrets.token_hex(32) for name in ("owner", "one", "two")}
 
 
+PUBLISHERS = {"publisher": secrets.token_hex(32)}
+SERVERS = {name: secrets.token_hex(32) for name in ("east", "west")}
+
+
 @contextmanager
-def host(folder):
+def host(folder, **options):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     env = dict(os.environ, EJOY_ACCOUNTS=json.dumps(ACCOUNTS), EJOY_STATE=str(folder),
-               ASPNETCORE_URLS=url, Logging__LogLevel__Default="Warning")
+               ASPNETCORE_URLS=url, Logging__LogLevel__Default="Warning", EJOY_SERVERS=json.dumps(SERVERS),
+               EJOY_PUBLISHERS=json.dumps(PUBLISHERS))
+    env.update(options)
     process = subprocess.Popen(["dotnet", str(APP)], env=env)
 
-    def send(player, action, route="social", **fields):
+    def send(player, action, route="social", credential=None, **fields):
         payload = json.dumps(dict(action=action, **fields)).encode()
         request = Request(url + "/" + route, payload, {
-            "Authorization": "Bearer " + ACCOUNTS.get(player, "invalid"),
+            "Authorization": "Bearer " + (credential or ACCOUNTS.get(player) or SERVERS.get(player) or PUBLISHERS.get(player, "invalid")),
             "Content-Type": "application/json"})
         with urlopen(request, timeout=5) as response:
             return json.load(response)
@@ -47,6 +53,7 @@ def host(folder):
                 time.sleep(.05)
         else:
             raise TimeoutError("host startup")
+        send.url = url
         yield send
     finally:
         process.terminate()
@@ -66,7 +73,7 @@ class OnlineTests(unittest.TestCase):
                 invite, = send("one", "sync")["pending"]
                 self.assertEqual(send("two", "accept", target=invite["id"])["error"], "Forbidden")
                 # A failed file commit must leave both the invitation and friendship unchanged.
-                conflict = Path(folder) / "friends.json.tmp"
+                conflict = Path(folder) / "online.json.tmp"
                 conflict.mkdir()
                 failed = send("one", "accept", target=invite["id"])
                 self.assertEqual(failed["error"], "Unavailable")
