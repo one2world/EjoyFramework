@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Online sessions
 
+- Fixed Android Player compilation of LanDiscovery by declaring the built-in Android JNI dependency in the Unity package.
+
 - Added SQLite and PostgreSQL stores, migration tools, device renewal, identity binding, transactional asset grants, per-device delivery, typed Unity clients, roster properties, LAN hosting, match confirmation, recovery checkpoints, UDP rendezvous and staged configuration. See the [deployment guide](docs/OnlineDeployment.md).
 - Migration impact: new mail claims credit server inventory. Remove duplicate grants from the game before enabling this host.
 

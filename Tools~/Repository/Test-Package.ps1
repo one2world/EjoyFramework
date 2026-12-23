@@ -48,4 +48,14 @@ foreach ($project in Get-ChildItem -LiteralPath (Join-Path $root 'Tools~/Ecs') -
 }
 $hostManifest = Get-Content -LiteralPath (Join-Path $root 'Tests~/Unity/Packages/manifest.json') -Raw | ConvertFrom-Json
 if (@($hostManifest.testables) -notcontains 'com.ejoy.framework') { throw 'Test host does not enable package tests.' }
+$hostLock = Get-Content -LiteralPath (Join-Path $root 'Tests~/Unity/Packages/packages-lock.json') -Raw | ConvertFrom-Json
+$locked = $hostLock.dependencies.'com.ejoy.framework'.dependencies
+if (-not $manifest.dependencies.'com.unity.modules.androidjni') {
+    throw 'LanDiscovery requires com.unity.modules.androidjni in the framework package.'
+}
+foreach ($dependency in $manifest.dependencies.PSObject.Properties) {
+    if ($locked.($dependency.Name) -ne $dependency.Value -or -not $hostLock.dependencies.($dependency.Name)) {
+        throw "Refresh the Unity test host lock for $($dependency.Name)."
+    }
+}
 Write-Output "Package policy passed: $($files.Count) files, $($guids.Count) imported GUIDs."

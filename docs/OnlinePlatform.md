@@ -75,4 +75,4 @@ using var matchmaker = new MatchmakerClient(account.MatchEndpoint, transport, Ti
 
 WebSocket /relay/{matchId}/{playerId} 仅允许 Assigned 或 Playing 的本人和对应专服，双方必须路由到同一进程。每侧一条连接，单进程最多 512 条。二进制消息 1–4096 字节，队列 32 条，对端未接入会丢弃，积压可断开。业务负责握手、重连和补发。这是可选的 WebSocket 通道，未实现 UDP 打洞。
 
-移动端从 EjoyFramework.GamePlay.Netcode 调用 LanDiscovery.Advertise("_ejoymoba._udp.", name, port) 或 Browse，同一游戏使用相同类型。Unity 主线程 TryRead 获取 IPv4 候选，先探测再展示，离开时 Dispose。iOS 配置 NSBonjourServices、NSLocalNetworkUsageDescription。Android 需网络权限，开启混淆时保留 com.ejoy.framework.LanDiscovery。验收时使用同网段双机测试授权、发现、下线、后台恢复及同名房间。桌面保留原有发现方式。
+移动端从 EjoyFramework.GamePlay.Netcode 调用 LanDiscovery.Advertise("_ejoymoba._udp.", name, port) 或 Browse，同一游戏使用相同类型。Unity 主线程 TryRead 获取 IPv4 候选，先探测再展示，离开时 Dispose。iOS 配置 NSBonjourServices、NSLocalNetworkUsageDescription。Framework 包声明内置 com.unity.modules.androidjni，消费项目无需单独添加。Android 需网络权限，开启混淆时保留 com.ejoy.framework.LanDiscovery。验收时使用同网段双机测试授权、发现、下线、后台恢复及同名房间。桌面保留原有发现方式。
