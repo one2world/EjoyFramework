@@ -12,7 +12,7 @@ internal sealed partial class OnlineState
     public object Dispatch(DispatchCommand request)
     {
         long cursor = Watermarks.GetValueOrDefault("outbox");
-        var batch = Outbox.Values.OrderBy(e => e.Event.Sequence).Take(64).ToArray();
+        var batch = Outbox.FirstPage(64).OrderBy(e => e.Event.Sequence).Take(64).ToArray();
         if (request.Action == "Read") return new { error = "None", cursor, items = batch };
         if (request.Action != "Ack" || request.After < 0) return new { error = "Conflict" };
         if (request.After <= cursor) return new { error = "None", cursor };

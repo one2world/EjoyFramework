@@ -12,6 +12,7 @@ internal sealed partial class OnlineState
     public RecordMap<long> Dropped { get; init; } = new();
     public RecordMap<long> Acknowledged { get; init; } = new();
 
+    public RecordMap<long> HistoryDropped { get; init; } = new();
     public RecordMap<List<Notice>> ChatHistory { get; init; } = new();
 
     private string Consumer(Identity user) => user.Session == null ? user.Id :
@@ -34,7 +35,7 @@ internal sealed partial class OnlineState
         {
             var history = ChatHistory.GetValueOrDefault(player) ?? [];
             var items = history.Where(n => n.Sequence > request.After).Take(64).ToArray();
-            return new Delivery(items.LastOrDefault()?.Sequence ?? request.After, false, items);
+            return new Delivery(items.LastOrDefault()?.Sequence ?? request.After, request.After < HistoryDropped.GetValueOrDefault(player), items);
         }
         if (request.Action == "Ack")
         {
@@ -67,7 +68,11 @@ internal sealed partial class OnlineState
                 Notify(recipient, "Chat", player, JsonSerializer.Serialize(copy, StateStore.Json));
                 if (!ChatHistory.TryGetValue(recipient, out var history)) ChatHistory[recipient] = history = new();
                 history.Add(Inbox[recipient][^1] with { Channel = request.Channel });
-                if (history.Count > 1024) history.RemoveAt(0);
+                if (history.Count > 1024)
+                {
+                    HistoryDropped[recipient] = history[0].Sequence;
+                    history.RemoveAt(0);
+                }
             }
             return new { error = "None", message.Id };
         });

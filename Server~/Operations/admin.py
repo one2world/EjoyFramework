@@ -14,7 +14,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("route", choices=["admin", "publish", "settle", "outbox", "health", "accounts"])
+    parser.add_argument("route", choices=["admin", "publish", "settle", "outbox", "health", "accounts", "proposals", "review"])
     args = parser.parse_args()
     base = os.environ["EJOY_URL"].rstrip("/")
     url = urlsplit(base)

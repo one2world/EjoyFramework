@@ -6,7 +6,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate package files.' }
 $manifest = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 if ($manifest.name -ne 'com.ejoy.framework') { throw 'Unexpected package name.' }
 if ($manifest.PSObject.Properties.Name -contains 'testables') { throw 'testables belongs in the test host manifest.' }
-foreach ($required in @('Runtime', 'Editor', 'Tests', 'Samples~', 'Tools~', 'Tests~')) {
+foreach ($required in @('Runtime', 'Editor', 'Tests', 'Samples~', 'Tools~', 'Server~', 'Tests~')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $required) -PathType Container)) { throw "Missing $required" }
 }
 $guids = @{}

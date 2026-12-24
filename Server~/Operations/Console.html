@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ejoy · 在线运营</title>
+<style>
+body{background:#101824;color:#dbe6f2;font:16px system-ui;margin:6vh auto;padding:0 24px;max-width:1100px}
+header,nav,section{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:24px}
+header{justify-content:space-between;border-bottom:1px solid #344358}h1{font-size:24px}
+input,button{border:1px solid #42546c;border-radius:6px;padding:10px;background:#182637;color:inherit;font:inherit}
+input{width:min(390px,90%)}button{cursor:pointer}button:hover,button:focus{background:#274660}
+strong{color:#67ddcf}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:10px;border-bottom:1px solid #344358;overflow-wrap:anywhere}
+</style>
+<header><h1><strong>EJOY</strong>　在线运营</h1><input type="password" id="token" placeholder="Operator 访问凭据" autocomplete="off"></header>
+<nav><button data-action="Servers">服务器</button><button data-action="Audit">审计记录</button>
+<button data-action="Ledger">玩家账本</button><button data-action="Releases">配置历史</button></nav>
+<section><input id="key" placeholder="玩家 ID、配置键或审批单号"><button data-action="Inspect">查看审批单</button>
+<button data-action="Approve" disabled>批准</button><button data-action="Reject" disabled>驳回</button></section>
+<div id="output" aria-live="polite">凭据只用于当前页面的同源请求。审批前请核对提交者和内容。</div>
+<script>
+const token = document.querySelector('#token'), key = document.querySelector('#key'), output = document.querySelector('#output')
+function enableReview(enabled) {
+  document.querySelectorAll('[data-action=Approve],[data-action=Reject]').forEach(b => b.disabled = !enabled)
+}
+let request = 0
+for (const field of [token,key]) field.oninput = () => { request++; enableReview(false); output.replaceChildren() }
+function row(table, values, tag) {
+  const tr = table.insertRow()
+  for (const v of values) {
+    const cell = document.createElement(tag)
+    cell.textContent = typeof v === 'object' ? JSON.stringify(v) : v
+    tr.append(cell)
+  }
+}
+for (const button of document.querySelectorAll('button')) button.onclick = async () => {
+  const action = button.dataset.action, id = key.value.trim()
+  if (['Approve','Reject'].includes(action) && !confirm(button.textContent + ' ' + id + '？')) return
+  const current = ++request, review = ['Inspect','Approve','Reject'].includes(action)
+  enableReview(false)
+  output.textContent = '请求中…'
+  try {
+    const response = await fetch(review ? '/review' : '/admin', { method:'POST', redirect:'error',
+      headers:{Authorization:'Bearer ' + token.value,'Content-Type':'application/json'},
+      body:JSON.stringify(review ? {action,requestId:id} : {action,key:id,target:id,limit:100}) })
+    if (!response.ok) throw Error('HTTP ' + response.status)
+    const result = await response.json()
+    if (current !== request) return
+    if (result.items?.length) {
+      const table = document.createElement('table'), fields = Object.keys(result.items[0])
+      row(table,fields,'th')
+      for (const item of result.items) row(table,fields.map(f => item[f]),'td')
+      output.replaceChildren(table)
+    } else {
+      const pre = document.createElement('pre')
+      pre.textContent = JSON.stringify(result,null,2)
+      output.replaceChildren(pre)
+      enableReview(action === 'Inspect' && result.proposal && !result.proposal.decision)
+    }
+  } catch (error) { if (current === request) output.textContent = error.message }
+}
+</script>
+</html>

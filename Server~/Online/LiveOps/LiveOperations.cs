@@ -37,7 +37,7 @@ internal sealed partial class LiveOperations(OnlineState state, HashSet<string> 
         if (command.Key is not { Length: > 0 and <= 96 }) return Conflict;
         string actor = principal.Id;
         if (principal.Role == Role.Publisher)
-            return state.Once("publisher:" + actor, command.RequestId, command, () => Publish(actor, command));
+            return state.Once("publisher:" + actor, command.RequestId, command, () => Publish(actor, command), durable: command.Action == "ReportProgress");
         switch (command.Action)
         {
             case "Load":

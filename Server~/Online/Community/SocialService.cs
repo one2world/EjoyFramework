@@ -52,7 +52,7 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
     private bool Live(PresenceLease lease) => lease != null && (state.Persistent || instance.Active(lease.Instance)) &&
         state.Now - lease.Seen < TimeSpan.FromSeconds(20);
 
-    private PresenceLease Latest(string player) => state.Presence.Values
+    private PresenceLease Latest(string player) => state.Presence.Indexed(player).Select(x => x.Value)
         .Where(p => p.Actor == player && Live(p)).MaxBy(p => p.Seen);
 
     public object Execute(Identity user, SocialCommand command)
@@ -68,7 +68,7 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
             room = endpoint.ToString();
         }
 
-        foreach (var (id, item) in state.Invitations)
+        foreach (var (id, item) in state.Invitations.Indexed(actor))
         {
             if (item.Refresh(state.Now) == InvitationState.Pending && state.LanInvites.TryGetValue(id, out string source)
                 && (!Live(state.Presence.GetValueOrDefault(source)) || (source == device && item.TargetId != room)))
@@ -79,7 +79,7 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
                 state.LanInvites.Remove(id);
             }
         }
-        foreach (var (key, lease) in state.Presence)
+        foreach (var (key, lease) in state.Presence.Indexed(actor))
             if (state.Now - lease.Seen >= TimeSpan.FromSeconds(20)) state.Presence.Remove(key);
         var previous = state.Presence.GetValueOrDefault(device);
         state.Presence[device] = new(actor, state.Now, room, command.Look ?? previous?.Look ?? 0, instance.Id);
@@ -98,7 +98,7 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
         int? Appearance(string player) => command.Look.HasValue ? Latest(player)?.Look ?? 0 : null;
         var contacts = state.Contacts(actor).Where(id => players.Contains(id) || state.Accounts.ContainsKey(id))
             .Select(id => new Contact(id, Latest(id) != null, Appearance(id))).ToArray();
-        var pending = state.Invitations.Values.Where(i => i.State == InvitationState.Pending &&
+        var pending = state.Invitations.Indexed(actor).Select(x => x.Value).Where(i => i.State == InvitationState.Pending &&
             (i.SenderId == actor || i.RecipientId == actor)).Select(i =>
         {
             string peer = i.SenderId == actor ? i.RecipientId : i.SenderId;
@@ -157,7 +157,7 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
             if (command.Action == "unblock") { blocked.Remove(target); return OnlineError.None; }
             if (command.Action == "block") blocked.Add(target);
             state.SetFriends(pair, false);
-            foreach (var item in state.Invitations.Values)
+            foreach (var item in state.Invitations.Indexed(actor).Select(x => x.Value))
                 if (Friendship.Between(item.SenderId, item.RecipientId) == pair)
                     item.Respond(item.SenderId, InvitationState.Revoked, state.Now);
             return OnlineError.None;
@@ -181,10 +181,10 @@ internal sealed class SocialService(OnlineState state, HashSet<string> players, 
             destination = state.Presence[device].Room;
             if (destination.Length == 0 || Latest(target) == null) return OnlineError.Unavailable;
         }
-        foreach (var item in state.Invitations.Values)
+        foreach (var item in state.Invitations.Indexed(actor).Select(x => x.Value))
             if (item.State == InvitationState.Pending && Friendship.Between(item.SenderId, item.RecipientId) == pair)
                 return item.SenderId == actor && item.TargetId == destination ? OnlineError.None : OnlineError.Conflict;
-        if (state.Invitations.Count >= 4096) return OnlineError.Unavailable;
+        if (state.Invitations.Indexed(actor).Count() >= 4096) return OnlineError.Unavailable;
         string id = Guid.NewGuid().ToString("N");
         state.Invitations.Add(id, new Invitation(id, kindToSend, actor, target, destination, state.Now.AddMinutes(friend ? 10 : 2)));
         if (command.Action == "invite") state.LanInvites[id] = device;

@@ -30,6 +30,7 @@ obj/
 
 # Standalone framework validation projects are intentional repository inputs.
 !Server~/**/*.csproj
+!Server~/EjoyFramework.sln
 !Tools~/Core/*.csproj
 !Tools~/Combat/EjoyFramework.Combat.Collision.csproj
 !Tools~/Combat/EjoyFramework.Combat.Collision.Tests.csproj

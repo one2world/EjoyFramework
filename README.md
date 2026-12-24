@@ -1,5 +1,7 @@
 # EjoyFramework
 
+[服务端工作区](Server~/README.md) 统一构建在线服务、独立 HTTP/HTTPS 资源服务、运维工具和压测程序。
+
 [部署与升级](docs/OnlineDeployment.md) 包含 SQLite、PostgreSQL、账号、资产、LAN 房主、对局恢复和运营工具。旧项目升级前请核对邮件入账规则。
 
 [自研在线服务](docs/OnlinePlatform.md) 提供设备会话、整队匹配、专服调度、通知与聊天、中继和运营数据接入。

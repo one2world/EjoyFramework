@@ -157,18 +157,21 @@ class ProductionTests(unittest.TestCase):
             ticket = a("one","Start","match",searchId=str(uuid4()),region="east",fallbackRegion="west")
             self.assertEqual(ticket["serverPort"],7781)
             mid = ticket["matchId"]
-            def admit(server, token):
-                return a(server,"Admit","server",matchId=mid,playerId="one",connectionId="conn",ticketId=token)
+            def admit(server, token, epoch=0):
+                return a(server,"Admit","server",matchId=mid,playerId="one",connectionId="conn",ticketId=token,epoch=epoch)
             self.assertEqual(admit("east",ticket["ticketId"])["status"], "Playing")
             for tick, expected in [(11,"None"),(10,"Conflict")]:
                 self.assertEqual(a("east","Checkpoint","server",matchId=mid,payload="game",tick=tick)["error"],expected)
             a("east","Migrate","server",matchId=mid,destination="west")
             self.assertEqual(a("east","Restore","server",matchId=mid)["error"],"NotFound")
             self.assertEqual(a("west","Restore","server",matchId=mid)["payload"],"game")
-            self.assertEqual(admit("west",ticket["ticketId"])["error"],"Forbidden")
+            self.assertEqual(admit("west",ticket["ticketId"],1)["error"],"Conflict")
+            for epoch, tick, expected in [(0,11,"Conflict"),(1,10,"Conflict"),(1,11,"None"),(1,11,"None")]:
+                self.assertEqual(a("west","RestoreComplete","server",matchId=mid,epoch=epoch,tick=tick)["error"],expected)
+            self.assertEqual(admit("west",ticket["ticketId"],1)["error"],"Forbidden")
             new = a("one","Current","match")
             self.assertEqual(new["matchId"],mid)
-            self.assertEqual(admit("west",new["ticketId"])["status"],"Playing")
+            self.assertEqual(admit("west",new["ticketId"],new["epoch"])["status"],"Playing")
 
     def test_live_rollout(self):
         with self.host() as a:
@@ -254,7 +257,7 @@ class ProductionTests(unittest.TestCase):
 
     def test_operator_cli(self):
         with self.host() as a:
-            cli = Path(__file__).resolve().parents[2]/"Tools~/Online/admin.py"
+            cli = Path(__file__).resolve().parents[2]/"Server~/Operations/admin.py"
             result = subprocess.run([os.sys.executable, "-B", str(cli), "admin"],
                                     env=dict(os.environ,EJOY_URL=a.url,EJOY_ADMIN_TOKEN=self.operator),
                                     input='{"action":"Servers"}',text=True,capture_output=True,check=True)
@@ -282,3 +285,100 @@ class ProductionTests(unittest.TestCase):
                 self.assertEqual(reply["status"],"Playing")
                 self.assertEqual(a("owner","LanFinish","match",searchId=search)["error"],"None")
                 self.assertEqual(roster(a,"one","Sync")["snapshot"]["id"],party)
+
+    def test_provider_boundary_and_console(self):
+        from urllib.request import urlopen
+        broker = secrets.token_hex(32)
+        self.options.update(EJOY_BROKERS=json.dumps({"studio": broker}), EJOY_CONSOLE="true")
+        with self.host() as send:
+            with urlopen(send.url + "/console") as page:
+                self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
+                self.assertNotIn(self.operator.encode(), page.read())
+            binding = dict(provider="studio", subject="external")
+            send("", "Bind", "accounts", credential=self.operator, playerId="one", **binding)
+            result = send("", "SignInBound", "exchange", credential=broker, device="client", **binding)
+            self.assertEqual(send("", "sync", credential=result["token"])["actor"], "one")
+            for action, provider in [("SignInBound", "other"), ("Provision", "studio")]:
+                self.assertEqual(send("", action, "exchange", credential=broker, provider=provider,
+                                      subject="external", device="client")["error"], "Forbidden")
+
+    def test_publication_approval_and_retry(self):
+        self.options["EJOY_APPROVALS"] = "true"
+        with self.host() as send, self.host() as peer:
+            publication = dict(action="SetConfig", key="options", value="release", requestId=str(uuid4()))
+            self.assertEqual(send("publisher", route="publish", **publication)["error"], "ApprovalRequired")
+            proposal = dict(requestId=str(uuid4()))
+            submit = lambda: send("publisher", "Submit", "proposals", publication=publication, **proposal)
+            self.assertEqual(submit(), submit())
+            publication["value"] = "changed"
+            self.assertEqual(submit()["error"], "Conflict")
+            def review(client, action):
+                return client("", action, "review", credential=self.operator, **proposal)
+            self.assertEqual(review(peer, "Inspect")["proposal"]["publication"]["value"], "release")
+            self.assertEqual(review(peer, "Approve")["version"], 1)
+            self.assertEqual(review(send, "Approve")["version"], 1)
+            self.assertEqual(review(send, "Reject")["error"], "Conflict")
+            self.assertEqual(send("one", "Config", "live", key="options")["value"], "release")
+            proposal["requestId"] = str(uuid4())
+            batch = dict(target="one", operationId="pay", changes=[dict(kind="Currency", key="gold", amount=3)])
+            self.assertEqual(send("publisher", "Apply", "settle", **batch)["error"], "ApprovalRequired")
+            send("publisher", "Submit", "proposals", settlement=batch, **proposal)
+            self.assertEqual(review(send, "Reject")["error"], "None")
+            self.assertEqual(review(peer, "Approve")["error"], "Conflict")
+            self.assertEqual(send("one", "Balance", "assets")["revision"], 0)
+
+    def test_incremental_checkpoint_and_discovery(self):
+        with self.host() as send:
+            send("east", "Register", "server", host="localhost", port=8800, capacity=3, region="a", buildId="1")
+            self.assertEqual(send("one", "Regions", "match", buildId="2")["regions"], [])
+            ticket = send("one", "Start", "match", searchId=str(uuid4()), region="a", buildId="1")
+            self.assertEqual(send("one", "Regions", "match", buildId="1")["regions"], [dict(id="a", available=2)])
+            mid = ticket["matchId"]
+            send("east", "Admit", "server", matchId=mid, playerId="one", connectionId="c", ticketId=ticket["ticketId"])
+            for tick, base, data, expected in [(1,0,"YQ==","None"), (3,2,"Yg==","Conflict"),
+                                                (2,1,"Yg==","None"), (2,1,"Yg==","None"), (3,2,"?","Conflict")]:
+                self.assertEqual(send("east", "Checkpoint", "server", matchId=mid, tick=tick, encoding="base64",
+                                      baseTick=base, payload=data)["error"], expected)
+            self.assertEqual(send("east", "Restore", "server", matchId=mid)["payload"], "YWI=")
+
+    def test_export_restore_durable_progress(self):
+        request = dict(key="steps", requestId=str(uuid4()), target="one", count=1)
+        with self.host() as send:
+            send("publisher", "DefineQuest", "publish", key="steps", count=20, requestId=str(uuid4()))
+            send("publisher", "ReportProgress", "publish", **request)
+            roster(send, "one", "Create", capacity=2)
+        def run(action):
+            subprocess.run(["dotnet", APP, action], check=True, cwd=self.folder,
+                           env=dict(os.environ, EJOY_STATE=self.folder, **self.options))
+        run("export")
+        backup = json.loads(Path(self.folder, "online.export.json").read_text())
+        self.assertTrue(backup["operations"]["publisher:publisher/"+request["requestId"]]["until"].startswith("9999"))
+        Path(self.folder, "online.json").write_text(json.dumps(backup))
+        self.options["EJOY_SCOPE"] = uuid4().hex
+        run("import")
+        run("verify")
+        with self.host() as send:
+            self.assertEqual(roster(send, "one", "Sync")["error"], "None")
+            send("publisher", "ReportProgress", "publish", **request)
+            self.assertEqual(send("one", "Progress", "live", key="steps")["current"], 1)
+
+    def test_deployment_policy(self):
+        self.options.update(Builds__beta__Protocol="2", Builds__beta__Content="47", RegionRoutes__a__b="true")
+        with self.host() as send:
+            options = dict(host="localhost", port=7780, capacity=2, buildId="beta", region="b")
+            self.assertEqual(send("west", "Register", "server", **options)["error"], "Forbidden")
+            self.assertEqual(send("west", "Register", "server", protocol="2", content="47", **options)["error"], "None")
+            fields = dict(searchId=str(uuid4()), buildId="beta", region="a")
+            self.assertEqual(send("one", "Start", "match", fallbackRegion="c", **fields)["error"], "Forbidden")
+            self.assertEqual(send("one", "Start", "match", fallbackRegion="b", **fields)["status"], "Assigned")
+
+    def test_archive_audit_once(self):
+        backup = dict(schema=1, auditLog={"old": dict(actor="a", action="test", target="b", at="2001-01-01T00:00:00Z")})
+        Path(self.folder, "online.json").write_text(json.dumps(backup))
+        for action in ["import", "archive", "archive"]:
+            subprocess.run(["dotnet", APP, action], cwd=self.folder, env=dict(os.environ, EJOY_STATE=self.folder,
+                           **self.options), check=True)
+        archive, = Path(self.folder).glob("audit-*.json")
+        self.assertEqual(json.loads(archive.read_text())["old"]["actor"], "a")
+        with self.host() as send:
+            self.assertEqual(send("", "Audit", "admin", credential=self.operator)["items"], [])

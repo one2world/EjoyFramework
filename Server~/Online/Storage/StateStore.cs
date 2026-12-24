@@ -21,14 +21,18 @@ internal record Notice(long Sequence, string Type, string Source, string Value, 
 internal sealed partial class OnlineState
 {
     public int Schema { get; init; } = 1;
-    public long Version { get; set; }
+    private long? m_Version;
+    private long? m_Sequence;
+    [JsonIgnore] public SqlTransactionStore Storage { get; init; }
+    public long Version { get => m_Version ??= Storage?.Revision() ?? 0; set => m_Version = value; }
     public HashSet<Friendship> Friends { get; init; } = new();
     public RecordMap<Invitation> Invitations { get; init; } = new();
     public RecordMap<Membership> Groups { get; init; } = new();
     public RecordMap<Login> Sessions { get; init; } = new();
     public List<Receipt> Receipts { get; init; } = new();
     public RecordMap<List<Notice>> Inbox { get; init; } = new();
-    public long Sequence { get; set; }
+    public long Sequence { get => m_Sequence ??= Storage?.Cursor() ?? 0; set => m_Sequence = value; }
+    [JsonIgnore] public bool HasEvents { get; private set; }
 
     [JsonIgnore] public DateTimeOffset Now { get; set; }
     [JsonIgnore] public bool Dirty { get; set; }
@@ -63,6 +67,7 @@ internal sealed partial class OnlineState
     public void Notify(string player, string type, string source, string value)
     {
         if (!Inbox.TryGetValue(player, out var list)) Inbox[player] = list = new();
+        HasEvents = true;
         list.Add(new Notice(++Sequence, type, source, value, Now));
         if (EnableOutbox) Outbox.Add(Sequence.ToString(), new(player, list[^1]));
         if (list.Count > 256)
@@ -73,7 +78,7 @@ internal sealed partial class OnlineState
         Dirty = true;
     }
 
-    public object Once<T>(string actor, Guid id, T request, Func<object> run)
+    public object Once<T>(string actor, Guid id, T request, Func<object> run, bool durable = false)
     {
         if (id == Guid.Empty) return new { error = OnlineError.Conflict };
         if (!Persistent)
@@ -85,7 +90,7 @@ internal sealed partial class OnlineState
             return prior.Request == fingerprint ? prior.Result : new { error = OnlineError.Conflict };
         if (!Persistent && Operations.Count >= 4096) return new { error = OnlineError.Unavailable };
         var result = run();
-        Operations[key] = new(actor, id, fingerprint, JsonSerializer.SerializeToElement(result, StateStore.Json), Now.AddMinutes(Persistent ? 60 : 2));
+        Operations[key] = new(actor, id, fingerprint, JsonSerializer.SerializeToElement(result, StateStore.Json), durable ? DateTimeOffset.MaxValue : Now.AddMinutes(Persistent ? 60 : 2));
         Dirty = true;
         return result;
     }
@@ -113,7 +118,8 @@ internal sealed class StateStore(string folder, TimeProvider clock, SqlDatabase 
 
     public async Task<T> Run<T>(Func<OnlineState, T> action, CancellationToken cancellation)
     {
-        await m_Writer.WaitAsync(cancellation);
+        bool serialize = database?.Concurrent != true;
+        if (serialize) await m_Writer.WaitAsync(cancellation);
         try
         {
             if (database != null)
@@ -155,7 +161,7 @@ internal sealed class StateStore(string folder, TimeProvider clock, SqlDatabase 
             }
             return result;
         }
-        finally { m_Writer.Release(); }
+        finally { if (serialize) m_Writer.Release(); }
     }
 
     private void SignalChange() =>

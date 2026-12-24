@@ -3,7 +3,7 @@ using EjoyFramework.GamePlay.Matchmaking;
 
 namespace EjoyFramework.Online;
 
-internal record MatchCheckpoint(long Tick, string Payload);
+internal record MatchCheckpoint(long Tick, string Payload, string Encoding = null, long BaseTick = 0, string Input = null);
 
 internal sealed partial class OnlineState
 {
@@ -28,7 +28,7 @@ internal sealed partial class MatchService
     {
         var saved = state.Checkpoints.GetValueOrDefault(command.MatchId);
         if (command.Action == "Restore")
-            return saved == null ? Error(OnlineError.NotFound) : new { error = OnlineError.None, saved.Tick, saved.Payload };
+            return saved == null ? Error(OnlineError.NotFound) : new { error = OnlineError.None, saved.Tick, saved.Payload, saved.Encoding, ticket.Epoch };
         if (ticket.Status != SearchStatus.Playing) return Error(OnlineError.Conflict);
         if (command.Action == "Migrate")
             return Error(Migrate(ticket, command.Destination) ? OnlineError.None : OnlineError.Unavailable);
@@ -36,8 +36,29 @@ internal sealed partial class MatchService
         if (command.Tick <= 0 || string.IsNullOrEmpty(command.Payload) || command.Payload.Length > 49152)
             return Error(OnlineError.Conflict);
         if (saved != null && command.Tick <= saved.Tick)
-            return Error(saved.Tick == command.Tick && saved.Payload == command.Payload ? OnlineError.None : OnlineError.Conflict);
-        state.Checkpoints[command.MatchId] = new(command.Tick, command.Payload);
+            return Error(saved.Tick == command.Tick && (saved.Input ?? saved.Payload) == command.Payload &&
+                saved.BaseTick == command.BaseTick && saved.Encoding == command.Encoding ? OnlineError.None : OnlineError.Conflict);
+
+        string payload = command.Payload;
+        if (command.Encoding == "base64")
+        {
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(payload); }
+            catch (FormatException) { return Error(OnlineError.Conflict); }
+            if (bytes.Length == 0) return Error(OnlineError.Conflict);
+            if (command.BaseTick != 0)
+            {
+                if (saved?.Encoding != "base64" || command.BaseTick != saved.Tick) return Error(OnlineError.Conflict);
+                // Append a game-defined delta to the last snapshot. Store the materialized stream,
+                // so a successor only needs one Restore even if earlier checkpoints were archived.
+                byte[] previous = Convert.FromBase64String(saved.Payload);
+                if (previous.Length + bytes.Length > 36864) return Error(OnlineError.Conflict);
+                payload = Convert.ToBase64String([..previous, ..bytes]);
+            }
+        }
+        else if (command.Encoding != null || command.BaseTick != 0) return Error(OnlineError.Conflict);
+        state.Checkpoints[command.MatchId] = new(command.Tick, payload, command.Encoding, command.BaseTick,
+            command.BaseTick == 0 ? null : command.Payload);
         state.Dirty = true;
         return Error(OnlineError.None);
     }
@@ -45,12 +66,14 @@ internal sealed partial class MatchService
     private bool Migrate(Search ticket, string destination)
     {
         if (!state.Checkpoints.ContainsKey(ticket.MatchId)) return false;
-        var units = Active.Where(t => t.MatchId == ticket.MatchId).ToArray();
+        var units = Tickets("match/" + ticket.MatchId).ToArray();
         var successor = SelectServer(ticket, units.Sum(t => t.Players.Length), ticket.Server, destination);
         if (successor == null) return false;
         foreach (var unit in units)
         {
             unit.Server = successor.Id;
+            unit.Epoch++;
+            unit.Recovering = true;
             unit.Connections.Clear();
             unit.Generations.Clear();
             foreach (string player in unit.Players)

@@ -35,6 +35,47 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             {""index"":0,""playerId"":""a"",""isReady"":true},{""index"":1,""playerId"":null,""isReady"":false}]}}";
 
         [Test]
+        public async Task RouteClose_InvalidatesDelayedCandidate()
+        {
+            var http = new Transport();
+            using var session = new OnlineSession(http, "https://example.org", "a", "key");
+            var route = new DatagramRoute(session, "game");
+            var refresh = route.RefreshAsync();
+            var late = http.Reply;
+            var close = route.CloseAsync();
+            http.Reply(HttpResponse.Success(200, Encoding.UTF8.GetBytes(@"{""error"":""None""}")));
+            Assert.AreEqual(OnlineError.None, await close);
+            late(HttpResponse.Success(200, Encoding.UTF8.GetBytes(@"{""error"":""None"",""candidate"":""127.0.0.1:1234""}")));
+            Assert.AreEqual(OnlineError.Cancelled, await refresh);
+            Assert.IsNull(route.Candidate);
+        }
+
+        [Test]
+        public async Task Reconnect_ReleasesLateTransportAndClosesOnLogout()
+        {
+            var http = new Transport();
+            using var session = new OnlineSession(http, "https://example.org", "a", "key");
+            using var connection = new GameConnection(session, "game");
+            var entered = new TaskCompletionSource<bool>();
+            var delayed = new TaskCompletionSource<IDisposable>();
+            var first = connection.ReconnectAsync((_, _) => { entered.SetResult(true); return delayed.Task; });
+            var body = Encoding.UTF8.GetBytes(@"{""error"":""None"",""matchId"":""game"",""ticketId"":""a"",""epoch"":2}");
+            http.Reply(HttpResponse.Success(200, body));
+            await entered.Task;
+            var current = new System.IO.MemoryStream();
+            var second = connection.ReconnectAsync((_, _) => Task.FromResult<IDisposable>(current));
+            http.Reply(HttpResponse.Success(200, body));
+            Assert.AreEqual(OnlineError.None, await second);
+            var stale = new System.IO.MemoryStream();
+            delayed.SetResult(stale);
+            Assert.AreEqual(OnlineError.Cancelled, await first);
+            Assert.IsFalse(stale.CanRead);
+            Assert.IsTrue(current.CanRead);
+            session.Dispose();
+            Assert.IsFalse(current.CanRead);
+        }
+
+        [Test]
         public async Task SharedDeviceSession_UsesExchangedTokenAndCancelsOutstandingRequestsOnLogout()
         {
             var http = new Transport();

@@ -62,7 +62,7 @@ internal sealed class RosterService(OnlineState state)
     }
 
     private Membership Find(RosterKind kind, string player) =>
-        state.Groups.Values.FirstOrDefault(g => g.Snapshot.Kind == kind && g.Seen.ContainsKey(player));
+        state.Groups.Indexed(player).Select(x => x.Value).FirstOrDefault(g => g.Snapshot.Kind == kind && g.Seen.ContainsKey(player));
 
     public RosterReply Apply(RosterKind kind, string actor, RosterCommand command, bool invited = false)
     {
@@ -168,8 +168,12 @@ internal sealed class RosterService(OnlineState state)
 
     public void Sweep()
     {
-        foreach (var group in state.Groups.Values.ToArray())
+        long now = state.Now.ToUnixTimeSeconds();
+        var groups = state.Storage == null ? state.Groups.Values.ToArray() :
+            state.Storage.DueGroups(now).Select(id => state.Groups[id]).ToArray();
+        foreach (var group in groups)
         {
+            state.Storage?.DeferGroup(group.Snapshot.Id, now);
             foreach (var (player, seen) in group.Seen.ToArray())
             {
                 if (state.Now - seen < TimeSpan.FromMinutes(1) || state.IsPlaying(player)) continue;

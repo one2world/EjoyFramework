@@ -24,10 +24,10 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Verify standalone online services
         run: |
-          dotnet build Server~/Online --configuration Release
-          dotnet build Server~/Tests/RelayProbe --configuration Release
+          dotnet build Server~ --configuration Release
+          dotnet Server~/Benchmarks/bin/Release/net8.0/EjoyFramework.Load.dll 32 1 120 8
           cd Server~/Tests
-          python3 -B -m unittest online platform_tests operations live production
+          python3 -B -m unittest online platform_tests operations live production content
           EJOY_DATABASE='Host=localhost;Username=postgres;Password=isolated_ci;Database=postgres' TEST_STORAGE=postgres python3 -B -m unittest production
       - name: Test self-authored ECS
         run: dotnet test Tools~/Ecs/EjoyFramework.Core.Ecs.Tests.csproj --configuration Release

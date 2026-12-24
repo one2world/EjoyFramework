@@ -10,6 +10,8 @@ namespace EjoyFramework.GamePlay.Online
     {
         public string searchId, status, matchId, serverHost, ticketId;
         public int serverPort;
+        public long epoch;
+        public bool recovering;
     }
 
     [Serializable] public sealed class ProgressInfo : ServiceReply
@@ -18,8 +20,24 @@ namespace EjoyFramework.GamePlay.Online
         public string status;
     }
 
+    [Serializable] public sealed class MatchRegion
+    {
+        public string id;
+        public int available;
+    }
+
+    [Serializable] public sealed class RegionList : ServiceReply
+    {
+        public MatchRegion[] regions;
+    }
+
     public sealed partial class OnlineSession
     {
+        internal CancellationToken Lifetime => m_Lifetime.Token;
+
+        public Task<OnlineResult<RegionList>> GetRegionsAsync(string buildId, CancellationToken token = default) =>
+            CallAsync<RegionList>(OnlineEndpoint.Match, new MatchCommand { action = "Regions", buildId = buildId }, token);
+
         public Task<OnlineResult<ProgressInfo>> GetProgressAsync(string key, CancellationToken token = default) =>
             CallAsync<ProgressInfo>(OnlineEndpoint.Live, new Query("Progress", key), token);
 
@@ -57,12 +75,80 @@ namespace EjoyFramework.GamePlay.Online
         }
     }
 
+    /// <summary>One active transport per match. Call from the Unity thread on resume or network changes.</summary>
+    public sealed class GameConnection : IDisposable
+    {
+        private readonly OnlineSession m_Session;
+        private readonly string m_Match;
+        private CancellationTokenSource m_Attempt;
+        private IDisposable m_Transport;
+        private readonly CancellationTokenRegistration m_Logout;
+        private bool m_Disposed;
+        public long Epoch { get; private set; }
+
+        public GameConnection(OnlineSession session, string matchId)
+        {
+            m_Session = session ?? throw new ArgumentNullException(nameof(session));
+            m_Match = matchId ?? throw new ArgumentNullException(nameof(matchId));
+            m_Logout = session.Lifetime.Register(Dispose);
+        }
+
+        /// <summary>Connect must authenticate the returned transport before transferring ownership.</summary>
+        public async Task<OnlineError> ReconnectAsync(Func<MatchStatus, CancellationToken, Task<IDisposable>> connect,
+            CancellationToken token = default)
+        {
+            if (connect == null) throw new ArgumentNullException(nameof(connect));
+            if (m_Disposed || token.IsCancellationRequested) return OnlineError.Cancelled;
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token, m_Session.Lifetime);
+            var prior = m_Attempt;
+            m_Attempt = attempt;
+            prior?.Cancel();
+            try
+            {
+                var result = await m_Session.GetMatchAsync(attempt.Token);
+                if (attempt.IsCancellationRequested) return OnlineError.Cancelled;
+                if (result.Error != OnlineError.None) return result.Error;
+                var match = result.Value;
+                if (match.matchId != m_Match || match.epoch < Epoch) return OnlineError.Conflict;
+                if (match.recovering || string.IsNullOrEmpty(match.ticketId)) return OnlineError.Unavailable;
+                var transport = await connect(match, attempt.Token);
+                if (attempt.IsCancellationRequested || m_Attempt != attempt)
+                {
+                    transport?.Dispose();
+                    return OnlineError.Cancelled;
+                }
+                if (transport == null) return OnlineError.Unavailable;
+                var previous = m_Transport;
+                m_Transport = transport;
+                Epoch = match.epoch;
+                if (previous != transport) previous?.Dispose();
+                return OnlineError.None;
+            }
+            catch (OperationCanceledException) when (attempt.IsCancellationRequested) { return OnlineError.Cancelled; }
+            finally { if (m_Attempt == attempt) m_Attempt = null; }
+        }
+
+        public void Dispose()
+        {
+            if (m_Disposed) return;
+            m_Disposed = true;
+            m_Logout.Dispose();
+            m_Attempt?.Cancel();
+            m_Transport?.Dispose();
+            m_Transport = null;
+        }
+    }
+
     /// <summary>Use the game's bound UDP socket for the challenge and for all subsequent candidate checks.</summary>
     public sealed class DatagramRoute
     {
         private readonly OnlineSession m_Session;
         private readonly string m_Match;
         private string m_Proof;
+        private int m_Revision;
+
+        private bool IsCurrent(int revision, CancellationToken token) =>
+            revision == m_Revision && !token.IsCancellationRequested && !m_Session.IsDisposed;
         public IPEndPoint Relay { get; private set; }
         public IPEndPoint Candidate { get; private set; }
 
@@ -76,26 +162,31 @@ namespace EjoyFramework.GamePlay.Online
         public async Task<IPEndPoint> SelectAsync(Func<IPEndPoint, CancellationToken, Task<bool>> tryDirect,
             TimeSpan timeout, CancellationToken token = default)
         {
+            int revision = m_Revision;
+            token.ThrowIfCancellationRequested();
+            if (m_Session.IsDisposed) return null;
             var candidate = Candidate;
             if (candidate == null) return Relay;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(timeout);
             try
             {
-                if (await tryDirect(candidate, deadline.Token) && !deadline.IsCancellationRequested && Candidate == candidate)
+                if (await tryDirect(candidate, deadline.Token) && !deadline.IsCancellationRequested && IsCurrent(revision, token) && Candidate == candidate)
                     return candidate;
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested) { }
             token.ThrowIfCancellationRequested();
-            return Relay;
+            return IsCurrent(revision, token) ? Relay : null;
         }
 
         public async Task<OnlineError> OpenAsync(IPAddress node,
             Func<IPEndPoint, byte[], CancellationToken, Task<byte[]>> exchange, CancellationToken token = default)
         {
+            int revision = ++m_Revision;
             Relay = Candidate = null;
             m_Proof = null;
             var result = await Request("Open", token);
+            if (!IsCurrent(revision, token)) return OnlineError.Cancelled;
             if (result.Error != OnlineError.None) return result.Error;
             var reply = result.Value;
             if (reply.probe?.Length != 64 || reply.port < 1 || reply.port > 65535) return OnlineError.Unavailable;
@@ -105,16 +196,22 @@ namespace EjoyFramework.GamePlay.Online
                     System.Globalization.CultureInfo.InvariantCulture, out probe[i])) return OnlineError.Unavailable;
             var endpoint = new IPEndPoint(node, reply.port);
             byte[] proof = await exchange(endpoint, probe, token);
+            if (!IsCurrent(revision, token)) return OnlineError.Cancelled;
             if (proof?.Length != 32) return OnlineError.Unavailable;
             m_Proof = BitConverter.ToString(proof).Replace("-", "");
-            var status = await RefreshAsync(token);
+            var status = await ConfirmAsync(revision, token);
+            if (!IsCurrent(revision, token)) return OnlineError.Cancelled;
             if (status == OnlineError.None) Relay = endpoint;
             return status;
         }
 
-        public async Task<OnlineError> RefreshAsync(CancellationToken token = default)
+        public Task<OnlineError> RefreshAsync(CancellationToken token = default) =>
+            ConfirmAsync(++m_Revision, token);
+
+        private async Task<OnlineError> ConfirmAsync(int revision, CancellationToken token)
         {
             var result = await Request("Confirm", token);
+            if (!IsCurrent(revision, token)) return OnlineError.Cancelled;
             if (result.Error != OnlineError.None) return result.Error;
             Candidate = null;
             var parts = result.Value.candidate?.Split(':');
@@ -125,10 +222,11 @@ namespace EjoyFramework.GamePlay.Online
 
         public async Task<OnlineError> CloseAsync(CancellationToken token = default)
         {
-            var result = await Request("Close", token);
+            ++m_Revision;
+            var pending = Request("Close", token);
             Relay = Candidate = null;
             m_Proof = null;
-            return result.Error;
+            return (await pending).Error;
         }
 
         private Task<OnlineResult<Reply>> Request(string action, CancellationToken token) =>

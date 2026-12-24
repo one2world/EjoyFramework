@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Core/Utility/Utility.Json.cs;../../Runtime/Core/Utility/Utility.Text.cs;../../Runtime/Core/FrameworkException.cs" />
+    <Compile Include="../../Runtime/Core/Resource/AssetManifest.cs;../../Runtime/Core/Patch/ContentCatalog.cs" />
+  </ItemGroup>
+</Project>

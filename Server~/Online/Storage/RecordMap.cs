@@ -17,6 +17,7 @@ internal sealed class RecordMap<T> : IDictionary<string, T>, IReadOnlyDictionary
     private SqlTransactionStore m_Db;
     private string m_Name;
     private bool m_Complete;
+    private HashSet<string> m_LoadedKeys;
 
     public void Attach(SqlTransactionStore db, string collection)
     {
@@ -33,13 +34,28 @@ internal sealed class RecordMap<T> : IDictionary<string, T>, IReadOnlyDictionary
         else m_Original.TryAdd(key, null);
     }
 
+    public IEnumerable<KeyValuePair<string,T>> Indexed(string key)
+    {
+        if (m_Db != null && !m_Complete && (m_LoadedKeys ??= new(StringComparer.Ordinal)).Add(key))
+            foreach (var (id, json) in m_Db.Lookup(m_Name, key))
+                if (m_Original.TryAdd(id, json)) m_Items.Add(id, JsonSerializer.Deserialize<T>(json, StateStore.Json));
+        // Include uncommitted additions and filter records that moved since the last lookup.
+        return m_Items.Where(pair => RecordIndex.Keys(pair.Value).Contains(key));
+    }
+
+    public IEnumerable<T> FirstPage(int limit)
+    {
+        if (m_Db == null || m_Complete) return m_Items.Values;
+        return m_Db.Page(m_Name, limit).Select(row => JsonSerializer.Deserialize<T>(row.Json, StateStore.Json));
+    }
+
     public void Flush()
     {
         foreach (var (id, item) in m_Items)
         {
             string json = JsonSerializer.Serialize(item, StateStore.Json);
             if (m_Original.GetValueOrDefault(id) != json)
-                m_Db.Write(m_Name, id, json, item is Receipt receipt ? receipt.Until.ToUnixTimeSeconds() : null);
+                m_Db.Write(m_Name, id, json, item);
         }
         foreach (var (id, original) in m_Original)
             if (original != null && !m_Items.ContainsKey(id)) m_Db.Delete(m_Name, id);

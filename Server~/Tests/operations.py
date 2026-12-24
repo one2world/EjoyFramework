@@ -58,5 +58,54 @@ if len(open(sys.argv[1]).readlines()) > 1: time.sleep(30)
                 os.kill(int(second), 0)
 
 
+    def test_dynamic_pool_drain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            size = Path(folder, "desired")
+            size.write_text("0")
+            worker = Path(folder, "worker.py")
+            marker = Path(folder, "status")
+            worker.write_text("""import os, sys, time
+from pathlib import Path
+index = int(os.environ['EJOY_POOL_INDEX'])
+desired = Path(os.environ['EJOY_POOL_SIZE_FILE'])
+marker = Path(sys.argv[1])
+marker.write_text('started')
+while int(desired.read_text()) > index:
+    time.sleep(.05)
+marker.write_text('drained')
+""")
+            with host(folder, Workers__0__Executable=sys.executable, EJOY_POOL_SIZE_FILE=str(size),
+                      Workers__0__Arguments__0=str(worker), Workers__0__Arguments__1=str(marker)):
+                for count, state in [("1", "started"), ("0", "drained"), ("1", "started")]:
+                    Path(folder, "new").write_text(count)
+                    Path(folder, "new").replace(size)
+                    for _ in range(100):
+                        if marker.exists() and marker.read_text() == state:
+                            break
+                        time.sleep(.05)
+                    self.assertEqual(marker.read_text(), state)
+
+    def test_upgrade_old_sqlite_scope_and_terminal_search_capacity(self):
+        import sqlite3
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as folder:
+            with host(folder, EJOY_STORAGE="sqlite") as send:
+                party = roster(send, "one", "Create", capacity=2)["snapshot"]["id"]
+                search = str(uuid4())
+                send("owner", "Start", "match", searchId=search)
+                send("owner", "Cancel", "match", searchId=search)
+            with closing(sqlite3.connect(Path(folder, "online.db"))) as db:
+                db.execute("UPDATE ejoy_scopes SET schema_version=1")
+                db.execute("DELETE FROM ejoy_tags")
+                db.execute("DELETE FROM ejoy_roster_due")
+                payload, = db.execute("SELECT payload FROM ejoy_records WHERE collection='Searches'").fetchone()
+                db.executemany("INSERT INTO ejoy_records VALUES('default','Searches',?,?,NULL)",
+                               [(str(i), payload) for i in range(4096)])
+                db.commit()
+            with host(folder, EJOY_STORAGE="sqlite") as send:
+                self.assertEqual(roster(send, "one", "Sync")["snapshot"]["id"], party)
+                self.assertEqual(send("owner", "Start", "match", searchId=str(uuid4()))["status"], "Queued")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace EjoyFramework.Online;
 
-internal enum Role { Player, Server, Publisher, Operator }
+internal enum Role { Player, Server, Publisher, Operator, Broker }
 internal record Identity(string Id, Role Role = Role.Player, string Session = null)
 {
     public bool Server => Role == Role.Server;
@@ -23,9 +23,10 @@ internal sealed class IdentityProvider
     public IdentityProvider(IConfiguration config)
     {
         RequireSession = config.GetValue<bool>("EJOY_REQUIRE_SESSION");
-        Load(config["EJOY_ACCOUNTS"] ?? config["ARENA_ACCOUNTS"], Role.Player);
+        Load(config["EJOY_ACCOUNTS_FILE"] is string file ? File.ReadAllText(file) : config["EJOY_ACCOUNTS"] ?? config["ARENA_ACCOUNTS"], Role.Player);
         Load(config["EJOY_SERVERS"], Role.Server);
         Load(config["EJOY_PUBLISHERS"], Role.Publisher);
+        Load(config["EJOY_BROKERS"], Role.Broker);
         Load(config["EJOY_OPERATORS"], Role.Operator);
         if (Players.Count == 0 && !m_Keys.Values.Any(x => x.Role == Role.Operator)) throw new InvalidOperationException("Configure EJOY_ACCOUNTS.");
     }
@@ -90,7 +91,7 @@ internal sealed class IdentityProvider
             return new { error = "Forbidden" };
 
         if (command.Action is "Rotate" or "Suspend")
-            foreach (var (id, login) in state.Sessions)
+            foreach (var (id, login) in state.Sessions.Indexed(player))
                 if (login.Player == player) Revoke(state, id);
         state.Audit(actor, command.Action, player);
         if (command.Action is "Provision" or "Rotate")
@@ -114,11 +115,11 @@ internal sealed class IdentityProvider
     public object Execute(OnlineState state, Identity user, SessionCommand command)
     {
         if (command.Action == "Devices")
-            return new { error = "None", devices = state.Sessions.Values.Where(s => s.Player == user.Id && s.Until > state.Now)
+            return new { error = "None", devices = state.Sessions.Indexed(user.Id).Select(x => x.Value).Where(s => s.Player == user.Id && s.Until > state.Now)
                 .Select(s => new { s.Device, s.Until }).ToArray() };
         if (command.Action == "RevokeDevice" && !string.IsNullOrEmpty(command.Device))
         {
-            foreach (var (key, session) in state.Sessions)
+            foreach (var (key, session) in state.Sessions.Indexed(user.Id))
                 if (session.Player == user.Id && session.Device == command.Device) Revoke(state, key);
             return new { error = "None" };
         }
@@ -129,10 +130,10 @@ internal sealed class IdentityProvider
         }
         if (command.Action == "Login" && user.Session == null && command.Device is { Length: > 0 and <= 64 })
         {
-            foreach (var (id, item) in state.Sessions)
+            foreach (var (id, item) in state.Sessions.Indexed(user.Id))
                 if (item.Until <= state.Now || (item.Player == user.Id && item.Device == command.Device))
                     Revoke(state, id);
-            if (state.Sessions.Values.Count(s => s.Player == user.Id) >= 8) return new { error = "Full" };
+            if (state.Sessions.Indexed(user.Id).Select(x => x.Value).Count(s => s.Player == user.Id) >= 8) return new { error = "Full" };
             string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             var until = state.Now.AddHours(12);
             state.Sessions.Add(OnlineState.Digest(token), new(user.Id, command.Device, until, Account(state, user.Id)));
@@ -147,7 +148,7 @@ internal sealed class IdentityProvider
         }
         if (command.Action == "LogoutAll")
         {
-            foreach (var (id, item) in state.Sessions)
+            foreach (var (id, item) in state.Sessions.Indexed(user.Id))
                 if (item.Player == user.Id) Revoke(state, id);
             state.Dirty = true;
             return new { error = "None" };

@@ -21,9 +21,9 @@ internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
         {
             var user = identities.Authenticate(state, credential, false);
             if (user == null || user.Role is not (Role.Player or Role.Server) || (!user.Server && user.Id != link.Player)) return null;
-            var search = state.Searches.Values.FirstOrDefault(t => t.MatchId == link.Match &&
+            var search = state.Searches.Indexed("player/" + link.Player).Select(x => x.Value).FirstOrDefault(t => t.MatchId == link.Match &&
                 (t.Status is SearchStatus.Assigned or SearchStatus.Playing) && t.Until > state.Now && t.Players.Contains(link.Player));
-            if (search == null || (user.Server && user.Id != search.Server) ||
+            if (search == null || search.Recovering || (user.Server && user.Id != search.Server) ||
                 state.Servers[search.Server].Until <= state.Now) return null;
             string assignment = search.Tickets[link.Player];
             if (link.Assignment != null && link.Assignment != assignment) return null;
