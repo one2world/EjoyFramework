@@ -43,3 +43,7 @@ The capture sink writes both histories from local World value copies. A failure 
 ## Validation status
 
 Standalone regression tests are included by the ECS test project and cover no-change snapshots, missing/mismatched pairs and inputs, closed scope, paired anchor replacement, empty/max-tick ranges, recovery failures and warmed allocation detection. Tests were authored before implementation but **not built or executed** for this slice. Coverage, runtime allocations and repeated-run stability remain unverified.
+
+## Current group coordinator
+
+For a runnable multiplayer example use [PredictionGroupScenario](PredictionGroupScenario.cs) with [PredictionGroupScenarioTests](../../Tools~/Netcode/PredictionGroupScenarioTests.cs). The example creates one local World per client and binds every runner before admitting a complete snapshot. See [registration, lifecycle and performance](../../docs/TickPredictionValidation.md) for integrating a new game.

@@ -15,6 +15,25 @@ namespace EjoyFramework.Core.Jobs.Unity
     /// </summary>
     public static class JobUtility
     {
+        /// <summary>Compare canonical quantized words from prediction and authority in parallel.
+        /// Use explicit fields, never struct padding or raw floating-point tolerances.</summary>
+        public static JobHandle ComparePrediction(NativeArray<uint> predicted, NativeArray<uint> authority,
+            NativeArray<byte> differences, int innerBatch = 64, JobHandle dependsOn = default)
+        {
+            if (predicted.Length != authority.Length || predicted.Length != differences.Length)
+                throw new System.ArgumentException("Prediction buffers must have the same length.");
+            return new ComparePredictionJob { Predicted = predicted, Authority = authority, Differences = differences }
+                .Schedule(predicted.Length, innerBatch, dependsOn);
+        }
+
+        [BurstCompile]
+        private struct ComparePredictionJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<uint> Predicted, Authority;
+            [WriteOnly] public NativeArray<byte> Differences;
+            public void Execute(int index) => Differences[index] = (byte)(Predicted[index] == Authority[index] ? 0 : 1);
+        }
+
         /// <summary>并行填充：<c>array[i] = value</c>。</summary>
         public static JobHandle Fill<T>(NativeArray<T> array, T value, int innerBatch = 64, JobHandle dependsOn = default)
             where T : unmanaged

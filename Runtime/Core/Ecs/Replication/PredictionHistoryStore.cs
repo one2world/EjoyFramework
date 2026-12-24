@@ -41,6 +41,18 @@ namespace EjoyFramework.Core.Ecs
         public int Capacity { get { RequireUsable(); return m_Cursors.Length; } }
         public int HistoryLength { get { RequireUsable(); return m_HistoryLength; } }
 
+        /// <summary>Sample array only, including tick tags and runtime padding.</summary>
+        public static long SampleBytes(int entityCapacity, int historyLength)
+        {
+            if (entityCapacity < 1 || historyLength < 1) throw new ArgumentOutOfRangeException();
+            return checked((long)entityCapacity * historyLength * SampleSize.Bytes);
+        }
+
+        private static class SampleSize
+        {
+            internal static readonly int Bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(new Sample[1].AsSpan()).Length;
+        }
+
         public PredictionHistoryStore(World world, int entityCapacity = 64, int historyLength = 32)
         {
             m_World = world ?? throw new ArgumentNullException(nameof(world));

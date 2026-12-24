@@ -25,6 +25,16 @@ namespace EjoyFramework.Core.Jobs.Unity.Tests
         }
 
         [Test]
+        public void PredictionComparisonReportsOnlyDifferingWords()
+        {
+            using var predicted = new NativeArray<uint>(new uint[] { 1, 2, 3 }, Allocator.TempJob);
+            using var authority = new NativeArray<uint>(new uint[] { 1, 7, 3 }, Allocator.TempJob);
+            using var differences = new NativeArray<byte>(3, Allocator.TempJob);
+            JobUtility.ComparePrediction(predicted, authority, differences).Complete();
+            CollectionAssert.AreEqual(new byte[] { 0, 1, 0 }, differences.ToArray());
+        }
+
+        [Test]
         public void Fill_SetsAllElements()
         {
             var arr = new NativeArray<int>(1000, Allocator.Persistent);

@@ -47,3 +47,17 @@ jobs:
           python3 Tools~/Netcode/run_udp_process_probe.py --dotnet dotnet --dll Tools~/Netcode/bin/EjoyFramework.Udp.ProcessProbe/Release/net8.0/EjoyFramework.Udp.ProcessProbe.dll --output /tmp/udp-transport --impaired
           python3 Tools~/Netcode/run_udp_process_probe.py --dotnet dotnet --dll Tools~/Netcode/bin/EjoyFramework.Udp.ProcessProbe/Release/net8.0/EjoyFramework.Udp.ProcessProbe.dll --output /tmp/udp-authority60 --authority --tick-rate 60 --impaired
           python3 Tools~/Netcode/run_udp_process_probe.py --dotnet dotnet --dll Tools~/Netcode/bin/EjoyFramework.Udp.ProcessProbe/Release/net8.0/EjoyFramework.Udp.ProcessProbe.dll --output /tmp/udp-authority30 --authority --tick-rate 30 --impaired
+  prediction-platforms:
+    # Linux also runs the full session suite in package-policy.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Verify prediction and replay
+        run: dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj --configuration Release --filter "FullyQualifiedName~PredictionGroup|FullyQualifiedName~TickPredictionCoordinator|FullyQualifiedName~PredictedEventLedger"

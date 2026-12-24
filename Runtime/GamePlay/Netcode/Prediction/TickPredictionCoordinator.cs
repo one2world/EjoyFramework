@@ -1,11 +1,12 @@
 using System;
+using System.Diagnostics;
 using EjoyFramework.Core;
 using EjoyFramework.Core.Ecs;
 
 namespace EjoyFramework.GamePlay.Netcode.Prediction
 {
     public enum PredictionCorrectionOutcome { Matched, Corrected, IgnoredOld, WrongEpoch, ResyncRequired }
-    public enum PredictionResyncReason { None, AuthorityAhead, HistoryUnavailable, ReplayBudget }
+    public enum PredictionResyncReason { None, AuthorityAhead, HistoryUnavailable, ReplayBudget, IncompleteSnapshot, DependencyUnavailable }
     public readonly struct PredictionCorrectionResult
     {
         public PredictionCorrectionOutcome Outcome { get; }
@@ -24,14 +25,12 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
     }
 
     /// <summary>
-    /// Fixed-tick prediction for one locally owned entity with one complete, unmanaged value-state
-    /// component. Borrows World/entity/systems; owns loop, exact input history and state histories.
-    /// Systems must derive all mutable simulation state from TState and recorded TCommand; native
-    /// adapters must restore their pose from value state on each step. Not a multi-entity or physics
-    /// world rollback service. Authority must be a fully decoded, authenticated-by-caller snapshot.
-    /// No IO is performed; forward-only effects never run during correction replay.
+    /// Fixed-tick prediction with one command owner and optional additional value-state tracks.
+    /// Borrows World/entities/systems. Every mutable dependency must be tracked or supplied by
+    /// exact tick history. Authority snapshots must be fully decoded and authenticated by caller.
+    /// Forward-only effects never run during correction replay.
     /// </summary>
-    public sealed class TickPredictionCoordinator<TCommand, TState> : IDisposable
+    public sealed partial class TickPredictionCoordinator<TCommand, TState> : IDisposable, IPredictionMetrics
         where TCommand : unmanaged where TState : unmanaged, IPredicted<TState>
     {
         private readonly int owner = Environment.CurrentManagedThreadId;
@@ -54,6 +53,31 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         public uint AcknowledgedTick { get { Check(); return lastAcknowledgedTick; } }
         public bool RequiresRecovery { get { Check(); return faulted; } }
         public TState Current { get { Check(); Scope(); return world.Get<TState>(entity); } }
+        private double replayLimitMs, estimatedTickMs;
+        public double LastReplayMs { get; private set; }
+        public double EstimatedTickMs => estimatedTickMs;
+        public long BudgetOverruns { get; private set; }
+        public uint LastMismatchTick { get; private set; }
+        public Type LastMismatchComponent { get; private set; }
+        public Entity LastMismatchEntity { get; private set; }
+
+        /// <summary>Soft admission budget. An admitted replay is never interrupted midway.</summary>
+        public void SetReplayBudget(double milliseconds, double initialTickMs)
+        {
+            Idle();
+            if (!(milliseconds > 0 && milliseconds < double.PositiveInfinity) ||
+                !(initialTickMs > 0 && initialTickMs < double.PositiveInfinity)) throw new ArgumentOutOfRangeException();
+            replayLimitMs = milliseconds;
+            estimatedTickMs = initialTickMs;
+        }
+
+        public PredictionFramePlan PlanFrame(PredictionTiming timing, double localSeconds, int maxTicks)
+        {
+            if (timing == null || Math.Abs(timing.TickRate * clock.TickIntervalSeconds - 1) > 1e-9)
+                throw new ArgumentException("Prediction tick rates must agree.");
+            return PlanFrame(timing.TargetTick(localSeconds), maxTicks);
+        }
+
         public long ForwardTicks { get; private set; }
         public long ReplayTicks { get; private set; }
         public long Corrections { get; private set; }
@@ -61,7 +85,19 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         public long ResyncRequests { get; private set; }
 
         public TickPredictionCoordinator(World world, Entity entity, int tickRate = 60, int historyCapacity = 128, int maxReplayTicks = 128)
+            : this(world, entity, PredictionScopeMode.SingleEntity, tickRate, historyCapacity, maxReplayTicks) { }
+
+        public TickPredictionCoordinator(World world, Entity entity, PredictionScopeMode mode,
+            int tickRate = 60, int historyCapacity = 128, int maxReplayTicks = 128, long historyByteLimit = long.MaxValue)
         {
+            if ((uint)mode > (uint)PredictionScopeMode.FixedWorld) throw new ArgumentOutOfRangeException(nameof(mode));
+            this.mode = mode;
+            if (mode != PredictionScopeMode.SingleEntity)
+            {
+                tracks = new System.Collections.Generic.List<TrackBase>();
+                dependencies = new System.Collections.Generic.List<IReplayDependency>();
+                members = new System.Collections.Generic.HashSet<Entity> { entity };
+            }
             if (typeof(TCommand) == typeof(TState)) throw new ArgumentException("Command and state must be different component types.");
             this.world = world ?? throw new ArgumentNullException(nameof(world)); this.entity = entity;
             if (historyCapacity < 2 || historyCapacity > 4096) throw new ArgumentOutOfRangeException(nameof(historyCapacity));
@@ -69,7 +105,11 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
             if (tickRate < 1 || tickRate > 1000) throw new ArgumentOutOfRangeException(nameof(tickRate));
             if (!world.TryGetComponentLifetime<TState>(entity, out stateLifetime) || !world.TryGetComponentLifetime<TCommand>(entity, out commandLifetime))
                 throw new ArgumentException("Prediction requires existing state and command components.");
-            Scope(); replayBudget = maxReplayTicks;
+            historyLimit = historyByteLimit;
+            HistoryBytes = PredictionHistoryStore<TState>.SampleBytes(entity.Index + 1, historyCapacity)
+                + (long)historyCapacity * ValueSize<TCommand>.Bytes;
+            if (HistoryBytes > historyLimit) throw new ArgumentOutOfRangeException(nameof(historyByteLimit));
+            Scope(false); replayBudget = maxReplayTicks;
             clock = new TickClock(tickRate, 1, 1d / tickRate); loop = new EcsLoop(world, clock);
             inputs = new RingBuffer<TCommand>(historyCapacity, RingBufferOverflow.Overwrite);
             predictions = new PredictionHistoryStore<TState>(world, entity.Index + 1, historyCapacity);
@@ -82,7 +122,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         { Configure(); loop.Add(EcsPhase.TickSimulation, system, order, replayable: true); }
         /// <summary>Notification/IO/FX consumers run once on forward ticks, never on replay.</summary>
         public void AddForwardOnly(ISystem system, int order = 0)
-        { Configure(); loop.Add(EcsPhase.TickResolve, system, order, replayable: false); }
+        { Configure(); loop.Add(EcsPhase.TickResolve, system, order, replayable: false); hasForwardEffects = true; }
         private void Configure() { Idle(); if (started) throw new InvalidOperationException("Prediction configuration is sealed."); }
 
         /// <summary>
@@ -93,17 +133,29 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         /// </summary>
         public void Reset(ulong sessionEpoch, uint tick, in TState state)
         {
+            if (tracks != null) throw new InvalidOperationException("Use BeginSnapshot for group prediction.");
+            ResetCore(sessionEpoch, tick, state);
+        }
+
+        private void ResetCore(ulong sessionEpoch, uint tick, in TState state)
+        {
             Idle(allowFault: true); Scope();
             if (sessionEpoch == 0) throw new ArgumentOutOfRangeException(nameof(sessionEpoch));
             if (tick == 0 || tick == uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(tick));
             busy = true;
             try
             {
+                if (tracks != null)
+                    foreach (var track in tracks) track.Restore(tick, true);
                 predictions.ResetTimeline(); authority.ResetTimeline();
                 predictionBinding = predictions.Bind(entity); authorityBinding = authority.Bind(entity);
                 world.Get<TState>(entity) = state; world.Get<TCommand>(entity) = default;
                 inputs.Clear(unchecked((int)(tick + 1))); loop.ResetClock(tick);
                 Record(tick); Require(authority.TrySet(in authorityBinding, tick, in state));
+                LastMismatchTick = 0;
+                LastMismatchEntity = default;
+                LastMismatchComponent = null;
+                LastReplayMs = 0;
                 epoch = sessionEpoch; lastAuthorityTick = lastAcknowledgedTick = tick; started = true; faulted = false;
             }
             catch { faulted = true; throw; }
@@ -114,6 +166,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         {
             Idle(); Scope(); if (!started) throw new InvalidOperationException("Reset from a complete authority state first.");
             uint next = checked(clock.Tick + 1);
+            if (!HistoryAvailable(next)) throw new InvalidOperationException("Missing simulation dependency.");
             loop.ValidateReplay(clock.Tick, clock.Tick, replayBudget);
             if (inputs.NextSequence != unchecked((int)next)) throw new InvalidOperationException("Input timeline diverged.");
             busy = true;
@@ -170,30 +223,62 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         /// </summary>
         public PredictionCorrectionResult Reconcile(ulong sessionEpoch, uint tick, uint acknowledgedTick, in TState state)
         {
+            if (tracks != null) throw new InvalidOperationException("Use BeginSnapshot for group prediction.");
+            return ReconcileCore(sessionEpoch, tick, acknowledgedTick, state);
+        }
+
+        private PredictionCorrectionResult ReconcileCore(ulong sessionEpoch, uint tick, uint acknowledgedTick, in TState state)
+        {
             Idle(); Scope(); if (!started) throw new InvalidOperationException("Prediction is not initialized.");
             if (sessionEpoch != epoch) return new PredictionCorrectionResult(PredictionCorrectionOutcome.WrongEpoch);
             if (tick == 0 || acknowledgedTick > tick) throw new ArgumentOutOfRangeException(nameof(acknowledgedTick));
             if (tick <= lastAuthorityTick) return new PredictionCorrectionResult(PredictionCorrectionOutcome.IgnoredOld);
             if (acknowledgedTick < lastAcknowledgedTick) throw new ArgumentOutOfRangeException(nameof(acknowledgedTick));
+            if (!Complete()) return Resync(PredictionResyncReason.IncompleteSnapshot);
             if (tick > clock.Tick) return Resync(PredictionResyncReason.AuthorityAhead);
             if (!predictions.TryGet(in predictionBinding, tick, out var predicted)) return Resync(PredictionResyncReason.HistoryUnavailable);
+            if (tracks != null)
+                foreach (var track in tracks)
+                    if (!track.Contains(tick)) return Resync(PredictionResyncReason.HistoryUnavailable);
             if (clock.Tick - tick > replayBudget) return Resync(PredictionResyncReason.ReplayBudget);
             for (uint t = tick; t < clock.Tick;)
+            {
                 if (!inputs.ContainsSequence(unchecked((int)++t))) return Resync(PredictionResyncReason.HistoryUnavailable);
+                if (!HistoryAvailable(t)) return Resync(PredictionResyncReason.DependencyUnavailable);
+            }
             loop.ValidateReplay(tick, clock.Tick, replayBudget);
             busy = true;
             try
             {
                 var authoritativeCopy = state;
                 bool matched = authoritativeCopy.VerifyPrediction(in predicted);
+                TrackBase mismatch = null;
+                if (matched && tracks != null)
+                    foreach (var track in tracks)
+                        if (!track.Matches(tick)) { mismatch = track; matched = false; break; }
+                if (!matched && replayLimitMs > 0 && (clock.Tick - tick) * estimatedTickMs > replayLimitMs)
+                    return Resync(PredictionResyncReason.ReplayBudget);
                 Require(authority.TrySet(in authorityBinding, tick, in state));
                 int replayed = 0;
                 if (!matched)
                 {
+                    LastMismatchTick = tick;
+                    LastMismatchEntity = mismatch?.Target ?? entity;
+                    LastMismatchComponent = mismatch?.ComponentType ?? typeof(TState);
+                    long start = Stopwatch.GetTimestamp();
                     if (!ComponentStateTransfer.TryRestoreExact(world, authority, in authorityBinding, tick))
                         throw new InvalidOperationException("Prechecked authority restoration failed.");
+                    if (tracks != null)
+                        foreach (var track in tracks) track.Restore(tick, false);
                     Require(predictions.TruncateAfter(in predictionBinding, tick)); Record(tick);
                     replayed = loop.Replay(tick, clock.Tick, replayBudget);
+                    LastReplayMs = (Stopwatch.GetTimestamp() - start) * 1000d / Stopwatch.Frequency;
+                    if (replayed > 0)
+                    {
+                        double measured = LastReplayMs / replayed;
+                        estimatedTickMs = Math.Max(measured, estimatedTickMs * 0.875 + measured * 0.125);
+                    }
+                    if (replayLimitMs > 0 && LastReplayMs > replayLimitMs) BudgetOverruns++;
                     ReplayTicks += replayed; Corrections++;
                 }
                 else Matches++;
@@ -208,17 +293,27 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         private PredictionCorrectionResult Resync(PredictionResyncReason reason)
         { ResyncRequests++; return new PredictionCorrectionResult(PredictionCorrectionOutcome.ResyncRequired, reason); }
         private void Record(uint tick)
-        { var value = world.Get<TState>(entity); Require(predictions.TryRecord(in predictionBinding, tick, in value)); }
+        {
+            var value = world.Get<TState>(entity);
+            Require(predictions.TryRecord(in predictionBinding, tick, in value));
+            if (tracks != null)
+                foreach (var track in tracks) track.Record(tick);
+        }
         private static void Require(PredictionHistoryWriteResult result)
         { if (result != PredictionHistoryWriteResult.Accepted) throw new InvalidOperationException("Prediction history rejected: " + result); }
         private static void Require(BaselineWriteResult result)
         { if (result != BaselineWriteResult.Accepted) throw new InvalidOperationException("Authority history rejected: " + result); }
-        private void Scope()
+        private void Scope(bool requireCoverage = true)
         {
-            if (world.IsDisposed || world.EntityCount != 1 || world.PendingDespawnCount != 0 || !world.IsAlive(entity) || world.IsDespawning(entity) ||
+            if (world.IsDisposed || (tracks == null && world.EntityCount != 1) || world.PendingDespawnCount != 0 || !world.IsAlive(entity) || world.IsDespawning(entity) ||
                 !world.TryGetComponentLifetime<TState>(entity, out ulong s) || s != stateLifetime ||
                 !world.TryGetComponentLifetime<TCommand>(entity, out ulong c) || c != commandLifetime)
                 throw new InvalidOperationException("Prediction scope changed; recreate from complete authority state.");
+            if (tracks == null) return;
+            if (requireCoverage && mode == PredictionScopeMode.FixedWorld && world.EntityCount != members.Count)
+                throw new InvalidOperationException("FixedWorld requires every entity to be registered.");
+            foreach (var track in tracks)
+                if (!track.Valid()) throw new InvalidOperationException("Tracked membership changed. Rebuild prediction scope.");
         }
         private void Check()
         {

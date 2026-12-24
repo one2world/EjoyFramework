@@ -32,6 +32,8 @@
 
 A modular Unity 6 game framework with explicit engine-agnostic and Unity-specific assembly boundaries, designed for **mid-to-large商业游戏** development.
 
+[ECS 预测回滚](docs/TickPredictionValidation.md) 包含单角色、关联实体组、固定拓扑世界、网络时钟、历史预算和离线分歧诊断。
+
 ## Architecture
 
 ```

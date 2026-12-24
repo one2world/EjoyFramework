@@ -57,6 +57,23 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
             for(int i=0;i<count;i++)output[i]=new PredictionEventTransition(scope,pending[i],PredictionEventResolution.ScopeReset);
             int written=count;count=0;open=false;return written;
         }
+        /// <summary>Call after the final simulation head is known, never during replay.
+        /// Slot changes retract old effects. A restored lifetime suppresses historical events.</summary>
+        public int Follow(ulong epoch, in PredictedLifetime lifetime, uint resolvedThrough,
+            Span<PredictionEventTransition> retractions)
+        {
+            EnsureOwnerThread();
+            if (!lifetime.Active) return Close(retractions);
+            var next = lifetime.EventScope(epoch);
+            if (!scope.Equals(next)) return Reset(next, retractions, resolvedThrough);
+            if (!open)
+            {
+                ResolvedThrough = Math.Max(ResolvedThrough, resolvedThrough);
+                open = true;
+            }
+            return 0;
+        }
+
         public PredictedEventAdmission Predict(PredictionEventScope expected,PredictionEventId id)
         {
             EnsureOwnerThread();if(id.Tick==0)throw new ArgumentException("Invalid event.");
