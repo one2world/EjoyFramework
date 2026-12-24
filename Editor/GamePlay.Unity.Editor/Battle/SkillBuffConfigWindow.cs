@@ -39,6 +39,11 @@ namespace EjoyFramework.GamePlay.Unity.Editor.Battle
             if (m_Tab == 0) DrawSkills(); else DrawBuffs();
             EditorGUILayout.EndScrollView();
 
+            var error = SkillValidation.ValidateSet(m_SkillSet.Skills, SkillCapabilities.All);
+            var requirement = SkillValidation.ValidateSet(m_SkillSet.Skills, SkillCapabilities.None);
+            if (error != null) EditorGUILayout.HelpBox(error, MessageType.Error);
+            else if (requirement != null) EditorGUILayout.HelpBox(requirement + " Configure ISkillCasting before RegisterAll.", MessageType.Warning);
+            using (new EditorGUI.DisabledScope(error != null))
             using (new EditorGUILayout.HorizontalScope())
             {
                 if (GUILayout.Button("Save")) { EditorUtility.SetDirty(m_SkillSet); EditorUtility.SetDirty(m_BuffSet); AssetDatabase.SaveAssets(); }

@@ -146,8 +146,11 @@ namespace EjoyFramework.GamePlay.Mail
         /// <returns>已过期返回 true。</returns>
         internal bool IsExpired(long nowEpochMs)
         {
-            return m_ExpireEpochMs > 0 && nowEpochMs > m_ExpireEpochMs;
+            return HasExpired(m_ExpireEpochMs, nowEpochMs);
         }
+
+        /// <summary>Expiry is exclusive. Zero denotes a permanent message.</summary>
+        public static bool HasExpired(long endEpochMs, long nowEpochMs) => endEpochMs > 0 && nowEpochMs >= endEpochMs;
 
         // 将传入的附件序列拷贝为不可变只读列表，跳过 null 校验由调用方语义保证元素非空。
         private static IReadOnlyList<MailAttachment> BuildAttachmentList(IEnumerable<MailAttachment> attachments)

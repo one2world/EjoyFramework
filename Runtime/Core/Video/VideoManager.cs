@@ -99,6 +99,7 @@ namespace EjoyFramework.Core.Video
             if (m_Helper != null)
             {
                 DetachHelper(m_Helper);
+                if (m_HasActive) m_Helper.Stop();
             }
             ClearActive();
 
@@ -148,7 +149,7 @@ namespace EjoyFramework.Core.Video
                 return;
             }
 
-            RaiseStarted(source);
+            if (m_HasActive && m_ActiveSource == source) RaiseStarted(source);
         }
 
         public void Stop()

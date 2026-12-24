@@ -60,7 +60,12 @@ namespace EjoyFramework.GamePlay.Crafting
         /// <summary>
         /// 制作成功后派发：参数为本服务与刚刚制作完成的配方。
         /// </summary>
-        public event Action<ICraftingService, Recipe> OnCrafted;
+        public event Action<ICraftingService, Recipe> OnCrafted
+        {
+            add => m_Subscribers.Add(value);
+            remove => m_Subscribers.Remove(value);
+        }
+        private readonly EventSubscribers<Action<ICraftingService, Recipe>> m_Subscribers = new EventSubscribers<Action<ICraftingService, Recipe>>();
 
         /// <summary>
         /// 获取制作服务模块优先级。
@@ -98,7 +103,7 @@ namespace EjoyFramework.GamePlay.Crafting
         public override void Shutdown()
         {
             m_Book = new RecipeBook();
-            OnCrafted = null;
+            m_Subscribers.Clear();
         }
 
         /// <summary>
@@ -152,12 +157,11 @@ namespace EjoyFramework.GamePlay.Crafting
             }
             else if (!TryExchangeLegacy(recipe, source)) return CraftOutcome.MissingIngredients;
 
-            Action<ICraftingService, Recipe> handler = OnCrafted;
-            if (handler != null)
+            foreach (Action<ICraftingService, Recipe> subscriber in m_Subscribers.Snapshot)
             {
-                handler(this, recipe);
+                try { subscriber(this, recipe); }
+                catch (Exception ex) { FrameworkLog.Error("OnCrafted subscriber threw: {0}", ex); }
             }
-
             return CraftOutcome.Success;
         }
 

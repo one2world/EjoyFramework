@@ -123,3 +123,13 @@ finally
 ## Unity Awaitable 取消顺序
 
 在主线程创建句柄并调用 `ToAwaitable(token)`。已完成的句柄保留原终态。后台线程触发取消时，沿用 ResourceScope 的同步上下文或主线程调度器。取消先执行时解除订阅并取消句柄，迟到资源由加载器路径回收。完成先执行时，排队的取消不会再操作句柄。每个 Awaitable 只消费一次。不要在主线程阻塞等待取消队列。
+
+## 更新批次与断线恢复
+
+将 CheckUpdate 返回的 PendingBundles 原数组传回同一管理器，不要复制、裁剪或复用过期计划。手工文件列表只下载文件。每批先在独立目录校验所有文件，再备份替换目标，最后写 manifest.json。普通提交失败时尝试恢复备份。旧版路径要求单写入者，多文件替换过程中断电仍可能留下不一致文件。需要版本固定或回退时使用 ContentStore 的 PublishAsync、AcquireCurrentVersion 和 Rollback。
+
+UnityWebRequestDownloadAgentHelper 在临时文件接收响应。显式传入已有前缀时提供匹配的 IfRange。自动重试通过 IResumableDownloadAgent 使用中断响应的强 ETag 或 Last-Modified，Reset 会删除私有前缀。下载和合并期间需要额外磁盘空间。
+
+## 视频片段
+
+用 `new UnityVideoPlayerHelper(player, texture, scope)` 绑定父作用域。传入 `asset://Assets/Cinematics/Intro.mp4` 时按 VideoClip 加载，父作用域关闭前先解除播放器引用。切换、停止或 Dispose 释放子作用域。旧 Resources 地址和网络 URL 保持原路径。

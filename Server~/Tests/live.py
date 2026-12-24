@@ -44,6 +44,12 @@ class LiveTests(unittest.TestCase):
             for player, score in [("owner", 3), ("one", 3), ("two", 1)]:
                 live("publisher", "Score", target=player, score=score)
             self.assertEqual([row["rank"] for row in live("one", "Leaderboard")["rows"]], [1, 1, 3])
+            page = live("one", "Leaderboard", offset=1, limit=1)["rows"]
+            self.assertEqual([row["rank"] for row in page], [1])
+            live("publisher", "Score", target="two", score=5)
+            self.assertEqual([row["rank"] for row in live("one", "Leaderboard")["rows"]], [1, 2, 2])
+            live("publisher", "Score", target="two", score=0)
+            self.assertEqual(live("one", "Leaderboard", limit=1)["rows"][0]["score"], 5)
             now = int(time.time() * 1000)
             live("publisher", "Schedule", start=now-10000, end=now+60000, value="season")
             self.assertEqual(live("one", "Activity")["status"], "Active")

@@ -16,10 +16,10 @@ namespace EjoyFramework.GamePlay.Battle
         public int SkillId;
         public string Name;
         public float CooldownSeconds;
-        public float CastTimeSeconds;     // 预留：当前未接入施法调度器，非 0 配置会在注册时拒绝
+        public float CastTimeSeconds;
         public int BaseDamage;
         public float DamageScaling;       // attacker.Attack * DamageScaling = bonus
-        public int ManaCost;              // 预留：当前未接入资源接口，非 0 配置会在注册时拒绝
+        public int ManaCost;
         public TargetingMode Targeting;
         public int[] BuffsApplied;        // 命中目标后施加的 BuffId 列表
     }
@@ -65,7 +65,7 @@ namespace EjoyFramework.GamePlay.Battle
         }
     }
 
-    public sealed class SkillManager : FrameworkModule, ISkillManager
+    public sealed class SkillManager : FrameworkModule, ISkillManager, ISkillCasting
     {
         private readonly Dictionary<int, SkillDef> m_Skills = new Dictionary<int, SkillDef>();
         // (casterEntityId, skillId) → lastCastTime
@@ -80,6 +80,7 @@ namespace EjoyFramework.GamePlay.Battle
         public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             m_NowSeconds += deltaTime;
+            if (m_Pending.Count != 0) AdvanceCasts();
             if (m_LastCastTime.Count == 0) return;
 
             m_ExpiredCooldownKeys.Clear();
@@ -102,6 +103,13 @@ namespace EjoyFramework.GamePlay.Battle
         public override void Shutdown()
         {
             m_Skills.Clear();
+            m_Busy.Clear();
+            m_Pending.Clear();
+            m_Cost = null;
+            m_Area = null;
+            SkillCast = null;
+            SkillHit = null;
+            Capabilities = SkillCapabilities.None;
             m_LastCastTime.Clear();
             m_ExpiredCooldownKeys.Clear();
             m_NowSeconds = 0f;
@@ -111,26 +119,67 @@ namespace EjoyFramework.GamePlay.Battle
         {
             Framework.EnsureMainThread(nameof(RegisterSkill));
             if (def == null) throw new FrameworkException("def is null.");
-            ValidateSupportedDefinition(def);
+            string error = SkillValidation.Error(def, Capabilities);
+            if (error != null) throw new FrameworkException(error);
             m_Skills[def.SkillId] = def;
         }
 
-        private static void ValidateSupportedDefinition(SkillDef def)
+        private struct CastRequest
         {
-            if (def.ManaCost != 0)
+            public IBattleEntity Caster, Target;
+            public SkillDef Skill;
+            public IBuffManager Buffs;
+            public IDamageCalculator Damage;
+            public float Due;
+        }
+
+        private readonly List<CastRequest> m_Pending = new List<CastRequest>();
+        private readonly HashSet<int> m_Busy = new HashSet<int>();
+        private ISkillCost m_Cost;
+        private AreaTargetResolver m_Area;
+        public SkillCapabilities Capabilities { get; private set; }
+
+        public void ConfigureCasting(ISkillCost cost = null, AreaTargetResolver area = null)
+        {
+            Framework.EnsureMainThread(nameof(ConfigureCasting));
+            if (m_Skills.Count != 0) throw new InvalidOperationException("Configure casting before registration.");
+            m_Cost = cost;
+            m_Area = area;
+            Capabilities = SkillCapabilities.CastTime;
+            if (cost != null) Capabilities |= SkillCapabilities.Mana;
+            if (area != null) Capabilities |= SkillCapabilities.Area;
+        }
+
+        public bool IsCasting(IBattleEntity caster) => caster != null && m_Busy.Contains(caster.EntityId);
+
+        public bool Interrupt(IBattleEntity caster)
+        {
+            Framework.EnsureMainThread(nameof(Interrupt));
+            for (int i = 0; i < m_Pending.Count; i++)
             {
-                throw new FrameworkException(
-                    "SkillDef.ManaCost is not supported until a battle resource contract is configured; use 0.");
+                if (!ReferenceEquals(m_Pending[i].Caster, caster)) continue;
+                m_Pending.RemoveAt(i);
+                m_Busy.Remove(caster.EntityId);
+                return true;
             }
-            if (def.CastTimeSeconds != 0f)
+            return false;
+        }
+
+        private void AdvanceCasts()
+        {
+            for (int i = m_Pending.Count - 1; i >= 0; i--)
             {
-                throw new FrameworkException(
-                    "SkillDef.CastTimeSeconds is not supported until cast scheduling/interruption is configured; use 0.");
+                var cast = m_Pending[i];
+                if (cast.Caster.IsAlive && (cast.Skill.Targeting != TargetingMode.SingleTarget || cast.Target?.IsAlive == true))
+                    continue;
+                m_Pending.RemoveAt(i);
+                m_Busy.Remove(cast.Caster.EntityId);
             }
-            if (def.Targeting == TargetingMode.AreaOfEffect)
+            while (m_Pending.Count > 0 && m_Pending[0].Due <= m_NowSeconds)
             {
-                throw new FrameworkException(
-                    "SkillDef.Targeting AreaOfEffect is not supported until an area target resolver is configured.");
+                var cast = m_Pending[0];
+                m_Pending.RemoveAt(0);
+                Resolve(cast);
             }
         }
 
@@ -143,7 +192,8 @@ namespace EjoyFramework.GamePlay.Battle
         {
             if (caster == null || !caster.IsAlive) return false;
             if (!m_Skills.TryGetValue(skillId, out var def)) return false;
-            return GetRemainingCooldown(caster, skillId) <= 0f;
+            return !IsCasting(caster) && GetRemainingCooldown(caster, skillId) <= 0f &&
+                (def.ManaCost == 0 || m_Cost.CanPay(caster, def.ManaCost));
         }
 
         public float GetRemainingCooldown(IBattleEntity caster, int skillId)
@@ -162,29 +212,73 @@ namespace EjoyFramework.GamePlay.Battle
             Framework.EnsureMainThread(nameof(Cast));
             if (!CanCast(caster, skillId)) return false;
             var def = m_Skills[skillId];
-            m_LastCastTime[MakeKey(caster.EntityId, skillId)] = m_NowSeconds;
-
-            try { SkillCast?.Invoke(caster, def, target); }
-            catch (Exception ex) { FrameworkLog.Error("SkillCast handler threw: {0}", ex); }
-
-            // 伤害结算
-            if (target != null && target.IsAlive && def.Targeting != TargetingMode.Self)
+            if (def.Targeting == TargetingMode.SingleTarget && target?.IsAlive != true) return false;
+            var cast = new CastRequest
             {
-                var calc = damageCalculator ?? DefaultDamageCalculator.Instance;
-                int dmg = calc.Calculate(caster, target, def);
-                target.ApplyDamage(dmg, caster);
-                try { SkillHit?.Invoke(caster, def, target, dmg); }
+                Caster = caster, Target = target, Skill = def, Buffs = buffManager,
+                Damage = damageCalculator ?? DefaultDamageCalculator.Instance, Due = m_NowSeconds + def.CastTimeSeconds
+            };
+            if (!m_Busy.Add(caster.EntityId)) return false;
+            if (def.CastTimeSeconds == 0) return Resolve(cast);
+            int index = m_Pending.Count;
+            while (index > 0 && m_Pending[index - 1].Due > cast.Due) index--;
+            m_Pending.Insert(index, cast);
+            return true;
+        }
+
+        private bool Resolve(in CastRequest cast)
+        {
+            var caster = cast.Caster;
+            var def = cast.Skill;
+            try
+            {
+                if (!caster.IsAlive) return false;
+                if (def.Targeting != TargetingMode.AreaOfEffect)
+                {
+                    var target = def.Targeting == TargetingMode.Self ? caster : cast.Target;
+                    if (target?.IsAlive != true || !Commit(cast)) return false;
+                    Apply(cast, target);
+                    return true;
+                }
+
+                using var targetsLease = ListPool<IBattleEntity>.Get(out var targets);
+                using var idsLease = HashSetPool<int>.Get(out var ids);
+                m_Area(caster, def, cast.Target, targets);
+                int count = 0;
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    var target = targets[i];
+                    if (target?.IsAlive == true && ids.Add(target.EntityId)) targets[count++] = target;
+                }
+                if (count == 0 || !Commit(cast)) return false;
+                for (int i = 0; i < count; i++) Apply(cast, targets[i]);
+                return true;
+            }
+            finally { m_Busy.Remove(caster.EntityId); }
+        }
+
+        private bool Commit(in CastRequest cast)
+        {
+            var skill = cast.Skill;
+            if (skill.ManaCost > 0 && !m_Cost.TrySpend(cast.Caster, skill.ManaCost)) return false;
+            m_LastCastTime[MakeKey(cast.Caster.EntityId, skill.SkillId)] = m_NowSeconds;
+            try { SkillCast?.Invoke(cast.Caster, skill, cast.Target); }
+            catch (Exception ex) { FrameworkLog.Error("SkillCast handler threw: {0}", ex); }
+            return true;
+        }
+
+        private void Apply(in CastRequest cast, IBattleEntity target)
+        {
+            if (!target.IsAlive) return;
+            if (cast.Skill.Targeting != TargetingMode.Self)
+            {
+                int damage = cast.Damage.Calculate(cast.Caster, target, cast.Skill);
+                target.ApplyDamage(damage, cast.Caster);
+                try { SkillHit?.Invoke(cast.Caster, cast.Skill, target, damage); }
                 catch (Exception ex) { FrameworkLog.Error("SkillHit handler threw: {0}", ex); }
             }
-
-            // 施加 buff
-            if (buffManager != null && def.BuffsApplied != null)
-            {
-                IBattleEntity applyTo = def.Targeting == TargetingMode.Self ? caster : target;
-                foreach (var buffId in def.BuffsApplied) buffManager.ApplyBuff(applyTo, buffId, caster);
-            }
-
-            return true;
+            if (cast.Buffs != null && cast.Skill.BuffsApplied != null)
+                foreach (int id in cast.Skill.BuffsApplied) cast.Buffs.ApplyBuff(target, id, cast.Caster);
         }
 
         private static long MakeKey(int entityId, int skillId) => ((long)entityId << 32) | (uint)skillId;

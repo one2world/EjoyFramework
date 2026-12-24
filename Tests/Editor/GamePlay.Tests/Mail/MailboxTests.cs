@@ -268,14 +268,18 @@ namespace EjoyFramework.GamePlay.Tests.Mail
         }
 
         [Test]
-        public void ExpireBoundary_EqualNow_NotYetExpired()
+        public void ExpireBoundary_EndIsExclusive()
         {
-            FakeClock clock = new FakeClock { NowMs = 100 };
+            FakeClock clock = new FakeClock { NowMs = 99 };
             Mailbox box = new Mailbox(clock.Provide);
-            box.Add(WithGift("m1", sent: 0, expire: 100)); // now == expire => not expired (strict >)
-
+            box.Add(WithGift("m1", sent: 0, expire: 100));
             Assert.AreEqual(1, box.Count);
-            Assert.AreEqual(0, box.PruneExpired());
+            clock.NowMs = 100;
+            Assert.IsFalse(box.TryClaim("m1", out _));
+            Assert.AreEqual(0, box.Count);
+            Assert.AreEqual(1, box.PruneExpired());
+            Assert.IsTrue(MailMessage.HasExpired(100, 101));
+            Assert.IsFalse(MailMessage.HasExpired(0, 101));
         }
 
         [Test]

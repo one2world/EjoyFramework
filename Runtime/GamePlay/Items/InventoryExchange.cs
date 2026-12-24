@@ -77,13 +77,13 @@ namespace EjoyFramework.GamePlay.Items
 
                 bool itemsChanged = costs?.Count > 0 || rewards?.Count > 0;
                 if (itemsChanged) inventory.CopySlots(staged);
-                foreach (var pair in balances) wallet.CommitBalance(pair.Key, pair.Value);
-                if (itemsChanged) inventory.RaiseChanged();
                 foreach (var pair in balances)
                 {
-                    long old = previous[pair.Key];
-                    if (old != pair.Value) wallet.RaiseChanged(pair.Key, old, pair.Value);
+                    wallet.CommitBalance(pair.Key, pair.Value);
+                    wallet.QueueChange(pair.Key, previous[pair.Key], pair.Value);
                 }
+                if (itemsChanged) inventory.RaiseChanged();
+                wallet?.FlushChanges();
                 return true;
             }
             finally { busy = false; }

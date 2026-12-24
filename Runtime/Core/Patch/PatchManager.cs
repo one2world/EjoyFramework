@@ -5,6 +5,7 @@
 
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Security.Cryptography;
 using EjoyFramework.Core.Resource;
 // ReSharper disable RedundantUsingDirective
@@ -15,7 +16,7 @@ namespace EjoyFramework.Core.Patch
     /// 资源热更管理器实现。串行下载（避免移动设备带宽抖动），按 PendingBundles 顺序逐个下载。
     ///
     /// 写入语义（原子 + 校验 + 提交）：
-    ///   1) 每个 bundle 先下载到 &lt;dst&gt;.tmp，避免半截文件污染正式路径；
+    ///   1) 每批下载使用独立暂存目录，避免半截文件污染正式路径；
     ///   2) 完成后校验大小（SizeBytes&gt;0 时）与 MD5（Md5 非空时）；任一不符即视为失败、删除 tmp、不提交；
     ///   3) 校验通过后用 File.Replace 原子替换已有文件；首次落地则直接 Move；
     ///   4) 全部 bundle 成功后，把远程 manifest 写入 ReadWritePath/manifest.json（committed state），
@@ -58,7 +59,14 @@ namespace EjoyFramework.Core.Patch
         // Priority 15：在 Resource (20) 之后、业务模块 (0) 之前，便于 ProcedureCheckVersion 调用。
         public override int Priority { get { return 15; } }
         public override void Update(float deltaTime, float unscaledDeltaTime) { }
-        public override void Shutdown() { }
+        public override void Shutdown()
+        {
+            m_Active = null;
+            m_PendingBundles = null;
+            m_PendingRemoteManifest = null;
+            m_CheckedFiles = null;
+            m_DownloadHelper = null;
+        }
 
         // 必需配置自检：依赖外部注入的 IDownloadHelper 才能执行任何下载（与 ResourceManager 对 IResourceLoader 的处理一致）。
         public override bool RequiresConfiguration { get { return true; } }
@@ -74,6 +82,7 @@ namespace EjoyFramework.Core.Patch
         public void SetRequireIntegrity(bool requireIntegrity)
         {
             Framework.EnsureMainThread(nameof(SetRequireIntegrity));
+            m_Active = null;
             m_RequireIntegrity = requireIntegrity;
         }
 
@@ -84,6 +93,7 @@ namespace EjoyFramework.Core.Patch
         public void SetAllowInsecureHttp(bool allow)
         {
             Framework.EnsureMainThread(nameof(SetAllowInsecureHttp));
+            m_Active = null;
             m_AllowInsecureHttp = allow;
         }
 
@@ -91,6 +101,7 @@ namespace EjoyFramework.Core.Patch
         {
             Framework.EnsureMainThread(nameof(SetDownloadHelper));
             if (helper == null) throw new FrameworkException("Download helper is invalid.");
+            m_Active = null;
             m_DownloadHelper = helper;
         }
 
@@ -98,21 +109,27 @@ namespace EjoyFramework.Core.Patch
         {
             Framework.EnsureMainThread(nameof(SetReadWritePath));
             if (string.IsNullOrEmpty(path)) throw new FrameworkException("ReadWritePath is invalid.");
+            m_Active = null;
             m_ReadWritePath = path;
             if (!Directory.Exists(m_ReadWritePath)) Directory.CreateDirectory(m_ReadWritePath);
         }
 
         // 缓存最近一次 CheckUpdate 的远程 manifest：DownloadAsync 全部成功后据此提交本地 manifest。
         private AssetManifest m_PendingRemoteManifest;
+        private PatchBundleInfo[] m_CheckedFiles;
         private PatchBundleInfo[] m_PendingBundles;
 
         public PatchCheckResult CheckUpdate(AssetManifest local, AssetManifest remote)
         {
             Framework.EnsureMainThread(nameof(CheckUpdate));
             // 记住远程 manifest，下载完成后提交为本地 committed manifest。
+            m_Active = null;
             var result = ManifestComparer.Compare(local, remote);
-            m_PendingRemoteManifest = result.HasUpdate ? remote : null;
+            m_PendingRemoteManifest = result.HasUpdate ? remote.Snapshot() : null;
             m_PendingBundles = result.HasUpdate ? result.PendingBundles : null;
+            m_CheckedFiles = result.HasUpdate ? CopyFiles(m_PendingBundles) : null;
+            if (m_PendingBundles != null)
+                foreach (var item in m_PendingBundles) item.Plan = m_PendingBundles;
             return result;
         }
 
@@ -131,9 +148,17 @@ namespace EjoyFramework.Core.Patch
 
             // Only the complete plan returned by CheckUpdate may publish its manifest.
             bool publishManifest = m_PendingRemoteManifest != null && ReferenceEquals(bundles, m_PendingBundles);
+            if (publishManifest) bundles = m_CheckedFiles;
             if (!publishManifest && (bundles == null || bundles.Length == 0)) { onComplete?.Invoke(); return; }
+            foreach (var item in bundles)
+                if (item.Plan != null && item.Plan != m_PendingBundles)
+                {
+                    onError?.Invoke("PatchManager: obsolete download plan.");
+                    return;
+                }
             if (string.IsNullOrEmpty(m_ReadWritePath)) { onError?.Invoke("PatchManager: ReadWritePath is not set."); return; }
 
+            if (!publishManifest) bundles = CopyFiles(bundles);
             m_Progress = new PatchProgress
             {
                 CompletedBundleCount = 0,
@@ -147,99 +172,196 @@ namespace EjoyFramework.Core.Patch
             foreach (var b in bundles) totalBytes += b.SizeBytes;
             m_Progress.TotalBytes = totalBytes;
 
-            if (publishManifest)
-            {
-                Action completed = onComplete;
-                onComplete = () => CommitLocalManifest(bundles, completed, onError);
-            }
-            DownloadNext(baseUrl, bundles, 0, onProgress, onComplete, onError);
+            m_Active = new UpdateSession(this, baseUrl, bundles, publishManifest ? m_PendingRemoteManifest : null,
+                onProgress, onComplete, onError);
+            m_Active.Start();
         }
 
-        private void DownloadNext(string baseUrl, PatchBundleInfo[] bundles, int index,
-            Action<PatchProgress> onProgress,
-            Action onComplete,
-            Action<string> onError)
+        private UpdateSession m_Active;
+
+        private static PatchBundleInfo[] CopyFiles(PatchBundleInfo[] files) =>
+            Array.ConvertAll(files, f => new PatchBundleInfo
+            {
+                RelativePath = f.RelativePath, BundleName = f.BundleName, Md5 = f.Md5, SizeBytes = f.SizeBytes
+            });
+
+        // One owner for staging, progress and publication. A synchronous helper can complete
+        // inside DownloadAsync, so use a pump instead of recursing once per bundle.
+        private sealed class UpdateSession
         {
-            if (index >= bundles.Length)
-            {
-                onComplete?.Invoke();
-                return;
-            }
-            var bundle = bundles[index];
+            private readonly PatchManager owner;
+            private readonly string root, staging, url;
+            private readonly PatchBundleInfo[] files;
+            private readonly AssetManifest manifest;
+            private readonly Action<PatchProgress> progress;
+            private readonly Action complete;
+            private readonly Action<string> error;
+            private int next;
+            private bool pumping, waiting, finished;
 
-            // C1 路径遍历防护：远程清单声明的 RelativePath 不可信，先做白名单语法校验，
-            // 拒绝 ../、绝对路径、盘符等逃逸；再用 IsContainedIn 兜底确认落地路径仍在 ReadWritePath 内。
-            // 命中可疑路径即让本次热更失败、绝不下载，避免写入根目录之外的任意位置。
-            if (!Utility.Path.IsSafeRelativePath(bundle.RelativePath))
+            public UpdateSession(PatchManager owner, string url, PatchBundleInfo[] files, AssetManifest manifest,
+                Action<PatchProgress> progress, Action complete, Action<string> error)
             {
-                FrameworkLog.Error("PatchManager rejected unsafe bundle relative path '{0}' (bundle '{1}').",
-                    bundle.RelativePath, bundle.BundleName);
-                onError?.Invoke(string.Format("Bundle '{0}' has an unsafe relative path; download aborted.", bundle.BundleName));
-                return;
-            }
-
-            string url = baseUrl.TrimEnd('/') + "/" + bundle.RelativePath;
-            string localPath = Path.Combine(m_ReadWritePath, bundle.RelativePath);
-
-            // belt-and-braces：Path.Combine 后再次确认目标在根目录内（规范化兜底）。
-            if (!Utility.Path.IsContainedIn(m_ReadWritePath, localPath))
-            {
-                FrameworkLog.Error("PatchManager rejected bundle '{0}': combined path '{1}' escapes ReadWritePath '{2}'.",
-                    bundle.BundleName, localPath, m_ReadWritePath);
-                onError?.Invoke(string.Format("Bundle '{0}' resolves outside the patch directory; download aborted.", bundle.BundleName));
-                return;
+                this.owner = owner;
+                this.url = url.TrimEnd('/') + "/";
+                this.files = files;
+                this.manifest = manifest;
+                this.progress = progress;
+                this.complete = complete;
+                this.error = error;
+                root = owner.m_ReadWritePath;
+                staging = Path.Combine(root, ".patch-" + Guid.NewGuid().ToString("N"));
             }
 
-            string localDir = Path.GetDirectoryName(localPath);
-            if (!string.IsNullOrEmpty(localDir) && !Directory.Exists(localDir)) Directory.CreateDirectory(localDir);
-
-            // 先下载到 .tmp，校验通过后再原子替换，避免半截文件污染正式路径。
-            string tempPath = localPath + ".tmp";
-            TryDeleteFile(tempPath);
-
-            m_Progress.CurrentBundleName = bundle.BundleName;
-            m_Progress.CurrentBundleProgress = 0f;
-            onProgress?.Invoke(m_Progress);
-
-            m_DownloadHelper.DownloadAsync(url, tempPath,
-                onProgress: p =>
+            public void Start()
+            {
+                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in files)
                 {
-                    m_Progress.CurrentBundleProgress = p;
-                    onProgress?.Invoke(m_Progress);
-                },
-                onComplete: bytes =>
-                {
-                    // 校验 + 原子提交。失败则删除 tmp 并报错，绝不留下未校验/半截文件。
-                    string commitError = VerifyAndCommitBundle(tempPath, localPath, bundle);
-                    if (commitError != null)
+                    if (!Utility.Path.IsSafeRelativePath(file.RelativePath) ||
+                        !Utility.Path.IsContainedIn(root, Path.Combine(root, file.RelativePath)) ||
+                        !paths.Add(Path.GetFullPath(Path.Combine(root, file.RelativePath))) ||
+                        string.Equals(file.RelativePath, ManifestFileName, StringComparison.OrdinalIgnoreCase))
                     {
-                        TryDeleteFile(tempPath);
-                        onError?.Invoke(string.Format("Bundle '{0}' {1}", bundle.BundleName, commitError));
+                        Finish("PatchManager: unsafe or duplicate relative path " + file.RelativePath);
                         return;
                     }
+                }
+                try { Directory.CreateDirectory(staging); }
+                catch (Exception ex) { Finish(ex.Message); return; }
+                Pump();
+            }
 
-                    m_Progress.CompletedBundleCount = index + 1;
-                    m_Progress.DownloadedBytes += bytes;
-                    m_Progress.CurrentBundleProgress = 1f;
-                    onProgress?.Invoke(m_Progress);
-                    DownloadNext(baseUrl, bundles, index + 1, onProgress, onComplete, onError);
-                },
-                onError: err =>
+            private bool Current()
+            {
+                if (finished) return false;
+                if (owner.m_Active == this) return true;
+                Finish("PatchManager: update superseded.");
+                return false;
+            }
+
+            private string Part(int index) => Path.Combine(staging, index + ".part");
+
+            private void Pump()
+            {
+                if (pumping) return;
+                pumping = true;
+                try
                 {
-                    TryDeleteFile(tempPath);
-                    onError?.Invoke(string.Format("Bundle '{0}' download failed: {1}", bundle.BundleName, err));
-                });
+                    while (!waiting && Current())
+                    {
+                        if (next == files.Length)
+                        {
+                            string failure = null;
+                            try { Publish(); }
+                            catch (Exception ex) { failure = "Patch publication failed: " + ex.Message; }
+                            Finish(failure);
+                            break;
+                        }
+                        int index = next;
+                        var file = files[index];
+                        owner.m_Progress.CurrentBundleName = file.BundleName;
+                        Report(0);
+                        if (!Current()) break;
+                        waiting = true;
+                        try
+                        {
+                            owner.m_DownloadHelper.DownloadAsync(url + file.RelativePath, Part(index),
+                                fraction => { if (owner.m_Active == this && Accept(index)) Report(fraction); },
+                                bytes => Received(index, bytes),
+                                reason => { if (Accept(index)) Finish($"Bundle '{file.BundleName}' download failed: {reason}"); });
+                        }
+                        catch (Exception ex)
+                        {
+                            if (!waiting || finished) throw;
+                            Finish(ex.Message);
+                        }
+                    }
+                }
+                finally { pumping = false; }
+            }
+
+            private bool Accept(int index) => waiting && index == next && Current();
+
+            private void Received(int index, long bytes)
+            {
+                if (!Accept(index)) return;
+                waiting = false;
+                var failure = owner.VerifyBundle(Part(index), files[index]);
+                if (failure != null) { Finish($"Bundle '{files[index].BundleName}' {failure}"); return; }
+                owner.m_Progress.CompletedBundleCount = ++next;
+                owner.m_Progress.DownloadedBytes += bytes;
+                Report(1);
+                Pump();
+            }
+
+            private void Report(float value)
+            {
+                owner.m_Progress.CurrentBundleProgress = value;
+                try { progress?.Invoke(owner.m_Progress); }
+                catch (Exception ex) { FrameworkLog.Error("Patch progress subscriber: {0}", ex); }
+            }
+
+            // No callbacks between the ownership check and the final manifest replacement.
+            private void Publish()
+            {
+                string json = manifest == null ? null : Utility.Json.ToJson(manifest);
+                if (manifest != null && string.IsNullOrWhiteSpace(json)) throw new InvalidDataException("Empty manifest JSON.");
+                if (owner.m_Active != this) throw new InvalidOperationException("Update superseded.");
+                var installed = new Stack<(string path, string backup)>();
+                try
+                {
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        if (!owner.m_RequireIntegrity && !File.Exists(Part(i))) continue;
+                        var path = Path.Combine(root, files[i].RelativePath);
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        string backup = null;
+                        if (File.Exists(path))
+                        {
+                            backup = Path.Combine(staging, i + ".previous");
+                            File.Replace(Part(i), path, backup);
+                        }
+                        else File.Move(Part(i), path);
+                        installed.Push((path, backup));
+                    }
+                    if (manifest != null)
+                    {
+                        WriteAllTextAtomic(Path.Combine(root, ManifestFileName), json);
+                        owner.m_PendingBundles = null;
+                        owner.m_PendingRemoteManifest = null;
+                        owner.m_CheckedFiles = null;
+                    }
+                }
+                catch
+                {
+                    while (installed.Count > 0)
+                    {
+                        var item = installed.Pop();
+                        if (item.backup == null) File.Delete(item.path);
+                        else ReplaceFile(item.backup, item.path);
+                    }
+                    throw;
+                }
+            }
+
+            private void Finish(string failure)
+            {
+                finished = true;
+                if (owner.m_Active == this) owner.m_Active = null;
+                try
+                {
+                    if (Directory.Exists(staging) && (failure == null || Directory.GetFiles(staging, "*.previous").Length == 0))
+                        Directory.Delete(staging, true);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                { FrameworkLog.Warning("Patch cleanup: {0}", ex.Message); }
+                if (failure == null) complete?.Invoke();
+                else error?.Invoke(failure);
+            }
         }
 
-        /// <summary>
-        /// 校验下载的临时文件（大小 + MD5），通过后原子替换到正式路径。
-        /// 返回 null 表示成功；否则返回错误描述。
-        ///
-        /// C2 完整性降级防护：当 <see cref="m_RequireIntegrity"/> 为 true（默认）时，清单条目必须同时带有
-        /// 非空 Md5 和 Size&gt;0，否则直接判失败（"manifest entry missing integrity metadata"），
-        /// 防止远程清单用空 Md5 / 0 Size 悄悄关闭完整性校验。为 false 时仅打印醒目告警后跳过该硬性要求。
-        /// </summary>
-        private string VerifyAndCommitBundle(string tempPath, string localPath, PatchBundleInfo bundle)
+        private string VerifyBundle(string tempPath, PatchBundleInfo bundle)
         {
             // C2：先做完整性元数据存在性检查，且必须在 File.Exists 短路之前，
             // 避免“tmp 不存在”路径绕过元数据校验。
@@ -289,40 +411,13 @@ namespace EjoyFramework.Core.Patch
                         return string.Format("MD5 mismatch: expected {0}, got {1}.", bundle.Md5, actualMd5);
                 }
 
-                ReplaceFile(tempPath, localPath);
+
                 return null;
             }
             catch (Exception ex)
             {
                 return "verify/commit failed: " + ex.Message;
             }
-        }
-
-        /// <summary>
-        /// 全部 bundle 成功后写入本地 manifest（committed state）。best-effort：
-        /// 提交失败不回滚已落地的 bundle，仅记录日志，避免重复下载的同时不丢失已下载数据。
-        /// </summary>
-        private void CommitLocalManifest(PatchBundleInfo[] bundles, Action onComplete, Action<string> onError)
-        {
-            if (!ReferenceEquals(bundles, m_PendingBundles))
-            {
-                onError?.Invoke("PatchManager: update superseded by another check.");
-                return;
-            }
-            try
-            {
-                string json = Utility.Json.ToJson(m_PendingRemoteManifest);
-                if (string.IsNullOrWhiteSpace(json)) throw new InvalidDataException("Empty manifest JSON.");
-                WriteAllTextAtomic(Path.Combine(m_ReadWritePath, ManifestFileName), json);
-            }
-            catch (Exception ex)
-            {
-                onError?.Invoke("PatchManager: manifest commit failed: " + ex.Message);
-                return;
-            }
-            m_PendingBundles = null;
-            m_PendingRemoteManifest = null;
-            onComplete?.Invoke();
         }
 
         /// <summary>
@@ -378,12 +473,6 @@ namespace EjoyFramework.Core.Patch
             {
                 File.Move(temp, dst);
             }
-        }
-
-        private static void TryDeleteFile(string path)
-        {
-            try { if (File.Exists(path)) File.Delete(path); }
-            catch (System.Exception ex) { FrameworkLog.Warning("TryDeleteFile '{0}' threw: {1}", path, ex); }
         }
     }
 }

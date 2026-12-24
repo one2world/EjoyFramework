@@ -176,7 +176,11 @@ namespace EjoyFramework.GamePlay.Tweening
         /// 推进时间一帧。返回 true 表示本帧后该 Tween 已结束（完成或已被杀死）。
         /// </summary>
         /// <param name="deltaTime">本帧时间增量（秒）。负值按 0 处理。</param>
-        public bool Tick(float deltaTime)
+        public bool Tick(float deltaTime) => AdvanceOnTimeline(deltaTime, false);
+
+        // Sequence owns the absolute endpoint. Do not lose the final boundary when
+        // its float duration rounds below the sum of the individual loop durations.
+        internal bool AdvanceOnTimeline(float deltaTime, bool atEnd)
         {
             if (m_IsKilled || m_IsComplete)
             {
@@ -189,6 +193,12 @@ namespace EjoyFramework.GamePlay.Tweening
             }
 
             // 先消耗延迟。
+            if (m_Loops >= 0 && (atEnd ||
+                deltaTime >= (float)(m_RemainingDelaySeconds + (double)m_DurationSeconds * (m_Loops - m_LoopsDone) - m_ElapsedSeconds)))
+            {
+                m_RemainingDelaySeconds = 0;
+                return Advance(0, true);
+            }
             if (m_RemainingDelaySeconds > 0f)
             {
                 m_RemainingDelaySeconds -= deltaTime;
@@ -208,14 +218,14 @@ namespace EjoyFramework.GamePlay.Tweening
         /// <summary>
         /// 在延迟耗尽后推进实际进度，处理循环与完成。返回 true 表示已结束。
         /// </summary>
-        private bool Advance(float deltaTime)
+        private bool Advance(double deltaTime, bool finish = false)
         {
             // Preserve overshoot. Each crossed boundary is observable by update callbacks.
             double remaining = deltaTime;
             do
             {
                 float untilEnd = m_DurationSeconds - m_ElapsedSeconds;
-                bool reachedEnd = remaining >= untilEnd;
+                bool reachedEnd = finish || remaining >= untilEnd;
                 m_ElapsedSeconds = reachedEnd ? m_DurationSeconds : m_ElapsedSeconds + (float)remaining;
                 ApplyProgressForCurrentLoop(m_DurationSeconds <= 0f ? 1f : m_ElapsedSeconds / m_DurationSeconds);
                 if (m_IsKilled) return true;
@@ -230,6 +240,7 @@ namespace EjoyFramework.GamePlay.Tweening
                     if (m_Loops < 0) return false;
                     continue;
                 }
+                if (finish && m_Loops >= 0) continue;
                 double next = remaining - untilEnd;
                 if (next >= remaining || next <= 0) return false;
                 remaining = next;

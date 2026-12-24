@@ -4,6 +4,7 @@
 //------------------------------------------------------------
 
 using System;
+using EjoyFramework.Core;
 using System.Collections.Generic;
 
 namespace EjoyFramework.GamePlay.Items
@@ -21,7 +22,12 @@ namespace EjoyFramework.GamePlay.Items
         /// <summary>
         /// 余额变更时触发：(钱包, 货币标识, 旧余额, 新余额)。仅在余额实际变化时触发。
         /// </summary>
-        public event Action<Wallet, string, long, long> OnBalanceChanged;
+        public event Action<Wallet, string, long, long> OnBalanceChanged
+        {
+            add => m_Subscribers.Add(value);
+            remove => m_Subscribers.Remove(value);
+        }
+        private readonly EventSubscribers<Action<Wallet, string, long, long>> m_Subscribers = new EventSubscribers<Action<Wallet, string, long, long>>();
 
         /// <summary>
         /// 全部货币余额的只读视图。
@@ -164,13 +170,39 @@ namespace EjoyFramework.GamePlay.Items
 
         internal void CommitBalance(string id, long balance) => m_Balances[id] = balance;
 
-        internal void RaiseChanged(string currencyId, long oldBalance, long newBalance)
+        // Queue the entire commit before any observer can perform a nested mutation.
+        private readonly Queue<(string id, long before, long after)> m_Notifications =
+            new Queue<(string, long, long)>();
+        private bool m_Dispatching;
+
+        internal void QueueChange(string id, long before, long after)
         {
-            Action<Wallet, string, long, long> handler = OnBalanceChanged;
-            if (handler != null)
+            if (before != after) m_Notifications.Enqueue((id, before, after));
+        }
+
+        private void RaiseChanged(string id, long before, long after)
+        {
+            QueueChange(id, before, after);
+            FlushChanges();
+        }
+
+        internal void FlushChanges()
+        {
+            if (m_Dispatching) return;
+            m_Dispatching = true;
+            try
             {
-                handler(this, currencyId, oldBalance, newBalance);
+                while (m_Notifications.Count != 0)
+                {
+                    var (currencyId, oldBalance, newBalance) = m_Notifications.Dequeue();
+                    foreach (Action<Wallet, string, long, long> subscriber in m_Subscribers.Snapshot)
+                    {
+                        try { subscriber(this, currencyId, oldBalance, newBalance); }
+                        catch (Exception ex) { FrameworkLog.Error("OnBalanceChanged subscriber threw: {0}", ex); }
+                    }
+                }
             }
+            finally { m_Dispatching = false; }
         }
     }
 }

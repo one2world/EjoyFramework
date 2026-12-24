@@ -169,7 +169,7 @@ namespace EjoyFramework.GamePlay.Tweening
         /// </summary>
         protected override void ApplySnapToEnd()
         {
-            DriveTo(DurationSeconds);
+            DriveTo(DurationSeconds, true);
         }
 
         /// <summary>
@@ -195,7 +195,7 @@ namespace EjoyFramework.GamePlay.Tweening
         /// 对每个子 Tween：计算它在本时间点应达到的本地进度，与已推进量相减得到本帧增量，
         /// 再调用其 Tick；这样子项自身的 OnUpdate / OnComplete 仍按其语义触发。
         /// </summary>
-        private void DriveTo(float targetLocalTimeSeconds)
+        private void DriveTo(float targetLocalTimeSeconds, bool completing = false)
         {
             if (targetLocalTimeSeconds < m_LocalTimeSeconds)
             {
@@ -205,6 +205,8 @@ namespace EjoyFramework.GamePlay.Tweening
             for (int i = 0; i < m_Entries.Count; i++)
             {
                 Entry entry = m_Entries[i];
+
+                if (IsKilled && !completing) return;
 
                 // 纯回调槽：越过其起点即触发一次。
                 if (entry.Tween == null && entry.Callback != null)
@@ -230,7 +232,7 @@ namespace EjoyFramework.GamePlay.Tweening
                 {
                     continue; // 尚未到达该子项起点。
                 }
-                if (local > entry.DurationSeconds)
+                if (targetLocalTimeSeconds >= entry.StartTimeSeconds + entry.DurationSeconds)
                 {
                     local = entry.DurationSeconds;
                 }
@@ -238,7 +240,7 @@ namespace EjoyFramework.GamePlay.Tweening
                 float delta = local - entry.AdvancedSeconds;
                 if (delta > 0f || (entry.DurationSeconds <= 0f && entry.AdvancedSeconds <= 0f && targetLocalTimeSeconds >= entry.StartTimeSeconds))
                 {
-                    entry.Tween.Tick(delta);
+                    entry.Tween.AdvanceOnTimeline(delta, local == entry.DurationSeconds);
                     entry.AdvancedSeconds = local;
                     m_Entries[i] = entry;
                 }

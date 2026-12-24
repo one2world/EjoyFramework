@@ -25,6 +25,11 @@ namespace EjoyFramework.GamePlay.Battle
             if (skillManager == null) throw new ArgumentNullException(nameof(skillManager));
             if (Skills == null || Skills.Count == 0) return 0;
 
+            if (skillManager is ISkillCasting casting)
+            {
+                string error = SkillValidation.ValidateSet(Skills, casting.Capabilities);
+                if (error != null) throw new ArgumentException(error);
+            }
             int count = 0;
             for (int i = 0; i < Skills.Count; i++)
             {

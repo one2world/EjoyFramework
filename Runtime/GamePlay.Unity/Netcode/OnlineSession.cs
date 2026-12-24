@@ -94,9 +94,16 @@ namespace EjoyFramework.GamePlay.Online
             var completion = new TaskCompletionSource<HttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var lifetime = m_Lifetime.Token.Register(() => completion.TrySetResult(null));
             using var caller = token.Register(() => completion.TrySetResult(null));
-            if (!completion.Task.IsCompleted) m_Http.Send(request, response => completion.TrySetResult(response));
+            var operations = m_Http as IHttpOperations;
+            long id = 0;
+            if (!completion.Task.IsCompleted)
+            {
+                if (operations != null) id = operations.BeginSend(request, reply => completion.TrySetResult(reply), route);
+                else m_Http.Send(request, reply => completion.TrySetResult(reply));
+            }
             var response = await completion.Task;
-            if (IsDisposed || token.IsCancellationRequested) return new OnlineResult<string>(OnlineError.Cancelled);
+            if (response == null && id != 0) operations.Cancel(id);
+            if (IsDisposed || token.IsCancellationRequested || response?.IsCancelled == true) return new OnlineResult<string>(OnlineError.Cancelled);
             if (response?.IsSuccess == true) return new OnlineResult<string>(response.Text);
             return new OnlineResult<string>(response?.IsTimeout == true ? OnlineError.Timeout :
                 response?.StatusCode is 401 or 403 ? OnlineError.Forbidden : OnlineError.Unavailable);

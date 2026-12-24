@@ -74,6 +74,7 @@ namespace EjoyFramework.Core.Patch
     /// <summary>差量 bundle 信息。</summary>
     public sealed class PatchBundleInfo
     {
+        [NonSerialized] internal PatchBundleInfo[] Plan;
         public string BundleName;
         public string RelativePath;
         public string Md5;

@@ -4,6 +4,9 @@
 //------------------------------------------------------------
 
 using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EjoyFramework.GamePlay.Matchmaking;
 
 using EjoyFramework.Core;
 namespace EjoyFramework.GamePlay.CloudSave
@@ -14,7 +17,7 @@ namespace EjoyFramework.GamePlay.CloudSave
     /// 作为 <see cref="FrameworkModule"/> 通过 <see cref="Framework.GetModule{T}"/> 获取；使用前须先
     /// 调用 <see cref="SetBackend"/> 注入真实后端。与引擎无关，仅依赖 System.*。
     /// </summary>
-    public sealed class CloudSaveManager : FrameworkModule, ICloudSaveManager
+    public sealed class CloudSaveManager : FrameworkModule, ICloudSaveManager, IVersionedCloudSync
     {
         // 默认使用空后端，保证未注入真实后端时 GetModule 取到的实例仍可安全调用（下载恒 null、上传恒失败）。
         private readonly CallbackScope m_Callbacks = new CallbackScope();
@@ -199,6 +202,55 @@ namespace EjoyFramework.GamePlay.CloudSave
             }
 
             return !BytesEqual(a.Data, b.Data);
+        }
+
+        async Task<OnlineResult<CloudSyncReceipt>> IVersionedCloudSync.SyncVersionedAsync(CloudSaveData local,
+            Guid requestId, CancellationToken token)
+        {
+            if (token.IsCancellationRequested) return new OnlineResult<CloudSyncReceipt>(OnlineError.Cancelled);
+            if (!(m_Backend is IVersionedCloudSaveBackend backend) || !backend.IsAvailable)
+                return new OnlineResult<CloudSyncReceipt>(OnlineError.Unavailable);
+
+            string key = local.Key ?? string.Empty;
+            var request = new object();
+            m_Requests[key] = request;
+            bool Current() => m_Requests.TryGetValue(key, out var active) && active == request;
+            void Check()
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Current()) throw new OperationCanceledException();
+            }
+            try
+            {
+                var load = await backend.LoadAsync(key, token);
+                Check();
+                if (load.Error != OnlineError.None && load.Error != OnlineError.NotFound)
+                    return new OnlineResult<CloudSyncReceipt>(load.Error);
+                var remote = load.Value;
+                if (remote != null && remote.Key != key) return new OnlineResult<CloudSyncReceipt>(OnlineError.Conflict);
+                if (!Differ(local, remote))
+                    return new OnlineResult<CloudSyncReceipt>(new CloudSyncReceipt(CloudSyncAction.UpToDate, remote));
+
+                if (remote != null) OnConflict?.Invoke(local, remote);
+                Check();
+                var winner = ResolveConflict(local, remote, DefaultPolicy, ManualResolver);
+                Check();
+                if (winner == null || winner.Key != key) return new OnlineResult<CloudSyncReceipt>(OnlineError.Conflict);
+                if (!Differ(winner, remote))
+                    return new OnlineResult<CloudSyncReceipt>(new CloudSyncReceipt(CloudSyncAction.Downloaded, remote));
+
+                var result = await backend.CommitAsync(winner, remote?.Version ?? 0, requestId, token);
+                Check();
+                if (result.Error != OnlineError.None) return new OnlineResult<CloudSyncReceipt>(result.Error);
+                return new OnlineResult<CloudSyncReceipt>(new CloudSyncReceipt(CloudSyncAction.Uploaded, result.Value));
+            }
+            catch (OperationCanceledException) { return new OnlineResult<CloudSyncReceipt>(OnlineError.Cancelled); }
+            catch (Exception ex)
+            {
+                FrameworkLog.Warning("Cloud sync failed: {0}", ex.Message);
+                return new OnlineResult<CloudSyncReceipt>(OnlineError.Unavailable);
+            }
+            finally { if (Current()) m_Requests.Remove(key); }
         }
 
         /// <summary>

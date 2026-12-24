@@ -19,6 +19,6 @@
     <Compile Include="$(LiveOps)/Chat/ChatMessage.cs" />
     <Compile Include="$(LiveOps)/Social/Guild*.cs;$(LiveOps)/Mail/*.cs;$(LiveOps)/Activities/*.cs" />
     <Compile Include="$(LiveOps)/CloudSave/CloudSaveData.cs;$(LiveOps)/Leaderboard/LeaderboardEntry.cs;$(LiveOps)/Leaderboard/Ranking.cs" />
-    <Compile Include="../../Runtime/Core/FrameworkModule.cs" />
+    <Compile Include="../../Runtime/Core/FrameworkModule.cs;../../Runtime/Core/EventSubscribers.cs" />
   </ItemGroup>
 </Project>

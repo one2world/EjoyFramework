@@ -229,6 +229,74 @@ namespace EjoyFramework.Tests
 
         // ===== helpers =====
 
+        private sealed class DelayedDownload : IDownloadHelper
+        {
+            public readonly List<Action<string>> Finish = new List<Action<string>>();
+            public void DownloadAsync(string url, string filePath, Action<float> progress, Action<long> done, Action<string> fail)
+            {
+                Finish.Add(data =>
+                {
+                    if (data == null) { fail("offline"); return; }
+                    File.WriteAllText(filePath, data);
+                    done(data.Length);
+                });
+            }
+        }
+
+        [Test]
+        public void CheckedPlanRetainsOriginalFileSize()
+        {
+            var manager = new PatchManager();
+            manager.SetDownloadHelper(m_Dl);
+            manager.SetReadWritePath(m_TmpDir);
+            var remote = NewManifest(2, ("a.bundle", "h2", 100));
+            var plan = manager.CheckUpdate(null, remote);
+            remote.Bundles[0].Size = 200;
+            plan.PendingBundles[0].SizeBytes = 300;
+            manager.DownloadAsync("https://cdn/", plan.PendingBundles, null, null, null);
+            Assert.AreEqual(100L, manager.CurrentProgress.TotalBytes);
+        }
+
+        [Test]
+        public void LateDownloadCannotOverwriteNewerFiles()
+        {
+            var helper = new DelayedDownload();
+            m_PM.SetDownloadHelper(helper);
+            int errors = 0, completed = 0;
+            void Start() => m_PM.DownloadAsync("https://cdn/", new[]
+                { new PatchBundleInfo { RelativePath = "a", SizeBytes = 3 } }, null, () => completed++, _ => errors++);
+            Start();
+            Start();
+            helper.Finish[1]("new");
+            helper.Finish[0]("old");
+            Assert.AreEqual("new", File.ReadAllText(Path.Combine(m_TmpDir, "a")));
+            Assert.AreEqual(1, completed);
+            Assert.AreEqual(1, errors);
+        }
+
+        [TestCase("fail")]
+        [TestCase("shutdown")]
+        [TestCase("commit")]
+        public void InterruptedBatchPreservesPreviousFiles(string mode)
+        {
+            var helper = new DelayedDownload();
+            m_PM.SetDownloadHelper(helper);
+            Directory.CreateDirectory(m_TmpDir);
+            string path = Path.Combine(m_TmpDir, "a");
+            File.WriteAllText(path, "old");
+            if (mode == "commit") Directory.CreateDirectory(Path.Combine(m_TmpDir, "b"));
+            string error = null;
+            m_PM.DownloadAsync("https://cdn/", new[] { new PatchBundleInfo { RelativePath = "a" },
+                new PatchBundleInfo { RelativePath = "b" } }, null, () => Assert.Fail(), reason => error = reason);
+            helper.Finish[0]("new");
+            Assert.AreEqual("old", File.ReadAllText(path));
+            if (mode == "shutdown") m_PM.Shutdown();
+            helper.Finish[1](mode == "fail" ? null : "two");
+            Assert.NotNull(error);
+            Assert.AreEqual("old", File.ReadAllText(path));
+            Assert.IsEmpty(Directory.GetDirectories(m_TmpDir, ".patch-*"));
+        }
+
         private static AssetManifest NewManifest(int version, params (string name, string hash, long size)[] bundles)
         {
             var m = new AssetManifest { Version = version, Bundles = new List<BundleInfo>() };

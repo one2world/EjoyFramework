@@ -20,6 +20,14 @@ namespace EjoyFramework.Core.Resource
     [Serializable]
     public sealed class AssetManifest
     {
+        internal AssetManifest Snapshot()
+        {
+            var copy = (AssetManifest)MemberwiseClone();
+            copy.Bundles = Bundles?.ConvertAll(item => item.Snapshot());
+            copy.Assets = Assets?.ConvertAll(item => item.Snapshot());
+            return copy;
+        }
+
         /// <summary>
         /// Manifest 版本号；不兼容变更时递增。
         /// </summary>
@@ -52,6 +60,14 @@ namespace EjoyFramework.Core.Resource
     [Serializable]
     public sealed class BundleInfo
     {
+        internal BundleInfo Snapshot()
+        {
+            var copy = (BundleInfo)MemberwiseClone();
+            copy.Dependencies = Dependencies == null ? null : new List<string>(Dependencies);
+            copy.AssetNames = AssetNames == null ? null : new List<string>(AssetNames);
+            return copy;
+        }
+
         /// <summary>
         /// Bundle 名称（含扩展名，与磁盘文件一致）。
         /// </summary>
@@ -102,6 +118,8 @@ namespace EjoyFramework.Core.Resource
     [Serializable]
     public sealed class AssetInfo
     {
+        internal AssetInfo Snapshot() => (AssetInfo)MemberwiseClone();
+
         /// <summary>
         /// 资源逻辑名（业务方传入的 assetName，例如 "Assets/UI/MainMenu.prefab"）。
         /// </summary>

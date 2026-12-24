@@ -240,5 +240,27 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
             Assert.IsTrue(tween.Tick(50));
             Assert.AreEqual(2, updates);
         }
+
+        [TestCase(1)]
+        [TestCase(3)]
+        [TestCase(21)]
+        public void SequenceDeliversChildEndpoint(int frames)
+        {
+            var tween = new FloatTween(0, 1, 0.7f).SetLoops(3, LoopType.Yoyo);
+            var sequence = new Sequence().Append(tween);
+            for (int i = 0; i < frames; i++) sequence.Tick(sequence.DurationSeconds / frames);
+            Assert.IsTrue(sequence.IsComplete);
+            Assert.IsTrue(tween.IsComplete);
+        }
+
+        [Test]
+        public void StoppedSequenceDoesNotRunLaterSlots()
+        {
+            var sequence = new Sequence();
+            int count = 0;
+            sequence.AppendCallback(() => sequence.Kill()).AppendCallback(() => count++);
+            sequence.Tick(1);
+            Assert.AreEqual(0, count);
+        }
     }
 }

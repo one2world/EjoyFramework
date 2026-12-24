@@ -262,5 +262,58 @@ namespace EjoyFramework.GamePlay.Tests
             Assert.IsNotNull(dictionary, "Field is not IDictionary: " + fieldName);
             return dictionary.Count;
         }
+
+        [Test]
+        public void AreaCastInterruptAndCommitChargeOnce()
+        {
+            var manager = new SkillManager();
+            var caster = new TestEntity { EntityId = 1 };
+            var a = new TestEntity { EntityId = 2 };
+            var b = new TestEntity { EntityId = 3 };
+            var mana = new EjoyFramework.GamePlay.Attributes.GameplayAttribute("mana", 15);
+            manager.ConfigureCasting(new AttributeSkillCost(_ => mana), (_, __, ___, targets) =>
+            {
+                targets.Add(a);
+                targets.Add(a);
+                targets.Add(b);
+            });
+            manager.RegisterSkill(new SkillDef { SkillId = 1, CastTimeSeconds = 1, ManaCost = 10,
+                BaseDamage = 10, Targeting = TargetingMode.AreaOfEffect, CooldownSeconds = 2 });
+            Assert.IsTrue(manager.Cast(caster, 1, a));
+            Assert.IsFalse(manager.Cast(caster, 1, a));
+            Assert.IsTrue(manager.Interrupt(caster));
+            manager.Update(1, 1);
+            Assert.AreEqual(15, mana.BaseValue);
+            Assert.AreEqual(100, a.CurrentHp);
+            Assert.IsTrue(manager.Cast(caster, 1, a));
+            manager.Update(1, 1);
+            Assert.AreEqual(90, a.CurrentHp);
+            Assert.AreEqual(90, b.CurrentHp);
+            Assert.AreEqual(5, mana.BaseValue);
+            Assert.AreEqual(2, manager.GetRemainingCooldown(caster, 1));
+            manager.Update(2, 2);
+            Assert.IsFalse(manager.CanCast(caster, 1));
+        }
+
+        [Test]
+        public void CastRechecksCostAndTargetBeforeCommit()
+        {
+            var manager = new SkillManager();
+            var caster = new TestEntity { EntityId = 1 };
+            var enemy = new TestEntity { EntityId = 2 };
+            var mana = new EjoyFramework.GamePlay.Attributes.GameplayAttribute("mana", 10);
+            manager.ConfigureCasting(new AttributeSkillCost(_ => mana));
+            manager.RegisterSkill(new SkillDef { SkillId = 1, ManaCost = 10, CastTimeSeconds = 1, BaseDamage = 10 });
+            Assert.IsTrue(manager.Cast(caster, 1, enemy));
+            mana.BaseValue = 0;
+            manager.Update(1, 1);
+            Assert.AreEqual(100, enemy.CurrentHp);
+            mana.BaseValue = 10;
+            Assert.IsTrue(manager.Cast(caster, 1, enemy));
+            enemy.CurrentHp = 0;
+            manager.Update(1, 1);
+            Assert.AreEqual(10, mana.BaseValue);
+            Assert.IsFalse(manager.IsCasting(caster));
+        }
     }
 }

@@ -56,4 +56,12 @@ namespace EjoyFramework.Core.Download
         /// </summary>
         void Reset();
     }
+
+    /// <summary>Optional capability for agents that keep private, validated resume state.
+    /// Network progress alone is not a safe file offset.</summary>
+    public interface IResumableDownloadAgent
+    {
+        long ResumeOffset { get; }
+        void Retry();
+    }
 }

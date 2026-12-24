@@ -3,6 +3,32 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+if (args is ["ranking"])
+{
+    using var snapshots = new EjoyFramework.Online.RankingSnapshots(500_000);
+    foreach (var count in new[] { 1000, 10000, 100000 })
+    {
+        var scores = Enumerable.Range(0, count).ToDictionary(i => i.ToString(), i => (long)(i % 99));
+        var revision = Guid.NewGuid();
+        long rankingStart = Stopwatch.GetTimestamp();
+        snapshots.Build(revision, scores);
+        double buildMs = Stopwatch.GetElapsedTime(rankingStart).TotalMilliseconds;
+        void ReadPage()
+        {
+            if (!snapshots.TryRead(revision, out var snapshot) ||
+                EjoyFramework.Online.RankingSnapshots.Page(snapshot, 0, 10).Length != 10)
+                throw new InvalidOperationException("Ranking snapshot miss");
+        }
+        ReadPage();
+        rankingStart = Stopwatch.GetTimestamp();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10000; i++) ReadPage();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Console.WriteLine($"rows={count} buildMs={buildMs:F3} warmBytes={allocated / 10000} warmUs={Stopwatch.GetElapsedTime(rankingStart).TotalMicroseconds / 10000:F3}");
+    }
+    return;
+}
+
 // Local only. Launch a dedicated host with an isolated state directory, accounts and scope.
 if (args.Length != 4 || !int.TryParse(args[0], out var players) || players is < 1 or > 100000 ||
     !int.TryParse(args[1], out var rounds) || rounds < 1 || !int.TryParse(args[2], out var rate) || rate is < 1 or > 220 ||

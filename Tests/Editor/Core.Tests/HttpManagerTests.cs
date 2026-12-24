@@ -318,5 +318,52 @@ namespace EjoyFramework.Tests
             mgr.PostJson("/submit", "{\"a\":1}", _ => { });
             Assert.AreEqual("https://api.example.com/submit", fake.SentUrls[0]);
         }
+
+        private sealed class Deferred : IHttpClient
+        {
+            public Action<HttpResponse> Reply;
+            public void Send(HttpRequest request, Action<HttpResponse> reply) => Reply = reply;
+        }
+
+        [Test]
+        public void ReuseDoesNotCapturePreviousAddressOrHeaders()
+        {
+            var fake = new FakeHttpClient();
+            var manager = new HttpManager(fake);
+            var template = HttpRequest.Get("/list");
+            foreach (string value in new[] { "a", "b" })
+            {
+                manager.BaseUrl = "https://" + value;
+                manager.SetDefaultHeader("X-Scope", value);
+                manager.Send(template, null);
+            }
+            Assert.AreEqual("/list", template.Url);
+            Assert.AreEqual(0, template.Headers.Count);
+            Assert.AreEqual("https://b/list", fake.SentUrls[1]);
+            Assert.AreEqual("b", fake.SentHeaders[1]["X-Scope"]);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void EndingOperationCompletesOnceAndDoesNotRetryOnNewClient(bool shutdown)
+        {
+            var first = new Deferred();
+            var second = new FakeHttpClient();
+            var manager = new HttpManager(first);
+            int cancelled = 0;
+            long id = manager.BeginSend(HttpRequest.Get("/a"), r => { if (r.IsCancelled) cancelled++; }, "Test");
+            var list = new List<HttpOperationInfo>();
+            manager.GetPending(list);
+            Assert.AreEqual("Test", list[0].Source);
+            if (shutdown) manager.Shutdown();
+            else Assert.IsTrue(manager.Cancel(id));
+            first.Reply(HttpResponse.NetworkError("late"));
+            manager.SetClient(second);
+            manager.Update(100, 100);
+            manager.GetPending(list);
+            Assert.IsEmpty(list);
+            Assert.AreEqual(1, cancelled);
+            Assert.AreEqual(0, second.SendCount);
+        }
     }
 }

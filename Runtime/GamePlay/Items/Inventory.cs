@@ -4,6 +4,7 @@
 //------------------------------------------------------------
 
 using System;
+using EjoyFramework.Core;
 using EjoyFramework.GamePlay.Crafting;
 using System.Collections.Generic;
 
@@ -25,7 +26,12 @@ namespace EjoyFramework.GamePlay.Items
         /// <summary>
         /// 内容发生实际变化时触发一次（每个产生变更的调用至多触发一次）。
         /// </summary>
-        public event Action<Inventory> OnChanged;
+        public event Action<Inventory> OnChanged
+        {
+            add => m_Subscribers.Add(value);
+            remove => m_Subscribers.Remove(value);
+        }
+        private readonly EventSubscribers<Action<Inventory>> m_Subscribers = new EventSubscribers<Action<Inventory>>();
 
         /// <summary>
         /// 构造背包。
@@ -268,10 +274,10 @@ namespace EjoyFramework.GamePlay.Items
 
         internal void RaiseChanged()
         {
-            Action<Inventory> handler = OnChanged;
-            if (handler != null)
+            foreach (Action<Inventory> subscriber in m_Subscribers.Snapshot)
             {
-                handler(this);
+                try { subscriber(this); }
+                catch (Exception ex) { FrameworkLog.Error("OnChanged subscriber threw: {0}", ex); }
             }
         }
     }

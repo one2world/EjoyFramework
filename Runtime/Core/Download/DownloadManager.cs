@@ -414,6 +414,7 @@ namespace EjoyFramework.Core.Download
                 m_DownloadedBytes = 0L;
                 m_RetriedCount = 0;
                 m_Owner.RaiseStart(task);
+                if (m_Task != task) return;
                 m_Helper.Download(task.DownloadUri, m_DownloadedBytes, task.SavePath);
             }
 
@@ -490,12 +491,18 @@ namespace EjoyFramework.Core.Download
                 {
                     // 续传重试：从已累计字节处继续，保留同一任务与代理占用。
                     m_RetriedCount++;
+                    var resumable = m_Helper as IResumableDownloadAgent;
+                    if (resumable != null) m_DownloadedBytes = resumable.ResumeOffset;
                     FrameworkLog.Warning(
                         "Download retry {0}/{1} for serial {2} '{3}' (resume from {4} bytes): {5}",
                         m_RetriedCount, m_Owner.RetryCount, m_Task.SerialId, m_Task.DownloadUri,
                         m_DownloadedBytes, errorMessage);
-                    m_Helper.Reset();
-                    m_Helper.Download(m_Task.DownloadUri, m_DownloadedBytes, m_Task.SavePath);
+                    if (resumable != null) resumable.Retry();
+                    else
+                    {
+                        m_Helper.Reset();
+                        m_Helper.Download(m_Task.DownloadUri, m_DownloadedBytes, m_Task.SavePath);
+                    }
                     return;
                 }
 

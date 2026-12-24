@@ -249,8 +249,9 @@ namespace EjoyFramework.GamePlay.Crafting
                 for (int i = 0; i < order.Count; i++)
                 {
                     long total = totals[order[i]];
-                    int clamped = total > int.MaxValue ? int.MaxValue : (int)total;
-                    result[i] = new ItemAmount(order[i], clamped);
+                    if (total > int.MaxValue)
+                        throw new InvalidOperationException($"Recipe cost for '{order[i]}' exceeds Int32 capacity.");
+                    result[i] = new ItemAmount(order[i], (int)total);
                 }
 
                 return result;

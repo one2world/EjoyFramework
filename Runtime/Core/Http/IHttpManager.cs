@@ -48,4 +48,22 @@ namespace EjoyFramework.Core.Http
         /// <summary>便捷方法：发起 JSON POST。默认不自动重试。</summary>
         void PostJson(string url, string json, Action<HttpResponse> onComplete);
     }
+
+    /// <summary>Optional operation control on the same IHttpManager instance. Owner-thread API.</summary>
+    public interface IHttpOperations
+    {
+        long BeginSend(HttpRequest request, Action<HttpResponse> onComplete, string source = null);
+        bool Cancel(long id);
+        void GetPending(System.Collections.Generic.List<HttpOperationInfo> results);
+    }
+
+    public readonly struct HttpOperationInfo
+    {
+        public readonly long Id;
+        public readonly string Source;
+        public readonly int Retries;
+        public readonly double ElapsedSeconds;
+        internal HttpOperationInfo(long id, string source, int retries, double elapsed)
+        { Id = id; Source = source; Retries = retries; ElapsedSeconds = elapsed; }
+    }
 }

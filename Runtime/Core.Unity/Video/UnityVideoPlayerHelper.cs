@@ -5,6 +5,7 @@
 
 using System;
 using EjoyFramework.Core.Video;
+using EjoyFramework.Core.Resource;
 using UnityEngine;
 using UnityEngine.Video;
 
@@ -24,12 +25,17 @@ namespace EjoyFramework.Core.Unity
     /// 命名空间提示：本文件位于 EjoyFramework.Core.Unity，与 core 的 EjoyFramework.Core.Video 平级；
     /// UnityEngine.Video.VideoPlayer 等类型通过显式 using 引入，无遮蔽风险。
     /// </summary>
-    public sealed class UnityVideoPlayerHelper : IVideoPlayerHelper
+    public sealed class UnityVideoPlayerHelper : IVideoPlayerHelper, IDisposable
     {
         // 默认渲染纹理尺寸（仅在自建 RenderTexture 时使用）。
         private const int DefaultWidth = 1280;
         private const int DefaultHeight = 720;
 
+        private readonly ResourceScope m_Parent;
+        private ResourceScope m_ClipScope;
+        private IAssetLoadHandle m_Load;
+        private int m_Generation;
+        private bool m_Disposed;
         private readonly VideoPlayer m_Player;
         private readonly RenderTexture m_RenderTexture;
         private readonly bool m_OwnsRenderTexture;
@@ -50,8 +56,11 @@ namespace EjoyFramework.Core.Unity
         /// 用一个已有的 <see cref="VideoPlayer"/> 与（可选）外部 <see cref="RenderTexture"/> 构造。
         /// <paramref name="renderTexture"/> 为 null 时自建一个默认尺寸的纹理并在 <see cref="Dispose"/> 时释放。
         /// </summary>
-        public UnityVideoPlayerHelper(VideoPlayer player, RenderTexture renderTexture)
+        public UnityVideoPlayerHelper(VideoPlayer player, RenderTexture renderTexture) : this(player, renderTexture, null) { }
+
+        public UnityVideoPlayerHelper(VideoPlayer player, RenderTexture renderTexture, ResourceScope parent)
         {
+            m_Parent = parent;
             m_Player = player != null ? player : throw new ArgumentNullException(nameof(player));
 
             if (renderTexture != null)
@@ -94,6 +103,8 @@ namespace EjoyFramework.Core.Unity
 
         public void Play(string source, bool loop)
         {
+            if (m_Disposed) throw new ObjectDisposedException(nameof(UnityVideoPlayerHelper));
+            Stop();
             if (string.IsNullOrEmpty(source))
             {
                 RaiseError("Video source is null or empty.");
@@ -105,7 +116,23 @@ namespace EjoyFramework.Core.Unity
             m_Started = true;
             m_Player.isLooping = loop;
 
-            // 解析 source：含 "://" 视为远端 / 本地文件 URL；否则视为 Resources 下的 VideoClip 资源名。
+            const string prefix = "asset://";
+            if (source.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                try
+                {
+                    var scope = m_ClipScope = m_Parent != null
+                        ? m_Parent.CreateChild("Video", OnScopeClosing)
+                        : Framework.GetModule<IResourceManager>().CreateScope("Video");
+                    var handle = scope.LoadAsset(source.Substring(prefix.Length), typeof(VideoClip));
+                    if (scope != m_ClipScope) return;
+                    m_Load = handle;
+                    if (handle.IsDone) OnClipLoaded(handle);
+                    else handle.Completed += OnClipLoaded;
+                }
+                catch { Stop(); throw; }
+                return;
+            }
             if (source.IndexOf("://", StringComparison.Ordinal) >= 0)
             {
                 m_Player.source = VideoSource.Url;
@@ -114,8 +141,6 @@ namespace EjoyFramework.Core.Unity
             }
             else
             {
-                // TODO: 这里用 Resources.Load 作为合理默认；接入项目后可改为走框架 IResourceManager 异步加载，
-                //       由上层加载好 VideoClip 后再注入本 Helper，以统一资源管线与热更。
                 VideoClip clip = Resources.Load<VideoClip>(source);
                 if (clip == null)
                 {
@@ -132,14 +157,44 @@ namespace EjoyFramework.Core.Unity
             m_Player.Prepare();
         }
 
+        private void OnScopeClosing()
+        {
+            if (m_ClipScope == null) return;
+            Stop();
+            RaiseError("Video resource scope released.");
+        }
+
+        private void OnClipLoaded(IAssetLoadHandle handle)
+        {
+            if (!ReferenceEquals(handle, m_Load)) return;
+            m_Load = null;
+            handle.Completed -= OnClipLoaded;
+            if (handle.Status != LoadAssetStatus.Done || !(handle.Asset is VideoClip clip) || clip == null)
+            {
+                Stop();
+                RaiseError(handle.ErrorMessage ?? "VideoClip unavailable: " + handle.AssetName);
+                return;
+            }
+            m_Player.source = VideoSource.VideoClip;
+            m_Player.clip = clip;
+            m_Player.Prepare();
+        }
+
         public void Stop()
         {
+            m_Generation++;
+            m_Started = false;
+            m_Paused = false;
+            var scope = m_ClipScope;
+            m_ClipScope = null;
+            if (m_Load != null) m_Load.Completed -= OnClipLoaded;
+            m_Load = null;
             if (m_Player != null)
             {
                 m_Player.Stop();
+                m_Player.clip = null;
             }
-            m_Started = false;
-            m_Paused = false;
+            scope?.Dispose();
         }
 
         public void Pause()
@@ -158,7 +213,7 @@ namespace EjoyFramework.Core.Unity
             {
                 return;
             }
-            m_Player.Play();
+            if (m_Player.isPrepared) m_Player.Play();
             m_Paused = false;
         }
 
@@ -172,6 +227,9 @@ namespace EjoyFramework.Core.Unity
         /// </summary>
         public void Dispose()
         {
+            if (m_Disposed) return;
+            m_Disposed = true;
+            Stop();
             if (m_Player != null)
             {
                 m_Player.prepareCompleted -= OnPrepareCompleted;
@@ -190,7 +248,10 @@ namespace EjoyFramework.Core.Unity
 
         private void OnPrepareCompleted(VideoPlayer source)
         {
+            if (!m_Started || m_Load != null) return;
+            int generation = m_Generation;
             RaisePrepared();
+            if (generation != m_Generation) return;
             // 仅在仍处于"已发起且未暂停"时才真正开始，避免准备期间被 Stop/Pause 的竞态。
             if (m_Started && !m_Paused)
             {
@@ -201,17 +262,18 @@ namespace EjoyFramework.Core.Unity
         private void OnLoopPointReached(VideoPlayer source)
         {
             // 循环态由 VideoPlayer 自行回卷，不向上透出完成。
-            if (m_Loop)
+            if (!m_Started || m_Load != null || m_Loop)
             {
                 return;
             }
-            m_Started = false;
+            Stop();
             RaiseCompleted();
         }
 
         private void OnErrorReceived(VideoPlayer source, string message)
         {
-            m_Started = false;
+            if (!m_Started || m_Load != null) return;
+            Stop();
             RaiseError(string.IsNullOrEmpty(message) ? "Unknown VideoPlayer error." : message);
         }
 

@@ -95,7 +95,7 @@ namespace EjoyFramework.GamePlay.Online
     [Serializable] public sealed class Member { public string playerId, role; }
     [Serializable] public sealed class SaveRevision : ServiceReply { public long version; }
 
-    public sealed class HttpCloudSaveBackend : ICloudSaveBackend
+    public sealed class HttpCloudSaveBackend : IVersionedCloudSaveBackend
     {
         private readonly OnlineSession m_Session;
         internal HttpCloudSaveBackend(OnlineSession session) => m_Session = session;
@@ -117,6 +117,14 @@ namespace EjoyFramework.GamePlay.Online
                 catch (FormatException) { }
             }
             return new OnlineResult<CloudSaveData>(OnlineError.Unavailable);
+        }
+
+        public async Task<OnlineResult<CloudSaveData>> CommitAsync(CloudSaveData data, long expectedVersion,
+            Guid requestId, CancellationToken token = default)
+        {
+            var reply = await SaveAsync(data.Key, data.Data, expectedVersion, requestId, token);
+            if (reply.Error != OnlineError.None) return new OnlineResult<CloudSaveData>(reply.Error);
+            return new OnlineResult<CloudSaveData>(new CloudSaveData(data.Key, data.Data, reply.Value.version, data.TimestampMs));
         }
 
         public async void Upload(CloudSaveData data, Action<bool> onComplete)

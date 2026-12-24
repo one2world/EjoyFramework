@@ -22,14 +22,17 @@ namespace EjoyFramework.Core.Http
     /// POST 等非幂等方法默认不重试，业务确认请求可安全重复时需显式设置
     /// <see cref="HttpRequest.RetryNonIdempotent"/>。
     /// </summary>
-    internal sealed class HttpManager : FrameworkModule, IHttpManager
+    internal sealed class HttpManager : FrameworkModule, IHttpManager, IHttpOperations
     {
         private IHttpClient m_Client;
         private string m_BaseUrl = string.Empty;
         private HttpRetryPolicy m_RetryPolicy = HttpRetryPolicy.Default;
         private readonly Dictionary<string, string> m_DefaultHeaders =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        private readonly List<PendingRetry> m_PendingRetries = new List<PendingRetry>();
+        private readonly List<Operation> m_PendingRetries = new List<Operation>();
+        private readonly Dictionary<long, Operation> m_Active = new Dictionary<long, Operation>();
+        private readonly CallbackScope m_Callbacks = new CallbackScope();
+        private long m_NextId;
 
         public HttpManager()
         {
@@ -47,22 +50,61 @@ namespace EjoyFramework.Core.Http
         public override void Update(float deltaTime, float unscaledDeltaTime)
         {
             float delta = unscaledDeltaTime > 0f ? unscaledDeltaTime : 0f;
+            // Move due requests out first. Callbacks may cancel siblings or replace the client.
+            Operation due = null;
             for (int i = m_PendingRetries.Count - 1; i >= 0; i--)
             {
-                PendingRetry pending = m_PendingRetries[i];
+                var pending = m_PendingRetries[i];
                 pending.RemainingSeconds -= delta;
                 if (pending.RemainingSeconds > 0f) continue;
-
                 m_PendingRetries.RemoveAt(i);
-                SendWithRetry(pending.Request, pending.Attempt, pending.OnComplete);
+                pending.Next = due;
+                due = pending;
+            }
+            while (due != null)
+            {
+                var operation = due;
+                due = due.Next;
+                operation.Next = null;
+                if (m_Active.ContainsKey(operation.Id)) Dispatch(operation);
             }
         }
 
         public override void Shutdown()
         {
-            m_Client = null;
             m_DefaultHeaders.Clear();
+            Bind(null);
+        }
+
+        private void Bind(IHttpClient client)
+        {
+            m_Client = client;
+            m_Callbacks.Invalidate();
             m_PendingRetries.Clear();
+            if (m_Active.Count == 0) return;
+            var retiring = new List<Operation>(m_Active.Values);
+            m_Active.Clear();
+            foreach (var operation in retiring) operation.Cancel("Transport retired");
+        }
+
+        public bool Cancel(long id)
+        {
+            Framework.EnsureMainThread(nameof(Cancel));
+            if (!m_Active.TryGetValue(id, out var operation)) return false;
+            m_Active.Remove(id);
+            m_PendingRetries.Remove(operation);
+            operation.Cancel("Cancelled");
+            return true;
+        }
+
+        public void GetPending(List<HttpOperationInfo> results)
+        {
+            Framework.EnsureMainThread(nameof(GetPending));
+            results.Clear();
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            foreach (var op in m_Active.Values)
+                results.Add(new HttpOperationInfo(op.Id, op.Source, op.Attempt,
+                    (now - op.Started) / (double)System.Diagnostics.Stopwatch.Frequency));
         }
 
         public string BaseUrl
@@ -80,7 +122,7 @@ namespace EjoyFramework.Core.Http
         public void SetClient(IHttpClient client)
         {
             Framework.EnsureMainThread(nameof(SetClient));
-            m_Client = client;
+            if (!ReferenceEquals(m_Client, client)) Bind(client);
         }
 
         public void SetDefaultHeader(string key, string value)
@@ -93,20 +135,26 @@ namespace EjoyFramework.Core.Http
 
         public void Send(HttpRequest request, Action<HttpResponse> onComplete)
         {
-            Framework.EnsureMainThread(nameof(Send));
-            if (request == null)
-            {
-                onComplete?.Invoke(HttpResponse.NetworkError("HttpRequest is null."));
-                return;
-            }
-            if (m_Client == null)
-            {
-                onComplete?.Invoke(HttpResponse.NetworkError("No IHttpClient set."));
-                return;
-            }
+            BeginSend(request, onComplete);
+        }
 
-            PrepareRequest(request);
-            SendWithRetry(request, attempt: 0, onComplete);
+        public long BeginSend(HttpRequest request, Action<HttpResponse> onComplete, string source = null)
+        {
+            Framework.EnsureMainThread(nameof(Send));
+            if (request == null || m_Client == null)
+            {
+                onComplete?.Invoke(HttpResponse.NetworkError(request == null ? "HttpRequest is null." : "No IHttpClient set."));
+                return 0;
+            }
+            var operation = new Operation
+            {
+                Id = checked(++m_NextId), Request = request.Snapshot(), Source = source,
+                Started = System.Diagnostics.Stopwatch.GetTimestamp(), OnComplete = onComplete, Policy = m_RetryPolicy
+            };
+            PrepareRequest(operation.Request);
+            m_Active.Add(operation.Id, operation);
+            Dispatch(operation);
+            return operation.Id;
         }
 
         public void Get(string url, Action<HttpResponse> onComplete)
@@ -141,33 +189,23 @@ namespace EjoyFramework.Core.Http
             }
         }
 
-        // attempt: 当前是第几次重试（首发为 0）。
-        private void SendWithRetry(HttpRequest request, int attempt, Action<HttpResponse> onComplete)
+        private void Dispatch(Operation op)
         {
-            m_Client.Send(request, response =>
+            var received = m_Callbacks.Once<HttpResponse>(response =>
             {
+                if (!m_Active.ContainsKey(op.Id)) return;
                 response ??= HttpResponse.NetworkError("IHttpClient returned a null response.");
-
-                if (m_RetryPolicy.ShouldRetry(attempt, response) && CanRetryRequest(request))
+                if (!response.IsCancelled && op.Policy.ShouldRetry(op.Attempt, response) && CanRetryRequest(op.Request))
                 {
-                    int next = attempt + 1;
-                    float delay = m_RetryPolicy.NextDelaySeconds(attempt);
-                    FrameworkLog.Warning(
-                        "HTTP retry {0}/{1} for '{2}' in {3:0.###}s (status={4}, network={5}, timeout={6}).",
-                        next, m_RetryPolicy.MaxRetries, request.Url, delay,
-                        response.StatusCode, response.IsNetworkError, response.IsTimeout);
-                    m_PendingRetries.Add(new PendingRetry
-                    {
-                        Request = request,
-                        Attempt = next,
-                        RemainingSeconds = delay,
-                        OnComplete = onComplete,
-                    });
+                    op.RemainingSeconds = op.Policy.NextDelaySeconds(op.Attempt++);
+                    m_PendingRetries.Add(op);
                     return;
                 }
-
-                onComplete?.Invoke(response);
+                m_Active.Remove(op.Id);
+                op.Finish(response);
             });
+            try { m_Client.Send(op.Request, received); }
+            catch (Exception ex) { received(HttpResponse.NetworkError(ex.Message)); }
         }
 
         private static bool CanRetryRequest(HttpRequest request)
@@ -179,8 +217,22 @@ namespace EjoyFramework.Core.Http
                 || string.Equals(method, HttpMethods.Delete, StringComparison.OrdinalIgnoreCase);
         }
 
-        private sealed class PendingRetry
+        private sealed class Operation
         {
+            public long Id, Started;
+            public string Source;
+            public HttpRetryPolicy Policy;
+            public Operation Next;
+            public void Cancel(string reason) => Finish(new HttpResponse { IsCancelled = true, Error = reason });
+
+            public void Finish(HttpResponse response)
+            {
+                var callback = OnComplete;
+                OnComplete = null;
+                try { callback?.Invoke(response); }
+                catch (Exception ex) { FrameworkLog.Error("HTTP completion handler threw: {0}", ex); }
+            }
+
             public HttpRequest Request;
             public int Attempt;
             public float RemainingSeconds;

@@ -33,6 +33,9 @@ namespace EjoyFramework.Core.Http
         /// <summary>是否为超时。</summary>
         public bool IsTimeout;
 
+        /// <summary>Caller cancellation or transport lifecycle ended before completion.</summary>
+        public bool IsCancelled;
+
         /// <summary>响应头集合（可能为空）。</summary>
         public Dictionary<string, string> Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 

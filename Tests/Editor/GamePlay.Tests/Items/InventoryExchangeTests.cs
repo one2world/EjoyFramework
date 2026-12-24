@@ -173,5 +173,41 @@ namespace EjoyFramework.GamePlay.Tests
             a.Pending(null);
             Assert.That(calls + a.Writes + b.Writes, Is.Zero);
         }
+
+        [Test]
+        public void RecipeRejectsOverflowInsteadOfReducingCost()
+        {
+            Assert.Throws<InvalidOperationException>(() => Recipe.Create("r")
+                .AddInput("a", int.MaxValue).AddInput("a", 1).AddOutput("b", 1).Build());
+        }
+
+        [Test]
+        public void NestedWalletNotificationsStayInCommitOrder()
+        {
+            var bag = new Inventory();
+            var wallet = new Wallet();
+            wallet.Add("gold", 10);
+            var history = new System.Collections.Generic.List<long>();
+            wallet.OnBalanceChanged += (_, __, ___, value) => history.Add(value);
+            bag.OnChanged += _ => wallet.Add("gold", 1);
+            var exchange = new InventoryExchange(bag, wallet);
+            Assert.IsTrue(exchange.TryCommit(null, new[] { new ItemAmount("a", 1) },
+                new[] { new CurrencyDelta("gold", -5) }));
+            CollectionAssert.AreEqual(new long[] { 5, 6 }, history);
+        }
+
+        [Test]
+        public void BrokenObserverDoesNotLoseRewardOrBlockNextListener()
+        {
+            long now = 0;
+            var producer = new ResourceProducer(10, 10, () => now);
+            producer.OnFull += _ => throw new InvalidOperationException("broken UI");
+            int calls = 0;
+            producer.OnFull += _ => calls++;
+            now = 1000;
+            Assert.AreEqual(10, producer.Collect());
+            Assert.AreEqual(0, producer.Collect());
+            Assert.AreEqual(1, calls);
+        }
     }
 }

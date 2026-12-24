@@ -95,6 +95,7 @@ namespace EjoyFramework.Core.Resource
         private Task<IDisposable> m_Pin;
         private TaskCompletionSource<bool> m_Release;
         private readonly Action m_OnReleased;
+        private Action m_BeforeRelease;
 
         private sealed class Entry
         {
@@ -151,6 +152,14 @@ namespace EjoyFramework.Core.Resource
         {
             EnsureOpen();
             return new ResourceScope(m_Resources, name, this);
+        }
+
+        /// <summary>Detach the consumer before its borrowed assets are unloaded, including parent teardown.</summary>
+        public ResourceScope CreateChild(string name, Action beforeRelease)
+        {
+            var child = CreateChild(name);
+            child.m_BeforeRelease = beforeRelease;
+            return child;
         }
 
         public IAssetLoadHandle LoadAsset(string name, Type type = null, int priority = 0)
@@ -282,6 +291,10 @@ namespace EjoyFramework.Core.Resource
             Framework.EnsureMainThread(nameof(ReleaseAsync));
             if (m_Release != null) return m_Release.Task;
             m_Release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var detach = m_BeforeRelease;
+            m_BeforeRelease = null;
+            try { detach?.Invoke(); }
+            catch (Exception ex) { FrameworkLog.Error("Resource scope detach failed: {0}", ex); }
             _ = DrainAsync();
             return m_Release.Task;
         }

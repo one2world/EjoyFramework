@@ -17,6 +17,7 @@ internal record GuildRecord(string Name, GuildMember[] Members);
 internal sealed partial class OnlineState
 {
     public RecordMap<Dictionary<string, CloudSaveData>> Saves { get; init; } = new();
+    public RecordMap<Guid> BoardRevisions { get; init; } = new();
     public RecordMap<Dictionary<string, long>> Boards { get; init; } = new();
     public RecordMap<Dictionary<string, Letter>> Letters { get; init; } = new();
     public RecordMap<GuildRecord> Guilds { get; init; } = new();
@@ -26,6 +27,7 @@ internal sealed partial class OnlineState
 
 internal sealed partial class LiveOperations(OnlineState state, HashSet<string> players)
 {
+    private static readonly RankingSnapshots Rankings = new(500_000);
     private static readonly object Conflict = new { error = "Conflict" };
     private static readonly object Missing = new { error = "NotFound" };
     private static readonly object Forbidden = new { error = "Forbidden" };
@@ -45,9 +47,13 @@ internal sealed partial class LiveOperations(OnlineState state, HashSet<string> 
                     return Missing;
                 return new { error = "None", save };
             case "Leaderboard":
-                if (!state.Boards.TryGetValue(command.Key, out var scores)) return Missing;
-                var rows = Ranking.Rank(scores.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => (x.Key, x.Key, x.Value)));
-                return new { error = "None", rows = rows.Skip(Math.Max(0, command.Offset)).Take(Math.Clamp(command.Limit, 1, 100)).ToArray() };
+                var revision = state.BoardRevisions.GetValueOrDefault(command.Key);
+                if (!Rankings.TryRead(revision, out var rows))
+                {
+                    if (!state.Boards.TryGetValue(command.Key, out var scores)) return Missing;
+                    rows = Rankings.Build(revision, scores);
+                }
+                return new { error = "None", rows = RankingSnapshots.Page(rows, command.Offset, command.Limit) };
             case "Config":
                 return ReadConfig(actor, command.Key);
             case "Progress":
@@ -59,7 +65,7 @@ internal sealed partial class LiveOperations(OnlineState state, HashSet<string> 
                 return new { error = "None", status = calendar.GetStatus(command.Key), schedule };
             case "Mail":
                 return new { error = "None", mail = state.Letters.GetValueOrDefault(actor)?.Values
-                    .Where(m => m.End == 0 || m.End > Now).OrderByDescending(m => m.Sent)
+                    .Where(m => !MailMessage.HasExpired(m.End, Now)).OrderByDescending(m => m.Sent)
                     .Skip(Math.Max(0, command.Offset)).Take(Math.Clamp(command.Limit, 1, 100)).ToArray() ?? [] };
             case "Guild":
                 if (!state.Guilds.TryGetValue(command.Key, out var record)) return Missing;
@@ -90,7 +96,12 @@ internal sealed partial class LiveOperations(OnlineState state, HashSet<string> 
                 if (!state.Known(players, command.Target)) return Missing;
                 if (!state.Boards.TryGetValue(command.Key, out var board))
                     state.Boards[command.Key] = board = new();
-                board[command.Target] = Math.Max(board.GetValueOrDefault(command.Target, long.MinValue), command.Score);
+                if (!board.TryGetValue(command.Target, out var previous) || command.Score > previous)
+                {
+                    board[command.Target] = command.Score;
+                    state.BoardRevisions[command.Key] = Guid.NewGuid();
+                }
+                else if (!state.BoardRevisions.ContainsKey(command.Key)) state.BoardRevisions[command.Key] = Guid.NewGuid();
                 return Success;
             case "SetConfig":
             case "Rollback":
@@ -101,7 +112,7 @@ internal sealed partial class LiveOperations(OnlineState state, HashSet<string> 
                 return Success;
             case "Deliver":
                 if (!state.Known(players, command.Target)) return Missing;
-                if ((command.End != 0 && command.End <= Now) || command.Count < 0 ||
+                if ((MailMessage.HasExpired(command.End, Now)) || command.Count < 0 ||
                     (command.Count > 0 && (string.IsNullOrWhiteSpace(command.Item) || command.Item.Length > 96))) return Conflict;
                 if (!state.Letters.TryGetValue(command.Target, out var inbox))
                     state.Letters[command.Target] = inbox = new();
@@ -138,7 +149,7 @@ internal sealed partial class LiveOperations(OnlineState state, HashSet<string> 
                 return letter.Status == MailState.Claimed
                     ? new { error = "None", grantId = letter.Id, attachments = new[] { new MailAttachment(letter.Item, letter.Count) } }
                     : Missing;
-            if (letter.End > 0 && letter.End <= Now) return new { error = "Expired" };
+            if (MailMessage.HasExpired(letter.End, Now)) return new { error = "Expired" };
             var mail = new MailMessage(letter.Id, letter.Title, letter.Body, letter.Sender, letter.Sent, letter.End,
                 letter.Count > 0 ? [new MailAttachment(letter.Item, letter.Count)] : null) { State = letter.Status };
             var box = new Mailbox(() => Now);

@@ -4,6 +4,7 @@
 //------------------------------------------------------------
 
 using System;
+using EjoyFramework.Core;
 
 namespace EjoyFramework.GamePlay.Production
 {
@@ -77,7 +78,12 @@ namespace EjoyFramework.GamePlay.Production
         /// <summary>
         /// 当 <see cref="Pending"/> 首次达到 <see cref="Capacity"/> 时触发（在一次重新计算 Pending 的读取中触发一次）。
         /// </summary>
-        public event Action<ResourceProducer> OnFull;
+        public event Action<ResourceProducer> OnFull
+        {
+            add => m_Subscribers.Add(value);
+            remove => m_Subscribers.Remove(value);
+        }
+        private readonly EventSubscribers<Action<ResourceProducer>> m_Subscribers = new EventSubscribers<Action<ResourceProducer>>();
 
         /// <summary>
         /// 每秒产出速率。
@@ -122,7 +128,7 @@ namespace EjoyFramework.GamePlay.Production
             double pending = Settle(out bool notify);
             m_Carried = 0d;
             m_FullFired = false;
-            if (notify) OnFull?.Invoke(this);
+            if (notify) NotifyFull();
             return pending;
         }
 
@@ -141,7 +147,7 @@ namespace EjoyFramework.GamePlay.Production
             // 先把当前 Pending（已封顶）封存为携带量，再重定基线，最后切换速率。
             m_Carried = Settle(out bool notify);
             m_RatePerSec = ratePerSec;
-            if (notify) OnFull?.Invoke(this);
+            if (notify) NotifyFull();
         }
 
         /// <summary>
@@ -166,7 +172,7 @@ namespace EjoyFramework.GamePlay.Production
             {
                 m_FullFired = false;
             }
-            if (notify) OnFull?.Invoke(this);
+            if (notify) NotifyFull();
         }
 
         private double Settle(out bool notify)
@@ -188,9 +194,18 @@ namespace EjoyFramework.GamePlay.Production
             if (!m_FullFired && m_Capacity > 0 && pending >= m_Capacity)
             {
                 m_FullFired = true;
-                OnFull?.Invoke(this);
+                NotifyFull();
             }
             return pending;
+        }
+
+        private void NotifyFull()
+        {
+            foreach (Action<ResourceProducer> subscriber in m_Subscribers.Snapshot)
+            {
+                try { subscriber(this); }
+                catch (Exception ex) { FrameworkLog.Error("OnFull subscriber threw: {0}", ex); }
+            }
         }
 
         private double Calculate(long now)

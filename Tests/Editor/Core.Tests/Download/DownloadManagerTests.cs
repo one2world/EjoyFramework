@@ -127,15 +127,18 @@ namespace EjoyFramework.Core.Tests.Download
         }
 
         [Test]
-        public void UnityHelper_AppendMode_OnlyEnabledForResume()
+        public void CancelAndReplaceDuringStartOnlyStartsReplacement()
         {
-            MethodInfo method = typeof(UnityWebRequestDownloadAgentHelper).GetMethod(
-                "ShouldAppendToExistingFile",
-                BindingFlags.Static | BindingFlags.NonPublic);
-
-            Assert.IsNotNull(method);
-            Assert.IsFalse((bool)method.Invoke(null, new object[] { 0L }), "新任务必须截断旧的半文件");
-            Assert.IsTrue((bool)method.Invoke(null, new object[] { 1L }), "续传任务必须追加");
+            var manager = NewManager(out var helpers, 1);
+            manager.DownloadStart += args =>
+            {
+                if (args.DownloadUri != "A") return;
+                Assert.IsTrue(manager.RemoveDownload(args.SerialId));
+                manager.AddDownload("B", "b");
+            };
+            manager.AddDownload("A", "a");
+            Assert.AreEqual("B", helpers[0].LastUri);
+            Assert.AreEqual(1, helpers[0].DownloadCallCount);
         }
 
         // ===== 并发上限 / 排队 =====

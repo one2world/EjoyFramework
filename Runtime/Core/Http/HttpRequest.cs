@@ -39,6 +39,15 @@ namespace EjoyFramework.Core.Http
         /// </summary>
         public bool RetryNonIdempotent;
 
+        internal HttpRequest Snapshot()
+        {
+            var copy = (HttpRequest)MemberwiseClone();
+            copy.Headers = Headers == null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(Headers, StringComparer.OrdinalIgnoreCase);
+            copy.Body = (byte[])Body?.Clone();
+            return copy;
+        }
+
         /// <summary>
         /// 设置或覆盖一个请求头。key/value 为空时静默忽略，永不抛异常。
         /// </summary>

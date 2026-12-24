@@ -5,4 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../Online/LiveOps/RankingSnapshots.cs" />
+    <Compile Include="../../Runtime/GamePlay/LiveOps/Leaderboard/Ranking.cs;../../Runtime/GamePlay/LiveOps/Leaderboard/LeaderboardEntry.cs" />
+  </ItemGroup>
 </Project>
