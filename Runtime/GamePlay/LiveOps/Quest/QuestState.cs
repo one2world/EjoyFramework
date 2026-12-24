@@ -159,12 +159,7 @@ namespace EjoyFramework.GamePlay.Quest
         internal int AdvanceObjective(QuestObjective objective, int amount)
         {
             int current = m_Progress[objective.Id];
-            int next = current + amount;
-            if (next > objective.RequiredCount)
-            {
-                next = objective.RequiredCount;
-            }
-
+            int next = current + System.Math.Min(amount, objective.RequiredCount - current);
             m_Progress[objective.Id] = next;
             return next;
         }

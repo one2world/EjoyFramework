@@ -160,7 +160,8 @@ namespace EjoyFramework.GamePlay.Tweening
                 return;
             }
 
-            if (complete)
+            m_IsKilled = true;
+            if (complete && !m_IsComplete)
             {
                 // 快照到终点：消除延迟，按终态应用一次进度，并标记完成。
                 m_RemainingDelaySeconds = 0f;
@@ -169,8 +170,6 @@ namespace EjoyFramework.GamePlay.Tweening
                 InvokeUpdate();
                 MarkComplete();
             }
-
-            m_IsKilled = true;
         }
 
         /// <summary>
@@ -211,48 +210,43 @@ namespace EjoyFramework.GamePlay.Tweening
         /// </summary>
         private bool Advance(float deltaTime)
         {
-            // 瞬时 Tween：直接落到终点。
-            if (m_DurationSeconds <= 0f)
+            // Preserve overshoot. Each crossed boundary is observable by update callbacks.
+            double remaining = deltaTime;
+            do
             {
-                m_ElapsedSeconds = 0f;
-                ApplyProgressForCurrentLoop(1f);
+                float untilEnd = m_DurationSeconds - m_ElapsedSeconds;
+                bool reachedEnd = remaining >= untilEnd;
+                m_ElapsedSeconds = reachedEnd ? m_DurationSeconds : m_ElapsedSeconds + (float)remaining;
+                ApplyProgressForCurrentLoop(m_DurationSeconds <= 0f ? 1f : m_ElapsedSeconds / m_DurationSeconds);
+                if (m_IsKilled) return true;
                 InvokeUpdate();
-                return HandleLoopBoundary();
-            }
+                if (m_IsKilled || m_IsComplete) return true;
+                if (!reachedEnd) return false;
+                if (HandleLoopBoundary()) return true;
 
-            m_ElapsedSeconds += deltaTime;
-
-            bool reachedEnd = m_ElapsedSeconds >= m_DurationSeconds;
-            if (reachedEnd)
-            {
-                m_ElapsedSeconds = m_DurationSeconds;
-            }
-
-            float t = m_ElapsedSeconds / m_DurationSeconds;
-            if (t < 0f)
-            {
-                t = 0f;
-            }
-            else if (t > 1f)
-            {
-                t = 1f;
-            }
-
-            ApplyProgressForCurrentLoop(t);
-            InvokeUpdate();
-
-            if (reachedEnd)
-            {
-                return HandleLoopBoundary();
-            }
-
-            return false;
+                // Instant infinite loops advance once per tick. Avoid spinning below double precision.
+                if (m_DurationSeconds <= 0f)
+                {
+                    if (m_Loops < 0) return false;
+                    continue;
+                }
+                double next = remaining - untilEnd;
+                if (next >= remaining || next <= 0) return false;
+                remaining = next;
+            } while (true);
         }
 
-        /// <summary>
-        /// 到达单次循环终点后的处理：递增循环计数；若仍需循环则重置进度（Yoyo 反向），
-        /// 否则标记完成并触发回调。返回 true 表示整体已结束。
-        /// </summary>
+        internal float TimelineDurationSeconds
+        {
+            get
+            {
+                float total = m_DelaySeconds + m_DurationSeconds * m_Loops;
+                if (m_Loops < 0 || float.IsInfinity(total) || float.IsNaN(total))
+                    throw new InvalidOperationException("Sequence children require a finite duration.");
+                return total;
+            }
+        }
+
         private bool HandleLoopBoundary()
         {
             m_LoopsDone++;
@@ -352,6 +346,7 @@ namespace EjoyFramework.GamePlay.Tweening
             m_Reversed = false;
             m_IsComplete = false;
             m_CompleteFired = false;
+            OnLoopRestart();
         }
 
         [System.Obsolete("Use ElapsedSeconds.")]

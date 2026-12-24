@@ -1,5 +1,7 @@
 # EjoyFramework
 
+[模块审查与升级指南](docs/ModuleReview.md) 汇总购买、制作、产出、数值边界、补间、资源取消和预测恢复的行为变化与回归入口。
+
 [服务端工作区](Server~/README.md) 统一构建在线服务、独立 HTTP/HTTPS 资源服务、运维工具和压测程序。
 
 [部署与升级](docs/OnlineDeployment.md) 包含 SQLite、PostgreSQL、账号、资产、LAN 房主、对局恢复和运营工具。旧项目升级前请核对邮件入账规则。

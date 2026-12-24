@@ -108,12 +108,12 @@ namespace EjoyFramework.GamePlay.Achievements
         {
             get
             {
-                int sum = 0;
+                long sum = 0;
                 for (int i = 0; i < m_Order.Count; i++)
                 {
                     if (m_Order[i].IsUnlocked) sum += m_Order[i].Definition.Points;
                 }
-                return sum;
+                return (int)Math.Min(int.MaxValue, sum);
             }
         }
 
@@ -132,8 +132,7 @@ namespace EjoyFramework.GamePlay.Achievements
             }
 
             int target = state.Definition.TargetCount;
-            int next = state.CurrentCount + amount;
-            state.CurrentCount = next > target ? target : next;
+            state.CurrentCount += Math.Min(amount, target - state.CurrentCount);
             OnProgress?.Invoke(this, state);
 
             if (state.CurrentCount >= target)

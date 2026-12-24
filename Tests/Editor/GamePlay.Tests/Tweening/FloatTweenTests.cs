@@ -202,5 +202,43 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
             // InQuad(0.5) = 0.25 -> 值 = 2.5。
             Assert.AreEqual(2.5f, tween.Value, Delta);
         }
+
+        [Test]
+        public void LargeFramePreservesOvershootAndYoyoDirection()
+        {
+            var tween = new FloatTween(0, 1, 1);
+            tween.SetLoops(2, LoopType.Yoyo).Tick(1.25f);
+            Assert.AreEqual(0.75f, tween.Value, Delta);
+            Assert.IsTrue(tween.Tick(0.85f));
+            Assert.AreEqual(0, tween.Value, Delta);
+            Assert.IsTrue(new FloatTween(0, 1, 1).SetLoops(2).Tick(2.1f));
+        }
+
+        [Test]
+        public void NestedSequenceAccountsForDelayLoopsAndRestart()
+        {
+            int calls = 0;
+            var child = new FloatTween(0, 1, 1).SetDelay(0.5f).SetLoops(2);
+            var inner = new Sequence().Append(child).AppendCallback(() => calls++);
+            var outer = new Sequence().Append(inner).SetLoops(2);
+            Assert.IsFalse(outer.Tick(2.25f));
+            Assert.AreEqual(0, calls);
+            Assert.IsTrue(outer.Tick(2.75f));
+            Assert.AreEqual(2, calls);
+        }
+
+        [Test]
+        public void InstantInfiniteAndReentrantKillStopAtOneUpdate()
+        {
+            int updates = 0;
+            var instant = new FloatTween(0, 1, 0).SetLoops(-1).OnUpdate(() => updates++);
+            Assert.IsFalse(instant.Tick(3));
+            Assert.AreEqual(1, updates);
+            Assert.Throws<System.InvalidOperationException>(() => new Sequence().Join(instant));
+            var tween = new FloatTween(0, 1, 1).SetLoops(-1);
+            tween.OnUpdate(() => { updates++; tween.Kill(); });
+            Assert.IsTrue(tween.Tick(50));
+            Assert.AreEqual(2, updates);
+        }
     }
 }

@@ -37,4 +37,12 @@ namespace EjoyFramework.GamePlay.Crafting
         /// <param name="count">要增加的数量。</param>
         void Add(string itemId, int count);
     }
+
+    /// <summary>Complete batch contract for stores with limited capacity, external writers or fallible delivery.
+    /// A failed exchange must leave all inputs and outputs unchanged.</summary>
+    public interface ITransactionalItemSource : IItemSource
+    {
+        bool CanExchange(Recipe recipe);
+        bool TryExchange(Recipe recipe);
+    }
 }

@@ -69,7 +69,8 @@ namespace EjoyFramework.GamePlay.Tweening
             }
 
             float start = m_CursorSeconds;
-            float dur = tween.DurationSeconds;
+            if (tween is Sequence child && child.Contains(this)) throw new ArgumentException("Circular sequence.", nameof(tween));
+            float dur = tween.TimelineDurationSeconds;
             AddEntry(new Entry { StartTimeSeconds = start, DurationSeconds = dur, Tween = tween });
 
             m_LastAppendStartSeconds = start;
@@ -94,7 +95,8 @@ namespace EjoyFramework.GamePlay.Tweening
             }
 
             float start = m_HasAppended ? m_LastAppendStartSeconds : 0f;
-            float dur = tween.DurationSeconds;
+            if (tween is Sequence child && child.Contains(this)) throw new ArgumentException("Circular sequence.", nameof(tween));
+            float dur = tween.TimelineDurationSeconds;
             AddEntry(new Entry { StartTimeSeconds = start, DurationSeconds = dur, Tween = tween });
 
             float end = start + dur;
@@ -243,6 +245,14 @@ namespace EjoyFramework.GamePlay.Tweening
             }
 
             m_LocalTimeSeconds = targetLocalTimeSeconds;
+        }
+
+        private bool Contains(Sequence sequence)
+        {
+            if (ReferenceEquals(this, sequence)) return true;
+            foreach (var entry in m_Entries)
+                if (entry.Tween is Sequence child && child.Contains(sequence)) return true;
+            return false;
         }
 
         private void AddEntry(Entry entry)

@@ -4,6 +4,8 @@
 //------------------------------------------------------------
 
 using System;
+using System.Threading;
+using EjoyFramework.Core.Unity;
 using NUnit.Framework;
 using EjoyFramework.Core.Resource;
 
@@ -21,7 +23,7 @@ namespace EjoyFramework.Tests
             public int LoadedBundleCount => 0;
             public int LoadedAssetCount => 0;
             public int LoadingTaskCount => 0;
-            public int UnloadCalls;
+            public int UnloadCalls, UnloadThread;
 
             private LoadAssetCallbacks m_PendingCallbacks;
             private string m_PendingName;
@@ -38,7 +40,7 @@ namespace EjoyFramework.Tests
             }
             public void LoadSceneAsync(string n, int p, Action<float> oP, Action<string> oS, Action<string, string> oF, object ud) { }
             public void UnloadSceneAsync(string n, Action<string> oS, Action<string, string> oF, object ud) { }
-            public void UnloadAsset(object asset) { UnloadCalls++; }
+            public void UnloadAsset(object asset) { UnloadCalls++; UnloadThread = Thread.CurrentThread.ManagedThreadId; }
             public void UnloadUnusedAssets(bool gc) { }
             public void Shutdown() { }
 
@@ -192,5 +194,54 @@ namespace EjoyFramework.Tests
             Assert.AreEqual(LoadAssetStatus.Failed, h.Status);
             Assert.AreEqual(LoadResourceStatus.NotReady, h.FailureStatus);
         }
+
+#if UNITY_2023_1_OR_NEWER
+        private sealed class OwnerContext : SynchronizationContext
+        {
+            public Action Drain;
+            public override void Post(SendOrPostCallback callback, object state) => Drain += () => callback(state);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void WorkerCancellationCompetesOnLoaderThread(bool completeFirst)
+        {
+            var previous = SynchronizationContext.Current;
+            var context = new OwnerContext();
+            using var token = new CancellationTokenSource();
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+                int owner = Thread.CurrentThread.ManagedThreadId;
+                var (manager, loader) = NewManager();
+                var handle = manager.LoadAssetWithHandle("ui/main");
+                int completedOn = 0;
+                handle.Completed += _ => completedOn = Thread.CurrentThread.ManagedThreadId;
+                var pending = handle.ToAwaitable(token.Token).GetAwaiter();
+                var worker = new Thread(() => token.Cancel());
+                worker.Start();
+                Assert.IsTrue(worker.Join(3000));
+                Assert.IsFalse(handle.IsDone);
+                var asset = new object();
+                if (completeFirst) loader.FlushSuccess(asset);
+                context.Drain();
+                Assert.AreEqual(owner, completedOn);
+                Assert.IsTrue(pending.IsCompleted);
+                if (completeFirst)
+                {
+                    Assert.AreSame(asset, pending.GetResult());
+                    Assert.AreEqual(0, loader.UnloadCalls);
+                }
+                else
+                {
+                    Assert.Catch<OperationCanceledException>(() => pending.GetResult());
+                    loader.FlushSuccess(asset);
+                    Assert.AreEqual(1, loader.UnloadCalls);
+                    Assert.AreEqual(owner, loader.UnloadThread);
+                }
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        }
+#endif
     }
 }

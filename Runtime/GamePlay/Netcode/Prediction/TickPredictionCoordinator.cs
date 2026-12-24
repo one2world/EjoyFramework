@@ -5,6 +5,7 @@ using EjoyFramework.Core.Ecs;
 
 namespace EjoyFramework.GamePlay.Netcode.Prediction
 {
+    public enum InputSendStatus { Empty, Ready, HistoryGap }
     public enum PredictionCorrectionOutcome { Matched, Corrected, IgnoredOld, WrongEpoch, ResyncRequired }
     public enum PredictionResyncReason { None, AuthorityAhead, HistoryUnavailable, ReplayBudget, IncompleteSnapshot, DependencyUnavailable }
     public readonly struct PredictionCorrectionResult
@@ -125,6 +126,43 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         { Configure(); loop.Add(EcsPhase.TickResolve, system, order, replayable: false); hasForwardEffects = true; }
         private void Configure() { Idle(); if (started) throw new InvalidOperationException("Prediction configuration is sealed."); }
 
+        private ulong recoverySequence;
+
+        /// <summary>Capture before issuing an asynchronous baseline request. New requests,
+        /// accepted authority frames and explicit resets supersede outstanding requests.</summary>
+        public RecoveryRequest BeginRecovery(ulong expectedEpoch)
+        {
+            Idle(allowFault: true);
+            if (expectedEpoch == 0) throw new ArgumentOutOfRangeException(nameof(expectedEpoch));
+            return new RecoveryRequest(this, checked(++recoverySequence), expectedEpoch);
+        }
+
+        public readonly struct RecoveryRequest
+        {
+            private readonly TickPredictionCoordinator<TCommand, TState> owner;
+            private readonly ulong sequence, epoch;
+
+            internal RecoveryRequest(TickPredictionCoordinator<TCommand, TState> owner, ulong sequence, ulong epoch)
+            {
+                this.owner = owner;
+                this.sequence = sequence;
+                this.epoch = epoch;
+            }
+
+            public bool IsCurrent => owner != null && !owner.disposed && sequence == owner.recoverySequence;
+
+            internal bool Accepts(TickPredictionCoordinator<TCommand, TState> host, ulong session, uint tick)
+                => IsCurrent && owner == host && epoch == session &&
+                   (!host.started || host.epoch != session || tick >= host.lastAuthorityTick);
+        }
+
+        public bool TryReset(RecoveryRequest request, ulong sessionEpoch, uint tick, in TState state)
+        {
+            if (!request.Accepts(this, sessionEpoch, tick)) return false;
+            Reset(sessionEpoch, tick, state);
+            return true;
+        }
+
         /// <summary>
         /// Explicit full-state resync/lifecycle admission, not an implicit fallback to a nearby tick.
         /// Clears inputs/history and clock fraction. Caller must restore any external native state not
@@ -156,6 +194,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
                 LastMismatchEntity = default;
                 LastMismatchComponent = null;
                 LastReplayMs = 0;
+                recoverySequence++;
                 epoch = sessionEpoch; lastAuthorityTick = lastAcknowledgedTick = tick; started = true; faulted = false;
             }
             catch { faulted = true; throw; }
@@ -200,16 +239,22 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         /// <summary>All new commands plus a bounded redundant tail, clipped to retained/unacknowledged input.
         /// A catch-up batch must not skip its early new commands merely because the current head advanced.</summary>
         public bool TryGetSendRange(uint lastSentTick, int redundancyTicks, out uint first, out uint last)
+            => GetSendRange(lastSentTick, redundancyTicks, out first, out last) == InputSendStatus.Ready;
+
+        /// <summary>On HistoryGap the retained range is diagnostic only. Recover before sending.</summary>
+        public InputSendStatus GetSendRange(uint lastSentTick, int redundancyTicks, out uint first, out uint last)
         {
             Check(); Scope(); first = last = 0;
             if (!started || lastSentTick > clock.Tick || redundancyTicks < 0 || redundancyTicks > 4096)
                 throw new ArgumentOutOfRangeException();
-            if (inputs.IsEmpty) return false;
+            if (inputs.IsEmpty) return InputSendStatus.Empty;
             ulong candidate = (ulong)lastSentTick + 1 - Math.Min((ulong)lastSentTick, (ulong)redundancyTicks);
             candidate = Math.Max(candidate, (ulong)lastAcknowledgedTick + 1);
             candidate = Math.Max(candidate, unchecked((uint)inputs.HeadSequence));
-            if (candidate > clock.Tick) return false;
-            first = (uint)candidate; last = clock.Tick; return true;
+            if (candidate > clock.Tick) return InputSendStatus.Empty;
+            first = (uint)candidate; last = clock.Tick;
+            return candidate > (ulong)Math.Max(lastSentTick, lastAcknowledgedTick) + 1
+                ? InputSendStatus.HistoryGap : InputSendStatus.Ready;
         }
         public bool TryGetPrediction(uint tick, out TState state)
         { Check(); if (!started) { state = default; return false; } return predictions.TryGet(in predictionBinding, tick, out state); }
@@ -217,7 +262,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         /// <summary>
         /// Ignores old/duplicate snapshots and rejects other epochs without mutation. Ack is the
         /// highest resolved input tick represented by this snapshot (never a transport ACK), <= its
-        /// state tick and monotonic. Missing exact input/state history returns ResyncRequired without
+        /// state tick and monotonic. Missing state history or required replay inputs return ResyncRequired without
         /// changing state/clock/history/ack. No current input substitutes for a missing historical tick.
         /// Once mutation begins, exceptions fault the coordinator; explicit Reset is then mandatory.
         /// </summary>
@@ -240,13 +285,6 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
             if (tracks != null)
                 foreach (var track in tracks)
                     if (!track.Contains(tick)) return Resync(PredictionResyncReason.HistoryUnavailable);
-            if (clock.Tick - tick > replayBudget) return Resync(PredictionResyncReason.ReplayBudget);
-            for (uint t = tick; t < clock.Tick;)
-            {
-                if (!inputs.ContainsSequence(unchecked((int)++t))) return Resync(PredictionResyncReason.HistoryUnavailable);
-                if (!HistoryAvailable(t)) return Resync(PredictionResyncReason.DependencyUnavailable);
-            }
-            loop.ValidateReplay(tick, clock.Tick, replayBudget);
             busy = true;
             try
             {
@@ -256,6 +294,16 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
                 if (matched && tracks != null)
                     foreach (var track in tracks)
                         if (!track.Matches(tick)) { mismatch = track; matched = false; break; }
+                if (!matched)
+                {
+                    if (clock.Tick - tick > replayBudget) return Resync(PredictionResyncReason.ReplayBudget);
+                    for (uint t = tick; t < clock.Tick;)
+                    {
+                        if (!inputs.ContainsSequence(unchecked((int)++t))) return Resync(PredictionResyncReason.HistoryUnavailable);
+                        if (!HistoryAvailable(t)) return Resync(PredictionResyncReason.DependencyUnavailable);
+                    }
+                }
+                loop.ValidateReplay(matched ? clock.Tick : tick, clock.Tick, replayBudget);
                 if (!matched && replayLimitMs > 0 && (clock.Tick - tick) * estimatedTickMs > replayLimitMs)
                     return Resync(PredictionResyncReason.ReplayBudget);
                 Require(authority.TrySet(in authorityBinding, tick, in state));
@@ -282,6 +330,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
                     ReplayTicks += replayed; Corrections++;
                 }
                 else Matches++;
+                recoverySequence++;
                 lastAuthorityTick = tick; lastAcknowledgedTick = acknowledgedTick;
                 inputs.DiscardBefore(unchecked((int)(acknowledgedTick + 1)));
                 return new PredictionCorrectionResult(matched ? PredictionCorrectionOutcome.Matched : PredictionCorrectionOutcome.Corrected,

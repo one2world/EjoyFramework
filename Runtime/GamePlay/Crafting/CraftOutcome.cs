@@ -29,5 +29,8 @@ namespace EjoyFramework.GamePlay.Crafting
         /// 工作台不匹配：配方要求特定工作台，但当前工作台不符。
         /// </summary>
         WrongStation,
+
+        /// <summary>The store rejected the batch, for example due to output capacity.</summary>
+        ExchangeRejected,
     }
 }

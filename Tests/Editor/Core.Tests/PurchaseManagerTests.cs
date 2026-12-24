@@ -27,6 +27,8 @@ namespace EjoyFramework.Tests
             public string NextReceipt = "fake-receipt";
             public string LastPurchasedId;
             public int PurchaseCalls;
+            public bool Deferred;
+            public Action<PurchaseResult> Pending;
             public bool RestoreResult = true;
 
             public bool IsInitialized { get { return Initialized; } }
@@ -40,6 +42,7 @@ namespace EjoyFramework.Tests
             public void Purchase(string productId, Action<PurchaseResult> onResult)
             {
                 PurchaseCalls++;
+                if (Deferred) { Pending = onResult; return; }
                 LastPurchasedId = productId;
                 if (onResult != null)
                 {
@@ -81,6 +84,40 @@ namespace EjoyFramework.Tests
                 new PurchaseProduct { ProductId = "gold_100", Type = PurchaseProductType.Consumable, Price = 6m, CurrencyCode = "CNY" },
                 new PurchaseProduct { ProductId = "no_ads", Type = PurchaseProductType.NonConsumable, Price = 12m, CurrencyCode = "CNY" },
             };
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void PendingResultCannotCrossBackendBoundary(bool shutdown)
+        {
+            var pm = new PurchaseManager();
+            var backend = new FakeBackend { Initialized = true, Deferred = true };
+            pm.SetBackend(backend);
+            int calls = 0;
+            pm.Purchase("a", _ => calls++);
+            if (shutdown) pm.Shutdown();
+            else pm.SetBackend(new FakeBackend());
+            backend.Pending(new PurchaseResult { Code = PurchaseResultCode.Success });
+            Assert.That(calls, Is.Zero);
+        }
+
+        [Test]
+        public void ReceiptUsesOriginalValidatorExactlyOnce()
+        {
+            var pm = new PurchaseManager();
+            var backend = new FakeBackend { Initialized = true, Deferred = true };
+            var validator = new FakeValidator { ValidResult = false };
+            pm.SetBackend(backend);
+            pm.SetReceiptValidator(validator);
+            int calls = 0;
+            PurchaseResult result = default;
+            pm.Purchase("a", value => { calls++; result = value; });
+            pm.SetReceiptValidator(null);
+            backend.Pending(new PurchaseResult { Code = PurchaseResultCode.Success });
+            backend.Pending(new PurchaseResult { Code = PurchaseResultCode.Success });
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(validator.ValidateCalls, Is.EqualTo(1));
+            Assert.That(result.Code, Is.EqualTo(PurchaseResultCode.ReceiptInvalid));
         }
 
         [SetUp]

@@ -39,8 +39,13 @@ namespace EjoyFramework.Core.Unity
             var source = new AwaitableCompletionSource<object>();
             CancellationTokenRegistration registration = default;   // default 上 Dispose 为 no-op
 
+            bool finished = false;
+
             void OnCompleted(IAssetLoadHandle h)
             {
+                if (finished) return;
+                finished = true;
+                handle.Completed -= OnCompleted;
                 registration.Dispose();
                 switch (h.Status)
                 {
@@ -57,19 +62,26 @@ namespace EjoyFramework.Core.Unity
                 }
             }
 
-            if (cancellationToken.CanBeCanceled)
-            {
-                registration = cancellationToken.Register(() =>
-                {
-                    try { handle.Cancel(); }
-                    catch (Exception ex) { FrameworkLog.Warning("IAssetLoadHandle.Cancel on token threw: {0}", ex); }
-                    source.TrySetCanceled();
-                });
-            }
-
-            // 同步完成（如 EditorSimulationLoader）：立即落定，避免错过已触发的 Completed。
+            // Completion and cancellation compete on the handle's owner thread.
             if (handle.IsDone) OnCompleted(handle);
-            else handle.Completed += OnCompleted;
+            else
+            {
+                handle.Completed += OnCompleted;
+                if (!finished && cancellationToken.CanBeCanceled)
+                {
+                    registration = cancellationToken.RegisterMainThreadCancellation(() =>
+                    {
+                        if (finished) return;
+                        finished = true;
+                        handle.Completed -= OnCompleted;
+                        registration.Dispose();
+                        try { handle.Cancel(); }
+                        catch (Exception ex) { FrameworkLog.Warning("IAssetLoadHandle.Cancel on token threw: {0}", ex); }
+                        source.TrySetCanceled();
+                    });
+                    if (finished) registration.Dispose(); // already cancelled during Register
+                }
+            }
 
             return source.Awaitable;
         }

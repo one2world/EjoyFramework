@@ -162,7 +162,9 @@ namespace EjoyFramework.GamePlay.Items
             }
         }
 
-        private void RaiseChanged(string currencyId, long oldBalance, long newBalance)
+        internal void CommitBalance(string id, long balance) => m_Balances[id] = balance;
+
+        internal void RaiseChanged(string currencyId, long oldBalance, long newBalance)
         {
             Action<Wallet, string, long, long> handler = OnBalanceChanged;
             if (handler != null)

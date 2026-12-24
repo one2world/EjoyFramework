@@ -117,6 +117,14 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
                 track.Sequence = sequence;
             }
 
+            public bool TryReset(RecoveryRequest request)
+            {
+                if (!request.Accepts(host, session, tick) || !host.pending || host.snapshotSequence != sequence)
+                    return false;
+                Reset();
+                return true;
+            }
+
             public void Reset()
             {
                 Validate();
@@ -144,6 +152,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
         private bool HistoryAvailable(uint tick)
         {
             if (dependencies == null || dependencies.Count == 0) return true;
+            bool wasBusy = busy;
             busy = true;
             try
             {
@@ -151,7 +160,7 @@ namespace EjoyFramework.GamePlay.Netcode.Prediction
                     if (!dependency.Contains(epoch, tick)) return false;
                 return true;
             }
-            finally { busy = false; }
+            finally { busy = wasBusy; }
         }
 
         public abstract class TrackBase

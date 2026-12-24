@@ -1,5 +1,13 @@
 # Fixed-tick prediction coordinator
 
+## 发送缺口和异步恢复
+
+每次发送前调用 `client.GetSendRange(lastSent, redundancy, out first, out last)`。Empty 无可发输入。Ready 时按闭区间发送，传输成功后更新 lastSent。HistoryGap 表示至少一个未发送、未确认的命令已被淘汰，此时区间仅供诊断。旧 TryGetSendRange 对 Empty 和 HistoryGap 均返回 false。
+
+发出完整基线请求时保存 `var request = client.BeginRecovery(expectedEpoch);`。响应回到模拟线程时，使用响应携带的原始 epoch，单实体调用 `client.TryReset(request, epoch, tick, state)`。组模式先检查 request.IsCurrent，避免旧响应占用快照写入器，再 BeginSnapshot、Set 全部成员并调用 `snapshot.TryReset(request)`。更新的请求、已接受的权威帧、显式重置或释放都使旧请求失效。同纪元基线不得早于最后接受的权威帧。连接切换时同步开启新请求或释放旧协调器。epoch 是身份标识，允许显式 Reset 回放旧录像。
+
+Reconcile 先检查纪元、ACK、快照完整性和精确预测状态。状态匹配只推进确认，缺少重放专用样本或预算不足不会触发重同步。失配仍要预检命令、依赖、硬上限与时间预算。
+
 ## 多实体预测回滚接入
 
 适用于服务端权威状态同步。每个客户端按固定 Tick 预测，收到已验证的权威快照后恢复关联状态，再按原始输入重放。客户端无需持有地图中所有实体。代码位于 `EjoyFramework.GamePlay.Netcode.Prediction`，组件实现 `EjoyFramework.Core.Ecs.IPredicted<T>`。
@@ -58,7 +66,7 @@ if (result.Outcome == PredictionCorrectionOutcome.ResyncRequired)
 
 ### P1 · 网络、所有权与表现
 
-1. 每个连接新建 PredictionTiming，向 Observe 提供同一时基的服务端秒数、本地接收时间、RTT 秒数和 0 到 1 的丢包率。按 tickRate 和 ticksPerSnapshot 配置。将结果交给 PlanFrame，按 SampleTick 消费新输入。用 RedundancyTicks 调用 TryGetSendRange，远端插值用 RenderTime。实际发送仍由协议层完成。
+1. 每个连接新建 PredictionTiming，向 Observe 提供同一时基的服务端秒数、本地接收时间、RTT 秒数和 0 到 1 的丢包率。按 tickRate 和 ticksPerSnapshot 配置。将结果交给 PlanFrame，按 SampleTick 消费新输入。用 RedundancyTicks 调用 GetSendRange，远端插值用 RenderTime。实际发送仍由协议层完成。
 2. SetReplayBudget(milliseconds, initialTickMs) 在恢复前估算时间。超过软预算要求重同步。已开始的重放会完整执行，实际超支计入 BudgetOverruns。maxReplayTicks 仍为硬上限。
 3. 将 PredictionOwnership 注册到槽，按权威 Revision、Visible 和 OwnerId 选择本地模拟。业务系统在每个 Tick 通过 CanPredict 判断。接收端先验证名单和版本。跨范围切换用新 epoch 和完整基线，旧输入不能带入。专服仍需独立授权。
 4. 每个表现对象单独使用 PredictionSmoother，在校正前后保存头部状态并调用 Correct，再逐帧 Render。传送及换代时 Clear。表现平滑不写入 World。
@@ -82,7 +90,7 @@ if (result.Outcome == PredictionCorrectionOutcome.ResyncRequired)
 Contract:
 
 - Admit a complete, nonzero-tick authoritative state with explicit `Reset(epoch,tick,state)`. Reconnect must preserve the new epoch; queued old messages remain old. Reset clears all old inputs/history and clock fraction. Session authentication and complete frame/schema validation precede this API.
-- `TryGetSendRange(lastSentTick,redundancyTicks,...)` includes every new command plus the retained, unacknowledged redundant tail. A catch-up batch cannot skip its earliest new commands by selecting only relative to the new prediction head.
+- `TryGetSendRange(lastSentTick,redundancyTicks,...)` succeeds only for Ready and includes every new command plus the retained, unacknowledged redundant tail. A catch-up batch cannot skip its earliest new commands by selecting only relative to the new prediction head.
 - `Predict(command)` records one input and runs exactly one fixed tick. A command is immutable once recorded. Game fields should already be in their wire-quantized form. An independent render cadence cannot change the tick delta.
 - `Reconcile(epoch,tick,ack,state)` validates epoch, monotonic snapshot and resolved-input acknowledgement. A transport receipt is not a simulated input acknowledgement. Old/duplicate frames leave state/ack unchanged; wrong epoch cannot cross into a new history.
 - Before correction, require the exact historical state, every exact input in `(tick,currentTick]`, and a bounded replay range. A gap/eviction/ahead-authority returns ResyncRequired without changing World, clock, histories or ack. There is no nearby-state fallback or substitution of current input for lost input.

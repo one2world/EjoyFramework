@@ -17,6 +17,9 @@ namespace EjoyFramework.GamePlay.CloudSave
     public sealed class CloudSaveManager : FrameworkModule, ICloudSaveManager
     {
         // 默认使用空后端，保证未注入真实后端时 GetModule 取到的实例仍可安全调用（下载恒 null、上传恒失败）。
+        private readonly CallbackScope m_Callbacks = new CallbackScope();
+        private readonly System.Collections.Generic.Dictionary<string, object> m_Requests =
+            new System.Collections.Generic.Dictionary<string, object>(StringComparer.Ordinal);
         private ICloudSaveBackend m_Backend = new NullCloudSaveBackend();
 
         /// <summary>
@@ -43,6 +46,8 @@ namespace EjoyFramework.GamePlay.CloudSave
         /// <param name="backend">后端实现；为 null 时回退为 <see cref="NullCloudSaveBackend"/>。</param>
         public void SetBackend(ICloudSaveBackend backend)
         {
+            m_Callbacks.Invalidate();
+            m_Requests.Clear();
             m_Backend = backend ?? new NullCloudSaveBackend();
         }
 
@@ -92,7 +97,7 @@ namespace EjoyFramework.GamePlay.CloudSave
         {
             OnConflict = null;
             ManualResolver = null;
-            m_Backend = new NullCloudSaveBackend();
+            SetBackend(null);
             DefaultPolicy = ConflictResolution.PreferNewerTimestamp;
         }
 
@@ -217,35 +222,32 @@ namespace EjoyFramework.GamePlay.CloudSave
                 throw new ArgumentNullException(nameof(local));
             }
 
-            m_Backend.Download(local.Key, remote =>
+            var backend = m_Backend;
+            var request = new object();
+            m_Requests[local.Key ?? string.Empty] = request;
+            bool Current() => m_Requests.TryGetValue(local.Key ?? string.Empty, out var active) && active == request;
+            try
             {
-                if (remote == null)
+                backend.Download(local.Key, m_Callbacks.Once<CloudSaveData>(remote =>
                 {
-                    // 远端无数据：本地即胜者，上传后回调。
-                    m_Backend.Upload(local, _ => { });
-                    onResolved?.Invoke(local);
-                    return;
-                }
-
-                if (Differ(local, remote))
-                {
-                    Action<CloudSaveData, CloudSaveData> conflictHandler = OnConflict;
-                    if (conflictHandler != null)
+                    if (!Current()) return;
+                    try
                     {
-                        conflictHandler(local, remote);
+                        if (remote != null && Differ(local, remote)) OnConflict?.Invoke(local, remote);
+                        if (!Current()) return;
+                        var winner = remote == null ? local : ResolveConflict(local, remote, DefaultPolicy, ManualResolver);
+                        if (!Current()) return;
+                        if (remote == null || Differ(winner, remote)) backend.Upload(winner, _ => { });
+                        if (Current()) onResolved?.Invoke(winner);
                     }
-                }
-
-                CloudSaveData winner = ResolveConflict(local, remote, DefaultPolicy, ManualResolver);
-
-                // 仅当胜者不同于远端（即远端需要被更新）时才回写，避免无谓上传。
-                if (Differ(winner, remote))
-                {
-                    m_Backend.Upload(winner, _ => { });
-                }
-
-                onResolved?.Invoke(winner);
-            });
+                    finally { if (Current()) m_Requests.Remove(local.Key ?? string.Empty); }
+                }));
+            }
+            catch
+            {
+                if (Current()) m_Requests.Remove(local.Key ?? string.Empty);
+                throw;
+            }
         }
 
         /// <summary>

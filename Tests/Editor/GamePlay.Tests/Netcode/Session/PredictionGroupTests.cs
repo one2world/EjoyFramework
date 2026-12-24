@@ -291,5 +291,27 @@ namespace EjoyFramework.GamePlay.Tests
             leave.Reconcile();
             Assert.That(world.Get<PredictionOwnership>(projectile).CanPredict(8), Is.False);
         }
+
+        [Test] public void GroupRecoveryRequiresLatestRequestAndWriter()
+        {
+            var old = client.BeginRecovery(1);
+            var current = client.BeginRecovery(1);
+            var stale = Frame(2);
+            var latest = Frame(3, 12);
+            Assert.IsFalse(stale.TryReset(current));
+            Assert.IsFalse(latest.TryReset(old));
+            Assert.IsTrue(latest.TryReset(current));
+            Assert.IsFalse(latest.TryReset(current));
+            Assert.AreEqual(12, client.Current.X);
+        }
+
+        [Test] public void MatchingGroupDoesNotRequireEvictedReplayDependencies()
+        {
+            for (int i = 0; i < 6; i++) Step(0);
+            var request = client.BeginRecovery(1);
+            Assert.AreEqual(PredictionCorrectionOutcome.Matched, Frame(2, 2).Reconcile().Outcome);
+            Assert.IsFalse(request.IsCurrent);
+            Assert.AreEqual(2, client.AcknowledgedTick);
+        }
     }
 }

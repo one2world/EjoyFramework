@@ -200,7 +200,7 @@ namespace EjoyFramework.GamePlay.Quest
                 {
                     changedCount++;
 
-                    if (state.AreAllObjectivesComplete())
+                    if (state.Status == QuestStatus.Active && state.AreAllObjectivesComplete())
                     {
                         state.Status = QuestStatus.Completed;
                         OnQuestCompleted?.Invoke(this, state);

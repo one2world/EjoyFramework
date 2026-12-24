@@ -116,7 +116,8 @@ namespace EjoyFramework.GamePlay.Crafting
                 throw new ArgumentNullException(nameof(source));
             }
 
-            return Evaluate(recipeId, source, station) == CraftOutcome.Success;
+            return Evaluate(recipeId, source, station) == CraftOutcome.Success &&
+                (!(source is ITransactionalItemSource batch) || batch.CanExchange(m_Book.Get(recipeId)));
         }
 
         /// <summary>
@@ -145,14 +146,11 @@ namespace EjoyFramework.GamePlay.Crafting
             // 此处 Evaluate 已确认配方存在；Get 不会返回 null。
             Recipe recipe = m_Book.Get(recipeId);
 
-            // 扣除前再次逐项确认买得起，确保「全有或全无」——绝不在扣到一半时失败。
-            if (!CraftingRules.HasAllInputs(recipe, source))
+            if (source is ITransactionalItemSource batch)
             {
-                return CraftOutcome.MissingIngredients;
+                if (!batch.TryExchange(recipe)) return CraftOutcome.ExchangeRejected;
             }
-
-            ConsumeInputs(recipe, source);
-            AddOutputs(recipe, source);
+            else if (!TryExchangeLegacy(recipe, source)) return CraftOutcome.MissingIngredients;
 
             Action<ICraftingService, Recipe> handler = OnCrafted;
             if (handler != null)
@@ -187,30 +185,31 @@ namespace EjoyFramework.GamePlay.Crafting
             return CraftOutcome.Success;
         }
 
-        /// <summary>
-        /// 扣除配方的全部输入物料。调用前应已确认材料充足。
-        /// </summary>
-        private static void ConsumeInputs(Recipe recipe, IItemSource source)
+        // Original single-thread stores promise infallible Add. Compensate successful debits
+        // if a later Consume rejects. Concurrent or fallible stores must implement the batch API.
+        private static bool TryExchangeLegacy(Recipe recipe, IItemSource source)
         {
-            IReadOnlyList<ItemAmount> inputs = recipe.Inputs;
-            for (int i = 0; i < inputs.Count; i++)
+            var inputs = recipe.Inputs;
+            int consumed = 0;
+            try
             {
-                ItemAmount input = inputs[i];
-                source.Consume(input.ItemId, input.Count);
+                for (; consumed < inputs.Count; consumed++)
+                {
+                    var input = inputs[consumed];
+                    if (!source.Consume(input.ItemId, input.Count)) return false;
+                }
             }
-        }
-
-        /// <summary>
-        /// 增加配方的全部产出物料。
-        /// </summary>
-        private static void AddOutputs(Recipe recipe, IItemSource source)
-        {
-            IReadOnlyList<ItemAmount> outputs = recipe.Outputs;
-            for (int i = 0; i < outputs.Count; i++)
+            finally
             {
-                ItemAmount output = outputs[i];
+                if (consumed < inputs.Count)
+                    for (int i = consumed - 1; i >= 0; i--) source.Add(inputs[i].ItemId, inputs[i].Count);
+            }
+            for (int i = 0; i < recipe.Outputs.Count; i++)
+            {
+                var output = recipe.Outputs[i];
                 source.Add(output.ItemId, output.Count);
             }
+            return true;
         }
     }
 }

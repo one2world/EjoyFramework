@@ -119,10 +119,10 @@ namespace EjoyFramework.GamePlay.Production
         /// <returns>本次领取的量。</returns>
         public double Collect()
         {
-            double pending = ComputePending();
+            double pending = Settle(out bool notify);
             m_Carried = 0d;
-            m_BaselineEpochMs = m_NowProvider();
             m_FullFired = false;
+            if (notify) OnFull?.Invoke(this);
             return pending;
         }
 
@@ -139,9 +139,9 @@ namespace EjoyFramework.GamePlay.Production
             }
 
             // 先把当前 Pending（已封顶）封存为携带量，再重定基线，最后切换速率。
-            m_Carried = ComputePending();
-            m_BaselineEpochMs = m_NowProvider();
+            m_Carried = Settle(out bool notify);
             m_RatePerSec = ratePerSec;
+            if (notify) OnFull?.Invoke(this);
         }
 
         /// <summary>
@@ -157,15 +157,26 @@ namespace EjoyFramework.GamePlay.Production
             }
 
             // 先按旧上限封存当前 Pending，再切换上限；若扩容则给满状态留出继续累积的空间。
-            m_Carried = ComputePending();
-            m_BaselineEpochMs = m_NowProvider();
+            m_Carried = Settle(out bool notify);
             m_Capacity = capacity;
+            m_Carried = Math.Min(m_Carried, capacity);
 
             // 扩容后可能已不再满，允许 OnFull 再次触发。
             if (m_Carried < m_Capacity)
             {
                 m_FullFired = false;
             }
+            if (notify) OnFull?.Invoke(this);
+        }
+
+        private double Settle(out bool notify)
+        {
+            long now = Math.Max(m_BaselineEpochMs, m_NowProvider());
+            double pending = Calculate(now);
+            notify = !m_FullFired && m_Capacity > 0 && pending >= m_Capacity;
+            m_BaselineEpochMs = now;
+            m_FullFired |= notify;
+            return pending;
         }
 
         /// <summary>
@@ -173,35 +184,19 @@ namespace EjoyFramework.GamePlay.Production
         /// </summary>
         private double ComputePending()
         {
-            long now = m_NowProvider();
-            long elapsedMs = now - m_BaselineEpochMs;
-            if (elapsedMs < 0L)
+            double pending = Calculate(m_NowProvider());
+            if (!m_FullFired && m_Capacity > 0 && pending >= m_Capacity)
             {
-                // now 回退（时钟异常）时按 0 处理，避免负累积。
-                elapsedMs = 0L;
+                m_FullFired = true;
+                OnFull?.Invoke(this);
             }
-
-            double accrued = m_Carried + m_RatePerSec * (elapsedMs / 1000d);
-            double pending = accrued;
-            if (pending > m_Capacity)
-            {
-                pending = m_Capacity;
-            }
-
-            if (pending >= m_Capacity && m_Capacity > 0d)
-            {
-                if (!m_FullFired)
-                {
-                    m_FullFired = true;
-                    Action<ResourceProducer> handler = OnFull;
-                    if (handler != null)
-                    {
-                        handler(this);
-                    }
-                }
-            }
-
             return pending;
+        }
+
+        private double Calculate(long now)
+        {
+            double elapsed = Math.Max(0d, (double)now - m_BaselineEpochMs);
+            return Math.Min(m_Capacity, m_Carried + m_RatePerSec * (elapsed / 1000d));
         }
     }
 }

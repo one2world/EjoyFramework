@@ -187,5 +187,43 @@ namespace EjoyFramework.GamePlay.Tests
             var s = new PredictionPresentationOffset(1); Assert.Throws<ArgumentOutOfRangeException>(() => s.Correct(new float[] { float.NaN }, new float[] { 0 }));
             Assert.Throws<ArgumentOutOfRangeException>(() => s.Advance(double.NaN, .1)); var output = new float[1]; s.Apply(new float[] { 2 }, output); Assert.That(output[0], Is.EqualTo(2));
         }
+
+        [Test] public void SendGapIsDifferentFromClippedRedundancy()
+        {
+            Create(4); Steps(6);
+            Assert.AreEqual(InputSendStatus.HistoryGap, client.GetSendRange(1, 0, out uint first, out uint last));
+            Assert.AreEqual(4, first);
+            Assert.AreEqual(7, last);
+            Assert.IsFalse(client.TryGetSendRange(1, 0, out _, out _));
+            Assert.AreEqual(InputSendStatus.Ready, client.GetSendRange(3, 12, out _, out _));
+            Assert.AreEqual(InputSendStatus.Empty, client.GetSendRange(7, 0, out _, out _));
+        }
+
+        [Test] public void MatchingSnapshotAdvancesAckBeyondReplayBudget()
+        {
+            Create(4, 2); Steps(6);
+            Assert.IsTrue(client.TryGetPrediction(4, out var state));
+            var result = client.Reconcile(1, 4, 4, state);
+            Assert.AreEqual(PredictionCorrectionOutcome.Matched, result.Outcome);
+            Assert.AreEqual(0, result.ReplayedTicks);
+            Assert.AreEqual(4, client.AcknowledgedTick);
+            Assert.AreEqual(7, client.Tick);
+        }
+
+        [Test] public void RecoveryRejectsOldConnectionDuplicateAndStaleBaseline()
+        {
+            var old = client.BeginRecovery(7);
+            var current = client.BeginRecovery(8);
+            Assert.IsFalse(client.TryReset(current, 7, 2, default));
+            Assert.IsTrue(client.TryReset(current, 8, 10, new State { Position = 20 }));
+            Assert.IsFalse(client.TryReset(old, 7, 2, default));
+            Assert.IsFalse(client.TryReset(current, 8, 11, default));
+            var retry = client.BeginRecovery(8);
+            Assert.IsFalse(client.TryReset(retry, 8, 9, default));
+            Assert.AreEqual(10, client.Tick);
+            Assert.AreEqual(20, client.Current.Position);
+            client.Reset(7, 2, default);
+            Assert.IsFalse(retry.IsCurrent);
+        }
     }
 }

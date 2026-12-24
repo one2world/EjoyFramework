@@ -4,6 +4,7 @@
 //------------------------------------------------------------
 
 using System;
+using EjoyFramework.GamePlay.Crafting;
 using System.Collections.Generic;
 
 namespace EjoyFramework.GamePlay.Items
@@ -13,7 +14,7 @@ namespace EjoyFramework.GamePlay.Items
     /// 槽位采用“紧凑”表示：<see cref="Slots"/> 仅包含非空槽位，按填充顺序排列，移除后会去除空洞。
     /// 单线程使用，非线程安全。
     /// </summary>
-    public sealed class Inventory
+    public sealed class Inventory : ITransactionalItemSource
     {
         private readonly IItemCatalog m_Catalog;
         private readonly int m_Capacity;
@@ -75,6 +76,9 @@ namespace EjoyFramework.GamePlay.Items
                 return count <= 0 ? 0 : count;
             }
 
+            // GetCount remains an int. Return any excess to the caller before modifying slots.
+            int excess = Math.Max(0, count - (int.MaxValue - GetCount(itemId)));
+            count -= excess;
             int maxStack = GetMaxStack(itemId);
             int remaining = count;
             bool changed = false;
@@ -114,7 +118,7 @@ namespace EjoyFramework.GamePlay.Items
                 RaiseChanged();
             }
 
-            return remaining;
+            return remaining + excess;
         }
 
         /// <summary>
@@ -244,7 +248,25 @@ namespace EjoyFramework.GamePlay.Items
             return m_Capacity > 0 && m_Slots.Count >= m_Capacity;
         }
 
-        private void RaiseChanged()
+        internal IItemCatalog Catalog => m_Catalog;
+        internal void CopySlots(Inventory source)
+        {
+            m_Slots.Clear();
+            m_Slots.AddRange(source.m_Slots);
+        }
+
+        private InventoryExchange m_Exchange;
+        private InventoryExchange Exchange => m_Exchange ??= new InventoryExchange(this);
+        bool IItemSource.Consume(string id, int count) => RemoveItem(id, count);
+        void IItemSource.Add(string id, int count)
+        {
+            if (!Exchange.TryCommit(null, new[] { new ItemAmount(id, count) }))
+                throw new InvalidOperationException("Insufficient inventory capacity.");
+        }
+        bool ITransactionalItemSource.CanExchange(Recipe recipe) => Exchange.CanCommit(recipe.Inputs, recipe.Outputs);
+        bool ITransactionalItemSource.TryExchange(Recipe recipe) => Exchange.TryCommit(recipe.Inputs, recipe.Outputs);
+
+        internal void RaiseChanged()
         {
             Action<Inventory> handler = OnChanged;
             if (handler != null)

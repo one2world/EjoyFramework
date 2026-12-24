@@ -25,6 +25,7 @@ namespace EjoyFramework.Core.Purchase
     {
         private readonly Dictionary<string, PurchaseProduct> m_Products = new Dictionary<string, PurchaseProduct>(StringComparer.Ordinal);
         private readonly List<PurchaseProduct> m_ProductList = new List<PurchaseProduct>();
+        private readonly CallbackScope m_Callbacks = new CallbackScope();
         private IPurchaseBackend m_Backend;
         private IReceiptValidator m_Validator;
 
@@ -41,7 +42,7 @@ namespace EjoyFramework.Core.Purchase
         {
             get
             {
-                IPurchaseBackend backend = m_Backend;
+                var backend = m_Backend;
                 if (backend == null) return false;
                 try { return backend.IsInitialized; }
                 catch (Exception ex) { FrameworkLog.Error("Purchase backend IsInitialized threw: {0}", ex); return false; }
@@ -54,6 +55,7 @@ namespace EjoyFramework.Core.Purchase
         {
             Framework.EnsureMainThread(nameof(SetBackend));
             // 清空后回到 NotInitialized 形态，而非裸 null（避免后续判空分支遗漏导致静默成功）。
+            m_Callbacks.Invalidate();
             m_Backend = backend ?? NullPurchaseBackend.Instance;
         }
 
@@ -90,29 +92,20 @@ namespace EjoyFramework.Core.Purchase
                 }
             }
 
-            IPurchaseBackend backend = m_Backend;
-            try
-            {
-                backend.Initialize(m_ProductList, ok =>
-                {
-                    if (!ok) FrameworkLog.Warning("Purchase backend initialize reported failure.");
-                    if (onInitialized != null)
-                    {
-                        try { onInitialized(ok); }
-                        catch (Exception ex) { FrameworkLog.Error("Purchase onInitialized callback threw: {0}", ex); }
-                    }
-                });
-            }
+            var done = Completion(onInitialized);
+            try { m_Backend.Initialize(m_ProductList, done); }
             catch (Exception ex)
             {
                 FrameworkLog.Error("Purchase backend Initialize threw: {0}", ex);
-                if (onInitialized != null)
-                {
-                    try { onInitialized(false); }
-                    catch (Exception cex) { FrameworkLog.Error("Purchase onInitialized callback threw: {0}", cex); }
-                }
+                done(false);
             }
         }
+
+        private Action<bool> Completion(Action<bool> callback) => m_Callbacks.Once<bool>(value =>
+        {
+            try { callback?.Invoke(value); }
+            catch (Exception ex) { FrameworkLog.Error("Purchase callback threw: {0}", ex); }
+        });
 
         public void Purchase(string productId, Action<PurchaseResult> onResult)
         {
@@ -132,67 +125,52 @@ namespace EjoyFramework.Core.Purchase
                 return;
             }
 
-            IPurchaseBackend backend = m_Backend;
-            try
+            var validator = m_Validator;
+            var finish = m_Callbacks.Once<PurchaseResult>(result => Report(result, onResult));
+            var received = m_Callbacks.Once<PurchaseResult>(result =>
             {
-                backend.Purchase(productId, result => OnBackendPurchaseResult(result, onResult));
-            }
-            catch (Exception ex)
-            {
-                FrameworkLog.Error("Purchase backend Purchase('{0}') threw: {1}", productId, ex);
-                Report(new PurchaseResult { ProductId = productId, Code = PurchaseResultCode.Failed, Error = "Backend exception: " + ex.Message }, onResult);
-            }
-        }
-
-        // 后端购买回调：成功且设置了校验器时插入收据校验，其余直接回报。
-        private void OnBackendPurchaseResult(PurchaseResult result, Action<PurchaseResult> onResult)
-        {
-            IReceiptValidator validator = m_Validator;
-            if (result.Code != PurchaseResultCode.Success || validator == null)
-            {
-                Report(result, onResult);
-                return;
-            }
-
-            try
-            {
-                validator.Validate(result, valid =>
+                if (result.Code != PurchaseResultCode.Success || validator == null)
                 {
-                    if (valid)
+                    finish(result);
+                    return;
+                }
+
+                var validated = m_Callbacks.Once<bool>(valid =>
+                {
+                    if (!valid)
                     {
-                        Report(result, onResult);
+                        result.Code = PurchaseResultCode.ReceiptInvalid;
+                        result.Error = "Receipt validation failed.";
                     }
-                    else
-                    {
-                        FrameworkLog.Warning("Purchase('{0}'): receipt validation failed.", result.ProductId);
-                        PurchaseResult invalid = result;
-                        invalid.Code = PurchaseResultCode.ReceiptInvalid;
-                        invalid.Error = "Receipt validation failed.";
-                        Report(invalid, onResult);
-                    }
+                    finish(result);
                 });
-            }
+                try { validator.Validate(result, validated); }
+                catch (Exception ex)
+                {
+                    FrameworkLog.Error("Receipt validator threw: {0}", ex);
+                    validated(false);
+                }
+            });
+            try { m_Backend.Purchase(productId, received); }
             catch (Exception ex)
             {
-                FrameworkLog.Error("Purchase receipt validator Validate threw: {0}", ex);
-                PurchaseResult invalid = result;
-                invalid.Code = PurchaseResultCode.ReceiptInvalid;
-                invalid.Error = "Receipt validator exception: " + ex.Message;
-                Report(invalid, onResult);
+                FrameworkLog.Error("Purchase backend threw: {0}", ex);
+                received(new PurchaseResult { ProductId = productId, Code = PurchaseResultCode.Failed, Error = "Backend exception: " + ex.Message });
             }
         }
 
         // 统一出口：回调调用方 + 触发 PurchaseCompleted，各自隔离异常。
         private void Report(PurchaseResult result, Action<PurchaseResult> onResult)
         {
+            object binding = m_Callbacks.Binding;
+            Action<PurchaseResult> h = PurchaseCompleted;
             if (onResult != null)
             {
                 try { onResult(result); }
                 catch (Exception ex) { FrameworkLog.Error("Purchase onResult callback threw: {0}", ex); }
             }
 
-            Action<PurchaseResult> h = PurchaseCompleted;
-            if (h != null)
+            if (h != null && binding == m_Callbacks.Binding)
             {
                 try { h(result); }
                 catch (Exception ex) { FrameworkLog.Error("PurchaseCompleted handler threw: {0}", ex); }
@@ -214,26 +192,12 @@ namespace EjoyFramework.Core.Purchase
                 return;
             }
 
-            IPurchaseBackend backend = m_Backend;
-            try
-            {
-                backend.RestorePurchases(ok =>
-                {
-                    if (onDone != null)
-                    {
-                        try { onDone(ok); }
-                        catch (Exception ex) { FrameworkLog.Error("RestorePurchases onDone callback threw: {0}", ex); }
-                    }
-                });
-            }
+            var done = Completion(onDone);
+            try { m_Backend.RestorePurchases(done); }
             catch (Exception ex)
             {
                 FrameworkLog.Error("Purchase backend RestorePurchases threw: {0}", ex);
-                if (onDone != null)
-                {
-                    try { onDone(false); }
-                    catch (Exception cex) { FrameworkLog.Error("RestorePurchases onDone callback threw: {0}", cex); }
-                }
+                done(false);
             }
         }
 
@@ -253,6 +217,7 @@ namespace EjoyFramework.Core.Purchase
 
         public override void Shutdown()
         {
+            m_Callbacks.Invalidate();
             PurchaseCompleted = null;
             m_Backend = NullPurchaseBackend.Instance;
             m_Validator = null;

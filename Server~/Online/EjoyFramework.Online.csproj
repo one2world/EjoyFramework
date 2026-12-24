@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.22" />
     <PackageReference Include="Npgsql" Version="8.0.8" />
     <Compile Include="../../Runtime/GamePlay/Items/*.cs" />
+    <Compile Include="../../Runtime/GamePlay/Crafting/IItemSource.cs;../../Runtime/GamePlay/Crafting/ItemAmount.cs;../../Runtime/GamePlay/Crafting/Recipe.cs" />
     <Compile Include="$(LiveOps)/Quest/*.cs;$(LiveOps)/Achievements/*.cs;$(LiveOps)/Experiments/*.cs" />
     <Compile Include="../../Runtime/Core/Text/StringHash.cs;../../Runtime/Core/Text/StringHashRegistry.cs" />
     <Compile Include="../../Runtime/Core/FrameworkException.cs;../../Runtime/Core/Log/*.cs;../../Runtime/Core/Utility/Utility.Text.cs" />
