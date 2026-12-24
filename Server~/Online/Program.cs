@@ -152,7 +152,7 @@ app.MapPost("/social", async (HttpContext c, SocialCommand command) =>
     }
 });
 app.MapPost("/roster", (HttpContext c, RosterCommand command) =>
-    Run(c, (s, u) => new RosterService(s).Execute(u.Id, command)));
+    Run(c, (s, u) => new RosterService(s, c.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "local").Execute(u.Id, command)));
 app.MapPost("/match", (HttpContext c, MatchCommand command) =>
     Run(c, (s, u) => policy.Accepts(command)
         ? new MatchService(s).Player(u.Id, command, config["LanHosts:" + u.Id])

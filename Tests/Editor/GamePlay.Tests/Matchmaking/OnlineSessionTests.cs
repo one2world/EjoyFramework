@@ -48,6 +48,26 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             }
         }
 
+        [Test]
+        public void Spectator_RemainsSubscribedUntilRemoved()
+        {
+            var feed = new Feed();
+            var room = new Room("group", "test", 1);
+            using var session = new RosterSession(feed, room);
+            session.Connect();
+            var players = new[] { new RoomSlot(0, "b", true) };
+            var spectators = new[] { new RoomSlot(0, "a", false) };
+            feed.Push(new RosterSnapshot(RosterKind.Room, "group", 1, "b", players, spectatorSlots: spectators));
+            Assert.IsTrue(session.IsSynchronized);
+            Assert.IsTrue(room.OnlineSnapshot.IsSpectator("a"));
+            Assert.AreEqual(1, room.PlayerCount);
+            Assert.IsFalse(feed.Handle.Released);
+            feed.Push(new RosterSnapshot(RosterKind.Room, "group", 2, "b", players));
+            Assert.IsTrue(feed.Handle.Released);
+            Assert.Throws<ArgumentException>(() => new RosterSnapshot(RosterKind.Room, "group", 3, "b", players,
+                spectatorSlots: new[] { new RoomSlot(0, "b", false) }));
+        }
+
         private static RosterSnapshot Snapshot(long revision, string owner = "a", string first = "a",
             RosterKind kind = RosterKind.Party, RoomState state = RoomState.Waiting)
             => new RosterSnapshot(kind, "group", revision, owner,

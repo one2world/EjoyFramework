@@ -13,7 +13,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
     public enum OnlineError
     {
         None, NotFound, Full, AlreadyStarted, InvalidCredential, Expired,
-        Forbidden, Timeout, Cancelled, Conflict, Unavailable
+        Forbidden, Timeout, Cancelled, Conflict, Unavailable, RateLimited
     }
 
     public sealed class OnlineResult<T> where T : class
@@ -37,12 +37,19 @@ namespace EjoyFramework.GamePlay.Matchmaking
         public string Name { get; }
         public int PlayerCount { get; }
         public int Capacity { get; }
+        public bool RequiresPassword { get; }
+        public int SpectatorCount { get; }
+        public int SpectatorCapacity { get; }
 
-        public RoomSummary(string id, string name, int playerCount, int capacity)
+        public RoomSummary(string id, string name, int playerCount, int capacity, bool requiresPassword = false,
+            int spectatorCount = 0, int spectatorCapacity = 0)
         {
             Id = id;
             Name = name;
             PlayerCount = playerCount;
+            RequiresPassword = requiresPassword;
+            SpectatorCount = spectatorCount;
+            SpectatorCapacity = spectatorCapacity;
             Capacity = capacity;
         }
     }
@@ -52,16 +59,18 @@ namespace EjoyFramework.GamePlay.Matchmaking
         public int PageSize { get; }
         public string Cursor { get; }
         public int MinimumFreeSlots { get; }
+        public RoomMemberRole Role { get; }
         public IReadOnlyDictionary<string, string> Filters { get; }
 
         public RoomQuery(int pageSize, string cursor = null, int minimumFreeSlots = 1,
-            IReadOnlyDictionary<string, string> filters = null)
+            IReadOnlyDictionary<string, string> filters = null, RoomMemberRole role = RoomMemberRole.Player)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
             if (minimumFreeSlots < 1) throw new ArgumentOutOfRangeException(nameof(minimumFreeSlots));
             PageSize = pageSize;
             Cursor = cursor;
             MinimumFreeSlots = minimumFreeSlots;
+            Role = role;
             Filters = filters;
         }
     }
@@ -83,6 +92,8 @@ namespace EjoyFramework.GamePlay.Matchmaking
         {
             if (query.Filters?.Count > 0 && matches == null)
                 throw new ArgumentException("A filter evaluator is required.", nameof(matches));
+            // The in-memory backend has no spectator admission authority.
+            if (query.Role == RoomMemberRole.Spectator) return new RoomPage(Array.Empty<RoomSummary>());
             var page = new List<RoomSummary>();
             bool seeking = query.Cursor != null;
             foreach (var room in rooms)

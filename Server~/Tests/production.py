@@ -382,3 +382,183 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(json.loads(archive.read_text())["old"]["actor"], "a")
         with self.host() as send:
             self.assertEqual(send("", "Audit", "admin", credential=self.operator)["items"], [])
+
+    def test_room_password_guard(self):
+        pwd = secrets.token_urlsafe(20)
+        with self.host() as a, self.host() as b:
+            operation = str(uuid4())
+            create = lambda password: roster(a, "owner", "Create", "Room", capacity=3, password=password, requestId=operation)
+            group = create(pwd)["snapshot"]
+            self.assertEqual(create(pwd)["snapshot"], group)
+            self.assertEqual(create("different")["error"], "Conflict")
+            params = dict(kind="Room", id=group["id"])
+            listing, = roster(b, "one", "List", "Room")["items"]
+            self.assertTrue(listing["requiresPassword"])
+            self.assertNotIn(pwd, str([listing, group]))
+            for index in range(6):
+                reply = roster([a,b][index%2], "one", "Join", password="wrong", **params)
+                self.assertEqual(reply["error"], "InvalidCredential" if index < 5 else "RateLimited")
+            self.assertEqual(roster(a, "two", "Join", password=pwd, **params)["error"], "None")
+            self.assertEqual(roster(a, "two", "ClearPassword", revision=2, **params)["error"], "Forbidden")
+            self.assertEqual(roster(b, "owner", "SetPassword", revision=2, password="replacement", **params)["error"], "None")
+            self.assertEqual(roster(a, "owner", "ClearPassword", revision=3, **params)["error"], "None")
+            self.assertEqual(roster(b, "one", "Join", **params)["error"], "None")
+        subprocess.run(["dotnet", APP, "export"], cwd=self.folder, check=True,
+                       env=dict(os.environ, EJOY_STATE=self.folder, **self.options))
+        self.assertNotIn(pwd, Path(self.folder, "online.export.json").read_text())
+
+    def test_seat_approval_and_capacity(self):
+        with self.host() as a, self.host() as b:
+            room = roster(a, "owner", "Create", "Room", capacity=2, spectatorCapacity=1,
+                          requireSeatApproval=True)["snapshot"]
+            def call(actor, action, **fields):
+                return roster(a, actor, action, "Room", id=room["id"], **fields)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda pair: roster(pair[0], pair[1], "Join", "Room", id=room["id"],
+                                    role="Spectator")["error"], [(a,"one"),(b,"two")]))
+            self.assertCountEqual(results, ["None", "Full"])
+            watcher = ["one", "two"][results.index("None")]
+            player = ["one", "two"][results.index("Full")]
+            self.assertEqual(call(watcher,"Ready",revision=2)["error"], "Forbidden")
+            self.assertEqual(call(watcher,"Move",revision=2,seat=1)["error"], "Forbidden")
+            request = call(watcher,"RequestSeatChange",revision=2,seat=1)["snapshot"]["seatRequests"][0]
+            self.assertEqual(call(watcher,"ApproveSeatChange",revision=3,seatRequestId=request["id"])["error"],"Forbidden")
+        with self.host() as a:
+            self.assertEqual(call("owner","Sync")["snapshot"]["seatRequests"], [request])
+            self.assertEqual(call("owner","ApproveSeatChange",revision=2,seatRequestId=request["id"])["error"],"Conflict")
+            updated = call("owner","ApproveSeatChange",revision=3,seatRequestId=request["id"])["snapshot"]
+            self.assertEqual(updated["slots"][1]["playerId"],watcher)
+            self.assertFalse(updated["slots"][1]["isReady"])
+            self.assertEqual(call(player,"Join",role="Spectator")["error"],"None")
+            self.assertEqual(call(watcher,"Move",revision=5,seat=0)["error"],"Forbidden")
+            self.assertEqual(call("owner","Leave",revision=5)["error"],"None")
+            self.assertEqual(call(watcher,"Leave",revision=6)["error"],"None")
+            self.assertEqual(call(player,"Sync")["error"],"NotFound")
+
+    def test_custom_match_and_read_only_admission(self):
+        from online import SERVERS
+        with self.host() as send:
+            for node, port in [("east", 7001), ("west", 7002)]:
+                send(node, "Register", "server", host="localhost", port=port, capacity=1, spectatorCapacity=2)
+            room = roster(send, "owner", "Create", "Room", capacity=4, spectatorCapacity=2)["snapshot"]["id"]
+            roster(send, "one", "Join", "Room", id=room, role="Spectator")
+            opts = dict(roomId=room, searchId=str(uuid4()), requireAcceptance=True)
+            self.assertEqual(send("one", "Start", "match", roomRevision=2, **opts)["error"], "Forbidden")
+            self.assertEqual(send("owner", "Start", "match", roomRevision=1, **opts)["error"], "Conflict")
+            self.assertEqual(send("owner", "Start", "match", roomRevision=2, **opts)["status"], "Confirming")
+            self.assertEqual(send("one", "Decline", "match", searchId=opts["searchId"])["error"], "Forbidden")
+            player = send("owner", "Accept", "match", searchId=opts["searchId"])
+            viewer = send("one", "Current", "match")
+            self.assertEqual(viewer["role"], "Spectator")
+            self.assertIsNone(viewer["ticketId"])
+            self.assertNotEqual(viewer["spectatorTicketId"], player["ticketId"])
+            mid = player["matchId"]
+            audience = dict(matchId=mid, playerId="one", connectionId="s", role="Spectator",
+                            spectatorTicketId=viewer["spectatorTicketId"])
+            playing = dict(matchId=mid, playerId="owner", connectionId="p", ticketId=player["ticketId"])
+            self.assertEqual(send("east","Admit","server",matchId=mid,playerId="one",connectionId="s",
+                                  ticketId=viewer["spectatorTicketId"])["error"], "Forbidden")
+            self.assertEqual(send("east","Admit","server",**playing)["status"], "Playing")
+            self.assertFalse(send("east","Admit","server",**audience)["canSubmitInput"])
+            self.assertEqual(send("east","AuthorizeInput","server",**audience)["error"], "Forbidden")
+            self.assertEqual(send("east","AuthorizeInput","server",**playing)["error"], "None")
+            self.assertEqual(send("east","Heartbeat","server")["reserved"], 1)
+            probe = Path(__file__).parent / "RelayProbe/bin/Release/net8.0/RelayProbe.dll"
+            subprocess.run(["dotnet", str(probe)], check=True, timeout=15,
+                           env=dict(os.environ, PROBE_URL=send.url.replace("http:", "ws:")+"/relay/"+mid+"/one",
+                                    PLAYER=ACCOUNTS["one"], SERVER=SERVERS["east"], OUTSIDER=ACCOUNTS["two"], READ_ONLY="1"))
+            send("east", "Checkpoint", "server", matchId=mid, tick=1, payload="ok")
+            self.assertEqual(send("east", "Migrate", "server", matchId=mid,destination="west")["error"], "None")
+            send("west", "RestoreComplete", "server", matchId=mid, tick=1, epoch=1)
+            self.assertEqual(send("west", "Admit", "server", epoch=1, **audience)["error"], "Forbidden")
+            audience["spectatorTicketId"] = send("one", "Current", "match")["spectatorTicketId"]
+            self.assertEqual(send("west", "Admit", "server", epoch=1, **audience)["error"], "None")
+            self.assertEqual(roster(send,"owner","Remove","Room",id=room,revision=2,target="one")["error"], "None")
+            self.assertEqual(send("west","Admit","server",epoch=1,**audience)["error"],"Forbidden")
+            self.assertEqual(send("west","Finish","server",epoch=1,matchId=mid)["error"], "None")
+            self.assertEqual(roster(send,"owner","Sync","Room")["snapshot"]["id"], room)
+
+    def test_spectator_datagram_direction(self):
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as port:
+            port.bind(("127.0.0.1", 0))
+            self.options["EJOY_UDP_PORT"] = str(port.getsockname()[1])
+        with self.host() as send, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as client, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as server:
+            send("east", "Register", "server", host="localhost", port=7010, capacity=1, spectatorCapacity=1)
+            room = roster(send, "owner", "Create", "Room", capacity=1, spectatorCapacity=1)["snapshot"]["id"]
+            roster(send,"one","Join","Room",id=room,role="Spectator")
+            match = send("owner","Start","match",searchId=str(uuid4()),roomId=room,roomRevision=2)
+            options = dict(matchId=match["matchId"], playerId="one")
+            with self.assertRaises(HTTPError) as denied:
+                send("one", "Open", "datagram", **options)
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
+            watcher = send("one", "Current", "match")
+            send("east", "Admit", "server", role="Spectator", connectionId="watch",
+                 spectatorTicketId=watcher["spectatorTicketId"], **options)
+            for name, sock in [("one", client), ("east", server)]:
+                sock.settimeout(2)
+                probe = send(name, "Open", "datagram", **options)
+                sock.connect(("127.0.0.1",probe["port"]))
+                sock.send(bytes.fromhex(probe["probe"]))
+                proof = sock.recv(64).hex().upper()
+                self.assertIsNone(send(name,"Confirm","datagram",proof=proof,**options)["candidate"])
+            server.send(b"snapshot")
+            self.assertEqual(client.recv(64), b"snapshot")
+            server.settimeout(.3)
+            client.send(b"input")
+            with self.assertRaises(socket.timeout):
+                server.recv(64)
+
+    def test_private_room_rotation_and_spectator_listing(self):
+        with self.host() as send:
+            room = roster(send, "owner", "Create", "Room", capacity=1, spectatorCapacity=1,
+                          private=True, password="alpha")["snapshot"]["id"]
+            self.assertFalse(roster(send, "one", "List", "Room", role="Spectator")["items"])
+            self.assertEqual(roster(send, "owner", "SetPassword", "Room", id=room, revision=1,
+                                    password="beta")["error"], "None")
+            def watch(secret):
+                return roster(send, "one", "Join", "Room", id=room, role="Spectator", password=secret)["error"]
+            self.assertEqual(watch("alpha"), "InvalidCredential")
+            self.assertEqual(watch("beta"), "None")
+            self.assertEqual(roster(send, "owner", "TransferOwnership", "Room", id=room, revision=3,
+                                    target="one")["error"], "Forbidden")
+            self.assertEqual(roster(send, "owner", "Remove", "Room", id=room, revision=3, target="one")["error"], "None")
+            roster(send, "owner", "ClearPassword", "Room", id=room, revision=4)
+            self.assertEqual(watch("beta"), "Forbidden")
+            roster(send, "owner", "Leave", "Room", id=room, revision=5)
+            roster(send, "owner", "Create", "Room", capacity=1, spectatorCapacity=2)
+            self.assertFalse(roster(send, "two", "List", "Room")["items"])
+            item, = roster(send, "two", "List", "Room", role="Spectator")["items"]
+            self.assertEqual((item["playerCount"], item["spectatorCount"], item["spectatorCapacity"]), (1,0,2))
+
+    def test_seat_requests_and_match_invalidation(self):
+        with self.host() as send:
+            room = roster(send,"owner","Create","Room",capacity=3,spectatorCapacity=2)["snapshot"]["id"]
+            def call(actor, action, revision, **fields):
+                return roster(send, actor, action, "Room", id=room, revision=revision, **fields)
+            for member in ["one","two"]:
+                call(member, "Join", -1, role="Spectator")
+            first = call("one","RequestSeatChange",3,seat=2)["snapshot"]["seatRequests"][0]
+            self.assertFalse(call("owner","RejectSeatChange",4,seatRequestId=first["id"])["snapshot"]["seatRequests"])
+            call("one","RequestSeatChange",5,seat=2)
+            pending = call("two","RequestSeatChange",6,seat=2)["snapshot"]["seatRequests"]
+            self.assertEqual(len(pending), 2)
+            self.assertEqual(call("two","Leave",7)["error"], "None")
+            self.assertEqual(call("owner","ApproveSeatChange",8,seatRequestId=pending[1]["id"])["error"], "NotFound")
+            self.assertEqual(call("owner","ApproveSeatChange",8,seatRequestId=pending[0]["id"])["error"], "None")
+            call("one","Ready",9)
+            moved = call("owner","MoveMember",10,target="one",role="Spectator",seat=0)["snapshot"]
+            self.assertFalse(moved["spectatorSlots"][0]["isReady"])
+            send("east","Register","server",host="localhost",port=7701,capacity=4)
+            options = dict(roomId=room, roomRevision=11, searchId=str(uuid4()))
+            self.assertEqual(send("owner","Start","match",**options)["status"],"Queued")
+            send("west","Register","server",host="localhost",port=7702,capacity=2,spectatorCapacity=1)
+            ticket = send("one","Current","match")
+            self.assertEqual(ticket["serverPort"],7702)
+            self.assertEqual(send("west","Heartbeat","server")["spectatorReserved"],1)
+            call("owner","MoveMember",11,target="one",seat=1)
+            self.assertEqual(send("owner","Current","match",searchId=options["searchId"])["status"],"Cancelled")
+            self.assertEqual(send("west","Heartbeat","server")["spectatorReserved"],0)
+            self.assertEqual(send("west","Admit","server",matchId=ticket["matchId"],playerId="one",connectionId="watch",
+                                  role="Spectator",spectatorTicketId=ticket["spectatorTicketId"])["error"],"NotFound")

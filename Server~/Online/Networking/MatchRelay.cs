@@ -6,7 +6,7 @@ namespace EjoyFramework.Online;
 /// <summary>A per-match duplex channel. Both authenticated endpoints must reach the same host.</summary>
 internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
 {
-    internal readonly record struct Link(string Match, string Player, string Assignment = null);
+    internal readonly record struct Link(string Match, string Player, string Assignment = null, bool Spectator = false);
     internal record Access(bool Server, Link Link);
     private sealed class Peer
     {
@@ -22,12 +22,14 @@ internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
             var user = identities.Authenticate(state, credential, false);
             if (user == null || user.Role is not (Role.Player or Role.Server) || (!user.Server && user.Id != link.Player)) return null;
             var search = state.Searches.Indexed("player/" + link.Player).Select(x => x.Value).FirstOrDefault(t => t.MatchId == link.Match &&
-                (t.Status is SearchStatus.Assigned or SearchStatus.Playing) && t.Until > state.Now && t.Players.Contains(link.Player));
+                (t.Status is SearchStatus.Assigned or SearchStatus.Playing) && t.Until > state.Now && t.Includes(link.Player));
             if (search == null || search.Recovering || (user.Server && user.Id != search.Server) ||
                 state.Servers[search.Server].Until <= state.Now) return null;
+            bool spectator = search.Spectators.Contains(link.Player);
+            if (spectator && !search.Connections.ContainsKey(link.Player)) return null;
             string assignment = search.Tickets[link.Player];
             if (link.Assignment != null && link.Assignment != assignment) return null;
-            return new Access(user.Server, link with { Assignment = assignment });
+            return new Access(user.Server, link with { Assignment = assignment, Spectator = spectator });
         }, token);
 
     public async Task Accept(HttpContext context, string match, string player, CancellationToken stopping)
@@ -66,7 +68,7 @@ internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
             if (await Resolve(link, credential, token) == null) return;
     }
 
-    private async Task Receive(WebSocket socket, (Link, bool) target, CancellationToken token)
+    private async Task Receive(WebSocket socket, (Link Link, bool Server) target, CancellationToken token)
     {
         byte[] buffer = new byte[4096];
         while (true)
@@ -80,7 +82,7 @@ internal sealed class MatchRelay(StateStore store, IdentityProvider identities)
                 if (frame.EndOfMessage) break;
                 if (length == buffer.Length) return;
             }
-            if (length == 0) return;
+            if (length == 0 || (target.Link.Spectator && target.Server)) return;
             lock (m_Gate)
             {
                 if (m_Peers.TryGetValue(target, out var peer) && !peer.Outgoing.Writer.TryWrite(buffer[..length]))

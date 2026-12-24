@@ -462,8 +462,12 @@ namespace EjoyFramework.GamePlay.Matchmaking
             return null;
         }
 
+        /// <summary>Last authoritative online snapshot, including spectator seats and pending requests.</summary>
+        public RosterSnapshot OnlineSnapshot { get; private set; }
+
         internal void Apply(RosterSnapshot snapshot)
         {
+            OnlineSnapshot = snapshot;
             m_HostId = snapshot.OwnerId;
             m_State = snapshot.State;
             for (int i = 0; i < m_MaxPlayers; i++) m_Slots[i] = snapshot.Slots[i];

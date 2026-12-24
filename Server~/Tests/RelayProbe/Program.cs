@@ -29,5 +29,16 @@ async Task Exchange(WebSocket sender, WebSocket receiver, byte[] payload)
     if (!frame.EndOfMessage || frame.MessageType != WebSocketMessageType.Binary ||
         !payload.SequenceEqual(buffer.Take(frame.Count))) throw new InvalidDataException();
 }
-await Exchange(player, server, [1, 2, 3]);
+if (Environment.GetEnvironmentVariable("READ_ONLY") != "1") await Exchange(player, server, [1, 2, 3]);
 await Exchange(server, player, [4, 5, 6]);
+if (Environment.GetEnvironmentVariable("READ_ONLY") == "1")
+{
+    await player.SendAsync(new byte[] { 42 }, WebSocketMessageType.Binary, true, deadline.Token);
+    using var wait = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+    try
+    {
+        var frame = await server.ReceiveAsync(new byte[16], wait.Token);
+        if (frame.MessageType == WebSocketMessageType.Binary) throw new InvalidDataException("Spectator input reached server.");
+    }
+    catch (OperationCanceledException) when (wait.IsCancellationRequested) { }
+}

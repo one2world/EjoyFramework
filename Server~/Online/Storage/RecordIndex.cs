@@ -23,7 +23,8 @@ internal static class RecordIndex
                 if (search.Status == SearchStatus.Queued) yield return "queued";
                 if (search.Server != null) yield return "server/" + search.Server;
                 if (search.MatchId != null) yield return "match/" + search.MatchId;
-                foreach (string id in search.Players) yield return "player/" + id;
+                if (search.RoomId != null) yield return "room/" + search.RoomId;
+                foreach (string id in search.Members()) yield return "player/" + id;
                 break;
         }
     }
@@ -32,6 +33,7 @@ internal static class RecordIndex
     {
         Invitation invitation => invitation.ExpiresAt.AddMinutes(1).ToUnixTimeSeconds(),
         Receipt receipt => receipt.Until.ToUnixTimeSeconds(),
+        FailureWindow window => window.Until.ToUnixTimeSeconds(),
         Login login => login.Until.ToUnixTimeSeconds(),
         PresenceLease presence => presence.Seen.AddSeconds(20).ToUnixTimeSeconds(),
         Search { Active: false } search => search.Until.ToUnixTimeSeconds(),

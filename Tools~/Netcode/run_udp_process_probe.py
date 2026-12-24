@@ -66,11 +66,17 @@ def audit_sockets():
   if record not in stats.setdefault('newSocketObservations',[]):stats['newSocketObservations'].append(record)
   if not ipaddress.ip_address(record['address']).is_loopback:raise RuntimeError('New non-loopback binding observed: '+str(record))
 try:
- report=a.output/'server.json';server=launch('server','authority-server' if a.authority else 'server',0,report,*([a.tick_rate] if a.authority else []));deadline=time.monotonic()+10
+ report=a.output/'server.json'
+ # The next server binds a fresh ephemeral port. Ignore readiness from previous runs.
+ ready=report.with_suffix('.json.ready')
+ ready.unlink(missing_ok=True)
+ server=launch('server','authority-server' if a.authority else 'server',0,report,*([a.tick_rate] if a.authority else []));deadline=time.monotonic()+10
  while True:
   if server.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Server did not become ready')
   try:
-   port=json.loads(Path(str(report)+'.ready').read_text())['port'];break
+   announcement=json.loads(ready.read_text())
+   if a.player or announcement['pid']==server.pid:
+    port=announcement['port'];break
   except (FileNotFoundError,json.JSONDecodeError):pass
   audit_sockets();time.sleep(.02)
  for role in [1,2]:

@@ -63,7 +63,7 @@ internal sealed class DatagramRelay(MatchRelay access, IConfiguration config) : 
             peer.Until = DateTimeOffset.UtcNow.AddSeconds(30);
             m_Peers.TryGetValue(new(route.Link, !route.Server), out var other);
             return Results.Ok(new { error = "None", observed = peer.Endpoint.ToString(),
-                candidate = other?.Confirmed == true ? other.Endpoint.ToString() : null, peer.Until });
+                candidate = !route.Link.Spectator && other?.Confirmed == true ? other.Endpoint.ToString() : null, peer.Until });
         }
     }
 
@@ -96,6 +96,7 @@ internal sealed class DatagramRelay(MatchRelay access, IConfiguration config) : 
                     else
                     {
                         var peer = m_Peers[route];
+                        if (route.Link.Spectator && !route.Server) continue;
                         if (!peer.Confirmed || peer.Until <= DateTimeOffset.UtcNow ||
                             !m_Peers.TryGetValue(new(route.Link, !route.Server), out var other) ||
                             !other.Confirmed || other.Until <= DateTimeOffset.UtcNow) continue;

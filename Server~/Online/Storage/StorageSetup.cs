@@ -44,7 +44,7 @@ internal static class StorageSetup
         var playing = new HashSet<string>();
         foreach (var ticket in state.Searches.Values.Where(t => t.Active))
         {
-            if (ticket.Players.Any(player => !playing.Add(player))) throw new InvalidDataException("Duplicate reservation.");
+            if (ticket.Members().Any(player => !playing.Add(player))) throw new InvalidDataException("Duplicate reservation.");
             if (ticket.Server != null && !state.Servers.ContainsKey(ticket.Server)) throw new InvalidDataException("Missing server.");
             if (ticket.Recovering && !state.Checkpoints.ContainsKey(ticket.MatchId)) throw new InvalidDataException("Missing checkpoint.");
         }

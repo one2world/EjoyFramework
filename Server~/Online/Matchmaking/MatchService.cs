@@ -6,17 +6,24 @@ namespace EjoyFramework.Online;
 
 internal record ServerCommand(string Action, string Host = null, int Port = 0, int Capacity = 0,
     string Region = "", string BuildId = "", string MatchId = null, string TicketId = null, string PlayerId = null,
-    string ConnectionId = null, string InstanceId = null, long Generation = 0, long Tick = 0, string Payload = null, string Destination = null, long Epoch = 0, long BaseTick = 0, string Encoding = null, string Protocol = null, string Content = null);
+    string ConnectionId = null, string InstanceId = null, long Generation = 0, long Tick = 0, string Payload = null,
+    string Destination = null, long Epoch = 0, long BaseTick = 0, string Encoding = null,
+    string Protocol = null, string Content = null, string Role = null, string SpectatorTicketId = null,
+    int SpectatorCapacity = 0);
 internal record ServerLease(string Id, string Host, int Port, int Capacity, string Region, string BuildId,
-    DateTimeOffset Until, bool Draining = false, string InstanceId = null);
+    DateTimeOffset Until, bool Draining = false, string InstanceId = null, int SpectatorCapacity = 0);
 internal record MatchCommand(string Action = "Start", string SearchId = null, string PartyId = null,
     long PartyRevision = -1, string GameMode = "", string Map = "", string BuildId = "", string Region = "",
     int TeamSize = 1, Dictionary<string, string> GroupAttributes = null, bool RequireAcceptance = false, string FallbackRegion = null,
-    bool Lan = false, string PlayerId = null, string TicketId = null, string ConnectionId = null, long Generation = 0);
+    bool Lan = false, string PlayerId = null, string TicketId = null, string ConnectionId = null, long Generation = 0, string RoomId = null, long RoomRevision = -1);
 internal enum SearchStatus { Queued, Confirming, Assigned, Playing, Cancelled, Expired, Finished }
 internal record Search(string Id, string Leader, string[] Players, string PartyId, long Revision, string Mode,
     string Map, string Build, string Region, int Size, DateTimeOffset Created)
 {
+    public string RoomId { get; init; }
+    public string[] Spectators { get; set; } = [];
+    public IEnumerable<string> Members() => Spectators.Length == 0 ? Players : Players.Concat(Spectators);
+    public bool Includes(string player) => Players.Contains(player) || Spectators.Contains(player);
     public SearchStatus Status { get; set; }
     public string MatchId { get; set; }
     public string Server { get; set; }
@@ -39,7 +46,7 @@ internal sealed partial class OnlineState
     public RecordMap<ServerLease> Servers { get; init; } = new();
     public RecordMap<bool> RetiredInstances { get; init; } = new();
     public RecordMap<Search> Searches { get; init; } = new();
-    public bool IsPlaying(string player) => Searches.Indexed("player/" + player).Select(x => x.Value).Any(s => s.Status == SearchStatus.Playing && s.Players.Contains(player));
+    public bool IsPlaying(string player) => Searches.Indexed("player/" + player).Select(x => x.Value).Any(s => s.Status == SearchStatus.Playing && s.Includes(player));
 }
 
 internal sealed partial class MatchService(OnlineState state)
@@ -47,17 +54,18 @@ internal sealed partial class MatchService(OnlineState state)
     private IEnumerable<Search> Tickets(string key) => state.Searches.Indexed(key).Select(x => x.Value);
     private IEnumerable<Search> Active => Tickets("active");
     private int Reserved(string server) => Tickets("server/" + server).Sum(t => t.Players.Length);
+    private int ReservedSpectators(string server) => Tickets("server/" + server).Sum(t => t.Spectators.Length);
     private static object Error(OnlineError error) => new { error };
 
-    private bool Valid(Search ticket) => ticket.PartyId == null ||
-        (state.Groups.TryGetValue(ticket.PartyId, out var party) && party.Snapshot.Revision == ticket.Revision);
+    private bool Valid(Search ticket) => (ticket.RoomId ?? ticket.PartyId) is not string id ||
+        (state.Groups.TryGetValue(id, out var group) && group.Snapshot.Revision == ticket.Revision);
 
     private void Transition(Search ticket, SearchStatus status)
     {
         if (ticket.Status == SearchStatus.Playing)
         {
             // Battle heartbeats belong to the game server. Allow a full lobby reconnect window after play.
-            foreach (var player in ticket.Players)
+            foreach (var player in ticket.Members())
                 foreach (var (_, group) in state.Groups.Indexed(player))
                     if (group.Seen.ContainsKey(player)) group.Seen[player] = state.Now;
         }
@@ -77,8 +85,10 @@ internal sealed partial class MatchService(OnlineState state)
             ticket.Connections.Clear();
             ticket.Generations.Clear();
         }
-        foreach (var player in ticket.Players) state.Notify(player, "Match", ticket.Id, status.ToString());
+        foreach (var player in ticket.Members()) state.Notify(player, "Match", ticket.Id, status.ToString());
     }
+
+    public void Invalidate(Search ticket) => End(ticket, SearchStatus.Cancelled);
 
     private void End(Search ticket, SearchStatus status)
     {
@@ -127,6 +137,14 @@ internal sealed partial class MatchService(OnlineState state)
         string partyId = command.PartyId ?? attributes?.GetValueOrDefault("partyId");
         long revision = command.PartyRevision;
         if (revision < 0 && long.TryParse(attributes?.GetValueOrDefault("partyRevision"), out long parsed)) revision = parsed;
+        string roomId = command.RoomId ?? attributes?.GetValueOrDefault("roomId");
+        if (string.IsNullOrEmpty(roomId)) roomId = null;
+        if (roomId != null)
+        {
+            if (!string.IsNullOrEmpty(partyId) || command.Lan) return Error(OnlineError.Conflict);
+            revision = command.RoomRevision;
+            if (revision < 0 && long.TryParse(attributes?.GetValueOrDefault("roomRevision"), out parsed)) revision = parsed;
+        }
         if (command.Action == "Current" && string.IsNullOrEmpty(requested))
             requested = Tickets("player/" + actor).FirstOrDefault()?.Id;
         if (!Guid.TryParse(requested, out var guid) || guid == Guid.Empty) return Error(OnlineError.NotFound);
@@ -145,7 +163,17 @@ internal sealed partial class MatchService(OnlineState state)
                 return new { error = OnlineError.None, searchId = id, status = SearchStatus.Cancelled };
             if (command.Action != "Start") return Error(OnlineError.NotFound);
             string[] players = [actor];
-            if (!string.IsNullOrEmpty(partyId))
+            string[] spectators = [];
+            if (roomId != null)
+            {
+                if (!state.Groups.TryGetValue(roomId, out var room) || room.Snapshot.Kind != RosterKind.Room ||
+                    room.Snapshot.OwnerId != actor) return Error(OnlineError.Forbidden);
+                if (room.Snapshot.Revision != revision) return Error(OnlineError.Conflict);
+                players = room.Snapshot.Slots.Where(s => !s.IsEmpty).Select(s => s.PlayerId).ToArray();
+                spectators = room.Snapshot.SpectatorSlots.Where(s => !s.IsEmpty).Select(s => s.PlayerId).ToArray();
+                command = command with { TeamSize = players.Length };
+            }
+            else if (!string.IsNullOrEmpty(partyId))
             {
                 if (!state.Groups.TryGetValue(partyId, out var group) || group.Snapshot.Kind != RosterKind.Party ||
                     group.Snapshot.OwnerId != actor) return Error(OnlineError.Forbidden);
@@ -153,16 +181,16 @@ internal sealed partial class MatchService(OnlineState state)
                 players = group.Seen.Keys.ToArray();
             }
             if (command.TeamSize is < 1 or > 64 || players.Length > command.TeamSize ||
-                players.Any(player => Tickets("player/" + player).Any())) return Error(OnlineError.Conflict);
+                players.Concat(spectators).Any(player => Tickets("player/" + player).Any())) return Error(OnlineError.Conflict);
             if (!state.Persistent && Active.Count() >= 4096) return Error(OnlineError.Unavailable);
             if (command.Lan && (string.IsNullOrEmpty(partyId) || command.TeamSize != players.Length ||
                 !IPEndPoint.TryParse(lanAddress ?? "", out var endpoint) || endpoint.Port == 0 ||
                 state.Servers.Values.Any(s => s.Host == endpoint.Address.ToString() && s.Port == endpoint.Port && s.Until > state.Now)))
                 return Error(OnlineError.Forbidden);
             ticket = new(id, actor, players, string.IsNullOrEmpty(partyId) ? null : partyId, revision,
-                command.GameMode, command.Map, command.BuildId, command.Region, command.TeamSize, state.Now) { Lan = command.Lan, RequireAcceptance = command.RequireAcceptance, FallbackRegion = command.FallbackRegion };
+                command.GameMode, command.Map, command.BuildId, command.Region, command.TeamSize, state.Now) { RoomId = roomId, Spectators = spectators, Lan = command.Lan, RequireAcceptance = command.RequireAcceptance, FallbackRegion = command.FallbackRegion };
             state.Searches.Add(id, ticket);
-            foreach (var player in players) state.Notify(player, "Match", id, "Queued");
+            foreach (var player in ticket.Members()) state.Notify(player, "Match", id, "Queued");
             if (ticket.Lan)
             {
                 var address = IPEndPoint.Parse(lanAddress);
@@ -172,7 +200,9 @@ internal sealed partial class MatchService(OnlineState state)
                 Assign(ticket, host, Guid.NewGuid().ToString("N"));
             }
         }
-        if (!ticket.Players.Contains(actor)) return Error(OnlineError.Forbidden);
+        if (!ticket.Includes(actor)) return Error(OnlineError.Forbidden);
+        bool spectating = ticket.Spectators.Contains(actor);
+        if (spectating && command.Action != "Current") return Error(OnlineError.Forbidden);
         if (command.Action is "LanHeartbeat" or "LanAdmit" or "LanFinish")
         {
             if (!ticket.Lan || !ticket.Active || ticket.Leader != actor) return Error(OnlineError.Forbidden);
@@ -181,7 +211,7 @@ internal sealed partial class MatchService(OnlineState state)
                 InstanceId: id, Generation: command.Generation));
         }
         if (command.Action == "Start" && (ticket.Lan != command.Lan || ticket.PartyId != (string.IsNullOrEmpty(partyId) ? null : partyId) ||
-            ticket.Revision != revision || ticket.FallbackRegion != command.FallbackRegion || ticket.RequireAcceptance != command.RequireAcceptance || ticket.Size != command.TeamSize || ticket.Build != command.BuildId ||
+            ticket.Revision != revision || ticket.FallbackRegion != command.FallbackRegion || ticket.RequireAcceptance != command.RequireAcceptance || ticket.RoomId != roomId || (roomId == null && ticket.Size != command.TeamSize) || ticket.Build != command.BuildId ||
             ticket.Map != command.Map || ticket.Mode != command.GameMode || ticket.Region != command.Region))
             return Error(OnlineError.Conflict);
         if (command.Action is "Accept" or "Decline")
@@ -210,7 +240,9 @@ internal sealed partial class MatchService(OnlineState state)
         bool assigned = ticket.Status is SearchStatus.Assigned or SearchStatus.Playing;
         var destination = assigned ? state.Servers[ticket.Server] : null;
         return new { error = OnlineError.None, searchId = id, ticket.Status, ticket.Until, ticket.Epoch, ticket.Recovering,
-            matchId = assigned ? ticket.MatchId : null, ticketId = assigned ? ticket.Tickets.GetValueOrDefault(actor) : null,
+            matchId = assigned ? ticket.MatchId : null, role = spectating ? RoomMemberRole.Spectator : RoomMemberRole.Player,
+            ticketId = assigned && !spectating ? ticket.Tickets.GetValueOrDefault(actor) : null,
+            spectatorTicketId = assigned && spectating ? ticket.Tickets.GetValueOrDefault(actor) : null,
             serverHost = destination?.Host, serverPort = destination?.Port };
     }
 
@@ -219,7 +251,7 @@ internal sealed partial class MatchService(OnlineState state)
     {
         if (state.Persistent) Sweep("queued");
         foreach (var queue in Tickets("queued").OrderBy(t => t.Created)
-            .GroupBy(t => (t.Mode, t.Map, t.Build, t.Region, t.Size, t.RequireAcceptance, t.FallbackRegion)))
+            .GroupBy(t => (t.Mode, t.Map, t.Build, t.Region, t.Size, t.RequireAcceptance, t.FallbackRegion, t.RoomId)))
         {
             var units = new List<Search>();
             int remaining = queue.Key.Size;
@@ -243,7 +275,7 @@ internal sealed partial class MatchService(OnlineState state)
     {
         selected.Server = server.Id;
         selected.MatchId = match;
-        foreach (var player in selected.Players)
+        foreach (var player in selected.Members())
             selected.Tickets.Add(player, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
         Transition(selected, selected.RequireAcceptance ? SearchStatus.Confirming : SearchStatus.Assigned);
     }
@@ -266,15 +298,17 @@ internal sealed partial class MatchService(OnlineState state)
         }
         if (command.Action == "Register")
         {
-            if (command.Port is < 1 or > 65535 || command.Capacity is < 1 or > 4096 ||
+            if (command.Port is < 1 or > 65535 || command.Capacity is < 1 or > 4096 || command.SpectatorCapacity is < 0 or > 4096 ||
                 string.IsNullOrWhiteSpace(command.Host) || Uri.CheckHostName(command.Host) == UriHostNameType.Unknown)
                 return Error(OnlineError.Conflict);
             if (state.Servers.Values.Any(s => s.Id != id && s.Until > state.Now &&
                 string.Equals(s.Host, command.Host, StringComparison.OrdinalIgnoreCase) && s.Port == command.Port))
                 return Error(OnlineError.Conflict);
             if (Reserved(id) > 0 && (server.Host != command.Host || server.Port != command.Port ||
-                server.BuildId != command.BuildId || command.Capacity < Reserved(id))) return Error(OnlineError.Conflict);
-            server = new(id, command.Host, command.Port, command.Capacity, command.Region, command.BuildId, state.Now, InstanceId: command.InstanceId);
+                server.BuildId != command.BuildId || command.Capacity < Reserved(id) ||
+                command.SpectatorCapacity < ReservedSpectators(id))) return Error(OnlineError.Conflict);
+            server = new(id, command.Host, command.Port, command.Capacity, command.Region, command.BuildId, state.Now,
+                InstanceId: command.InstanceId, SpectatorCapacity: command.SpectatorCapacity);
         }
         else if (server == null || server.Until <= state.Now) return Error(OnlineError.Expired);
         if (command.Action is "Register" or "Heartbeat" or "Drain")
@@ -282,8 +316,8 @@ internal sealed partial class MatchService(OnlineState state)
             state.Servers[id] = server with { Until = state.Now.AddSeconds(30), Draining = server.Draining || command.Action == "Drain" };
             state.Dirty = true;
             Allocate();
-            return new { error = OnlineError.None, reserved = Reserved(id),
-                assignments = Tickets("server/" + id).Select(t => new { t.MatchId, t.Players, t.Mode, t.Map, t.Status, t.Epoch, t.Recovering }).ToArray() };
+            return new { error = OnlineError.None, reserved = Reserved(id), spectatorReserved = ReservedSpectators(id),
+                assignments = Tickets("server/" + id).Select(t => new { t.MatchId, t.RoomId, t.Players, t.Spectators, t.Mode, t.Map, t.Status, t.Epoch, t.Recovering }).ToArray() };
         }
         var match = Tickets("server/" + id).Where(t => t.MatchId == command.MatchId).ToArray();
         if (match.Length == 0) return Error(OnlineError.NotFound);
@@ -307,11 +341,21 @@ internal sealed partial class MatchService(OnlineState state)
             return Error(OnlineError.None);
         }
         if (match[0].Status == SearchStatus.Confirming) return Error(OnlineError.Forbidden);
-        if (command.Action != "Admit" || string.IsNullOrWhiteSpace(command.PlayerId) ||
+        if (command.Action is not ("Admit" or "AuthorizeInput") || string.IsNullOrWhiteSpace(command.PlayerId) ||
             string.IsNullOrWhiteSpace(command.ConnectionId)) return Error(OnlineError.Conflict);
-        var ticket = match.FirstOrDefault(t => t.Players.Contains(command.PlayerId));
-        if (ticket == null || state.Suspended.ContainsKey(command.PlayerId) || ticket.Tickets[command.PlayerId] != command.TicketId) return Error(OnlineError.Forbidden);
+        var ticket = match.FirstOrDefault(t => t.Includes(command.PlayerId));
+        if (ticket == null || state.Suspended.ContainsKey(command.PlayerId)) return Error(OnlineError.Forbidden);
+        bool spectator = ticket.Spectators.Contains(command.PlayerId);
+        if (spectator ? command.Role != "Spectator" || !string.IsNullOrEmpty(command.TicketId) :
+            command.Role is not (null or "" or "Player") || !string.IsNullOrEmpty(command.SpectatorTicketId))
+            return Error(OnlineError.Forbidden);
+        if (ticket.Tickets[command.PlayerId] != (spectator ? command.SpectatorTicketId : command.TicketId))
+            return Error(OnlineError.Forbidden);
         var previous = ticket.Connections.GetValueOrDefault(command.PlayerId);
+        if (command.Action == "AuthorizeInput")
+            return Error(!spectator && ticket.Status == SearchStatus.Playing && previous == command.ConnectionId &&
+                (server.InstanceId == null || ticket.Generations.GetValueOrDefault(command.PlayerId) == command.Generation)
+                ? OnlineError.None : OnlineError.Forbidden);
         if (server.InstanceId != null)
         {
             long last = ticket.Generations.GetValueOrDefault(command.PlayerId);
@@ -322,8 +366,9 @@ internal sealed partial class MatchService(OnlineState state)
         }
         ticket.Connections[command.PlayerId] = command.ConnectionId;
         state.Dirty = true;
-        if (match[0].Status == SearchStatus.Assigned && match.All(t => t.Connections.Count == t.Players.Length))
+        if (match[0].Status == SearchStatus.Assigned && match.All(t => t.Players.All(t.Connections.ContainsKey)))
             foreach (var unit in match) Transition(unit, SearchStatus.Playing);
-        return new { error = OnlineError.None, previousConnection = previous, ticket.Status };
+        return new { error = OnlineError.None, previousConnection = previous, ticket.Status,
+            role = spectator ? RoomMemberRole.Spectator : RoomMemberRole.Player, canSubmitInput = !spectator };
     }
 }

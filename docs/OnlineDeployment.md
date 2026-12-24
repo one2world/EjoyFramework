@@ -120,3 +120,43 @@ python3 -B Server~/Tests/unity_probe.py "$UNITY_EDITOR" "$DISPOSABLE_UNITY_PROJE
 ```
 
 Unity 测试工程需将 Framework 加入 testables。匹配周期脚本使用临时 SQLite 和模拟账号，不能替代公网、长期稳定性或生产容量测试。上线前应完成真实证书和平台验证、数据库恢复演练、跨机器网络验证、业务对局恢复、监控告警和容量验收。
+
+## 自定义房间的专服协议
+
+客户端调用示例见[自定义房间与观战](OnlineSessions.md#自定义房间与观战)。升级时先更新宿主及专服，再开放客户端的观战入口。保持旧 LAN、Party 和普通匹配路径。
+
+### 准入与容量
+
+- /roster Create 可携带 password、spectatorCapacity、requireSeatApproval。Join 和 JoinByInvite 支持 role 为 Player 或 Spectator。口令只通过 HTTPS 请求体传入。使用 ASP.NET Core Identity 的加盐校验器，验证数据仅在服务端记录及成功重试回执中保留。不要开启请求体日志，限制 SQL、备份及导出的访问。
+- 登录玩家、房间、来源地址分别在首个失败开始的 60 秒窗口内累计 5、40、20 次失败后返回 RateLimited。SQL 实例共享计数，来源取实际 TCP 对端。反向代理要注意共享地址影响。原有 IP 和账号全局请求限流仍然生效。
+- /server Register 增加 spectatorCapacity，范围 0–4096，默认 0。未显式声明观战能力的旧专服不会取得有观众的比赛。Heartbeat 的 reserved 和 spectatorReserved 分开计算。assignments 包含 roomId、players、spectators 和 epoch。迁移目标也要满足两类容量及现有构建、区域约束。
+- /match Start 支持 roomId 和 roomRevision。服务端按快照生成整场名单。选图和玩法字段仍由业务定义。私密房间未进入目录，公开目录只展示容量和 RequiresPassword 等摘要。
+
+### 专服权限
+
+```json
+{
+  "action": "Admit",
+  "instanceId": "<server-instance>",
+  "matchId": "<match>",
+  "epoch": 0,
+  "playerId": "<viewer>",
+  "role": "Spectator",
+  "spectatorTicketId": "<viewer-ticket>",
+  "connectionId": "<connection>",
+  "generation": 1
+}
+```
+
+参赛者沿用 ticketId，角色可省略。专服必须使用已认证连接对应的身份，验证 Admit 的 error、role 与 canSubmitInput，将结果绑定到该连接。替换 previousConnection 后停止处理旧连接。对局输入分发时，在解码和执行前检查比赛处于 Playing、连接仍有效、角色为 Player 及 epoch 一致。客户端自报的角色不能用于放行。可用同一请求字段调用 /server AuthorizeInput 做权威复核，避免每帧 HTTP 调用。
+
+观战者须先通过 Admit 才能使用中继。WebSocket 和 UDP 只转发专服到观战者的游戏数据，UDP 不返回直连候选。观战握手、可靠传输确认及控制消息应由业务协议另行设计。中继定期复核会话和授权，专服需按最新 assignments 切断已离场观众。观战画面裁剪、敏感信息隐藏、延迟播放、镜头和 UI 均由游戏实现。
+
+### 专项性能验证
+
+```bash
+dotnet build Server~ -c Release
+python3 -B Server~/Benchmarks/rooms.py --rounds 20
+```
+
+脚本在本机启动独立进程，用随机口令和随机 scope 测量建房、口令加入、整场分配与准入、结束和离房。预热一轮。默认 SQLite，设置 EJOY_DATABASE 后使用隔离 PostgreSQL 测试库。不得指向生产库。

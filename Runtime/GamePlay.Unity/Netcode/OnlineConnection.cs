@@ -8,7 +8,8 @@ namespace EjoyFramework.GamePlay.Online
 {
     [Serializable] public sealed class MatchStatus : ServiceReply
     {
-        public string searchId, status, matchId, serverHost, ticketId;
+        public string searchId, status, matchId, serverHost, ticketId, role, spectatorTicketId;
+        public bool IsSpectator => role == "Spectator";
         public int serverPort;
         public long epoch;
         public bool recovering;
@@ -48,6 +49,18 @@ namespace EjoyFramework.GamePlay.Online
             CallAsync<MatchStatus>(OnlineEndpoint.Match,
                 new MatchCommand { action = accept ? "Accept" : "Decline", searchId = searchId.ToString("N") }, token);
 
+        public Task<OnlineResult<MatchStatus>> StartRoomMatchAsync(RosterSnapshot room, Guid searchId,
+            string gameMode, string map, string buildId, string region, bool requireAcceptance = false,
+            CancellationToken token = default)
+        {
+            if (room == null || room.Kind != RosterKind.Room) throw new ArgumentException(nameof(room));
+            return CallAsync<MatchStatus>(OnlineEndpoint.Match, new MatchCommand
+            {
+                action = "Start", searchId = searchId.ToString("N"), roomId = room.Id, roomRevision = room.Revision,
+                gameMode = gameMode, map = map, buildId = buildId, region = region, requireAcceptance = requireAcceptance
+            }, token);
+        }
+
         public Task<OnlineResult<MatchStatus>> QueueAsync(MatchmakingTicketRequest request, bool requireAcceptance,
             CancellationToken token = default)
         {
@@ -69,7 +82,8 @@ namespace EjoyFramework.GamePlay.Online
         [Serializable] private sealed class MatchCommand
         {
             public string action, searchId, gameMode, map, buildId, region, fallbackRegion, partyId;
-            public long partyRevision;
+            public string roomId;
+            public long partyRevision, roomRevision;
             public int teamSize;
             public bool requireAcceptance;
         }
@@ -110,7 +124,7 @@ namespace EjoyFramework.GamePlay.Online
                 if (result.Error != OnlineError.None) return result.Error;
                 var match = result.Value;
                 if (match.matchId != m_Match || match.epoch < Epoch) return OnlineError.Conflict;
-                if (match.recovering || string.IsNullOrEmpty(match.ticketId)) return OnlineError.Unavailable;
+                if (match.recovering || string.IsNullOrEmpty(match.IsSpectator ? match.spectatorTicketId : match.ticketId)) return OnlineError.Unavailable;
                 var transport = await connect(match, attempt.Token);
                 if (attempt.IsCancellationRequested || m_Attempt != attempt)
                 {

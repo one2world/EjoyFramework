@@ -13,6 +13,24 @@ using EjoyFramework.GamePlay.Social;
 namespace EjoyFramework.GamePlay.Matchmaking
 {
     public enum RosterKind { Party, Room }
+    public enum RoomMemberRole { Player, Spectator }
+
+    public sealed class SeatChangeRequest
+    {
+        public string Id { get; }
+        public string PlayerId { get; }
+        public RoomMemberRole Role { get; }
+        public int Seat { get; }
+
+        public SeatChangeRequest(string id, string playerId, RoomMemberRole role, int seat)
+        {
+            Id = id;
+            PlayerId = playerId;
+            Role = role;
+            Seat = seat;
+        }
+    }
+
     public enum RosterAction { Join, Leave, Ready, Unready, Remove, TransferOwnership }
 
     /// <summary>Bounded public text visible only to current roster members.</summary>
@@ -41,6 +59,18 @@ namespace EjoyFramework.GamePlay.Matchmaking
 
         public string Name { get; }
         public bool IsPrivate { get; }
+        public bool RequiresPassword { get; }
+        public bool RequireSeatApproval { get; }
+        public IReadOnlyList<RoomSlot> SpectatorSlots { get; }
+        public IReadOnlyList<SeatChangeRequest> SeatRequests { get; }
+
+        public bool IsSpectator(string playerId)
+        {
+            if (string.IsNullOrEmpty(playerId)) return false;
+            for (int i = 0; i < SpectatorSlots.Count; i++)
+                if (SpectatorSlots[i].PlayerId == playerId) return true;
+            return false;
+        }
         public IReadOnlyList<RosterProperty> Properties { get; }
 
         public string GetProperty(string key, string playerId = null)
@@ -52,7 +82,9 @@ namespace EjoyFramework.GamePlay.Matchmaking
 
         public RosterSnapshot(RosterKind kind, string id, long revision, string ownerId,
             IReadOnlyList<RoomSlot> slots, RoomState state = RoomState.Waiting,
-            IReadOnlyList<RosterProperty> properties = null, string name = null, bool isPrivate = false)
+            IReadOnlyList<RosterProperty> properties = null, string name = null, bool isPrivate = false, bool requiresPassword = false,
+            IReadOnlyList<RoomSlot> spectatorSlots = null, bool requireSeatApproval = false,
+            IReadOnlyList<SeatChangeRequest> seatRequests = null)
         {
             if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException(nameof(id));
             if (revision < 0) throw new ArgumentOutOfRangeException(nameof(revision));
@@ -74,6 +106,21 @@ namespace EjoyFramework.GamePlay.Matchmaking
             if (players.Count == 0 ? ownerId != null : !players.Contains(ownerId))
                 throw new ArgumentException("Owner must occupy a slot.", nameof(ownerId));
 
+            if (spectatorSlots?.Count > 64 || (kind == RosterKind.Party && spectatorSlots?.Count > 0))
+                throw new ArgumentException(nameof(spectatorSlots));
+            var spectators = new RoomSlot[spectatorSlots?.Count ?? 0];
+            for (int i = 0; i < spectators.Length; i++)
+            {
+                var slot = spectatorSlots[i];
+                if (slot == null || slot.Index != i || slot.IsReady || (slot.PlayerId != null &&
+                    (string.IsNullOrWhiteSpace(slot.PlayerId) || !players.Add(slot.PlayerId))))
+                    throw new ArgumentException(nameof(spectatorSlots));
+                spectators[i] = slot;
+            }
+            SpectatorSlots = Array.AsReadOnly(spectators);
+            RequireSeatApproval = requireSeatApproval;
+            SeatRequests = seatRequests == null ? Array.Empty<SeatChangeRequest>() :
+                new List<SeatChangeRequest>(seatRequests).AsReadOnly();
             Kind = kind;
             Id = id;
             Revision = revision;
@@ -82,6 +129,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             Slots = Array.AsReadOnly(copy);
             Name = string.IsNullOrWhiteSpace(name) ? id : name;
             IsPrivate = isPrivate;
+            RequiresPassword = requiresPassword;
             Properties = properties == null ? Array.Empty<RosterProperty>() :
                 new List<RosterProperty>(properties).AsReadOnly();
         }
@@ -156,7 +204,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 return;
             }
 
-            bool member = false;
+            bool member = snapshot.IsSpectator(PlayerId);
             foreach (var slot in snapshot.Slots)
                 if (slot.PlayerId == PlayerId) member = true;
 

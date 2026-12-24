@@ -78,3 +78,63 @@ BindMatch 写入 partyId、partyRevision、searchId。使用内置服务时 Team
 - INetTransport.Send 支持 NetDeliveryMethod.ReliableOrdered，已有 TCP 和 UDP 传输。连接内可靠有序不保证断线后的业务投递。TickAuthoritativeServer.AuthorizePeer 可在业务校验通过后授权连接。连接 ID 不能用作稳定玩家 ID。
 - ServerQueryClient 查询可达服务器信息。[部署指南](OnlineDeployment.md)说明 UDP 候选探测、中继、检查点和权威切换。游戏负责对局序列化和恢复。
 - Tests/Editor/GamePlay.Tests/Matchmaking 验证客户端契约，Server~/Tests 启动本机独立进程验证服务端协议。
+
+## 自定义房间与观战
+
+使用已登录的 `OnlineSession` 创建 `HttpRosterService`。主持者、参赛者和观战者各自使用自己的会话。示例中的 `password` 由用户输入，`token` 为取消令牌。
+
+### 房主创建与变更口令
+
+```csharp
+using var rooms = new HttpRosterService(session);
+var created = await rooms.CreateRoomAsync("Training", capacity: 8, spectatorCapacity: 4,
+    requestId: Guid.NewGuid(), isPrivate: false, password: password,
+    requireSeatApproval: true, token: token);
+if (created.Error != OnlineError.None) return;
+var room = created.Value.OnlineSnapshot;
+```
+
+- 参赛席容量 1–64，观战席容量 0–64。原 CreateAsync 保持零观战席和自主移动的默认设置。房主占参赛席，转让给观战者前必须先将其移至参赛席。
+- `isPrivate` 控制是否在目录公开。无口令的私密房间需要指定接收人的邀请。有口令的私密房间也允许凭房间 ID 和正确口令加入。有效邀请是独立授权，可跳过口令。更换口令不会撤销已发邀请或踢出现有成员。
+- 房主调用 `SetRoomPasswordAsync(room, newPassword, requestId, token)` 或 `ClearRoomPasswordAsync(room, requestId, token)`。口令 1–128 个 UTF-16 代码单元，不能全为空白。客户端只接收 RequiresPassword。不要通过房名、公开属性、URL、日志或遥测传递口令。
+- 新意图使用新 requestId。网络超时后重试同一次尝试使用原 ID 和参数。输错后换口令使用新 ID。失败尝试重放返回原错误。收到 Conflict 后重新 SyncAsync，核对成员、角色、房主和玩法状态后再决定是否提交，Ready 也保留严格版本校验。
+
+### 查询、加入与换席
+
+```csharp
+var query = new RoomQuery(20, role: RoomMemberRole.Spectator);
+var page = await rooms.QueryAsync(query, token);
+if (page.Error != OnlineError.None || page.Value.Rooms.Count == 0) return;
+var item = page.Value.Rooms[0];
+var joined = await rooms.JoinAsSpectatorAsync(item.Id, Guid.NewGuid(), password, token);
+if (joined.Error != OnlineError.None) return;
+var snapshot = joined.Value.OnlineSnapshot;
+var change = await rooms.RequestSeatChangeAsync(snapshot, RoomMemberRole.Player,
+    seat: 2, requestId: Guid.NewGuid(), token: token);
+```
+
+- 参赛者使用 JoinAsync、JoinWithPasswordAsync 或 JoinByInviteAsync，观战者使用 JoinAsSpectatorAsync 或 SpectateByInviteAsync。目录的 PlayerCount、Capacity 只统计参赛席。SpectatorCount、SpectatorCapacity 单列。按查询角色计算 MinimumFreeSlots。Memory 后端不提供观战目录。
+- `RosterSnapshot.Slots` 和 `SpectatorSlots` 的索引各自从 0 开始。用 IsSpectator(playerId) 判断成员角色。Room.PlayerCount、Ready 和开局人数只包括参赛者。最后一名参赛者离开时关闭房间并通知观战者。Room.OnlineSnapshot 暴露最后一次应用的远端快照，本地创建的 Room 在同步前为 null。
+- RequestSeatChangeAsync 每人只保留一个申请。房主通过 SyncAsync 或订阅获取 SeatRequests，使用申请的 Id 调用 ApproveSeatChangeAsync 或 RejectSeatChangeAsync。两个申请可以指向同一空位，首个成功占位会清除已失效申请。离房同时清除本人的申请。
+- MoveAsync 保留自主换到空参赛席的能力。开启 RequireSeatApproval 后普通成员只能申请。跨角色移动始终需房主批准或调用 MoveMemberAsync。移动会清除该成员的 Ready。房主可将成员移动到空位，不支持覆盖已占用座位。
+- 失联重连使用 `SyncAsync(RosterKind.Room, roomId, token)`。持续订阅可沿用 RosterSession.Connect 和 HttpRosterService.Poll。观战者与参赛者遵循相同的心跳过期规则。
+
+### 房间整场分配
+
+```csharp
+var result = await session.StartRoomMatchAsync(room, Guid.NewGuid(),
+    gameMode, map, buildId, region, requireAcceptance: true, token: token);
+if (result.Error != OnlineError.None) return;
+```
+
+房主使用最新快照启动。服务端以 roomId 和 roomRevision 锁定名单，不与其他房间或公开队列拼场，不接受同时指定 partyId 或 LAN。若开启确认，只要求参赛者 ConfirmMatchAsync。是否强制所有参赛者在大厅 Ready 由游戏规则决定。其他成员通过 GetMatchAsync 获取本人的分配。
+
+| MatchStatus 字段 | 参赛者 | 观战者 |
+| --- | --- | --- |
+| role | Player | Spectator |
+| ticketId | 个人参赛票 | 空 |
+| spectatorTicketId | 空 | 个人观战票 |
+| 开局等待 | 等待其准入 | 无需等待 |
+| 游戏输入 | 专服校验后允许 | 禁止 |
+
+排队、确认和首次准入期间修改房间版本会取消当前分配，重新同步后可再次排队。已开局或处于迁服恢复时冻结席位，仅允许观战者主动离开或被房主移除。此时移除观战者会释放其票据和连接授权。专服 Finish 后保留原房间。GameConnection.ReconnectAsync 的回调应按 MatchStatus.IsSpectator 选择正确票据，迁服时使用新 epoch 和新票。专服和中继接入见[部署文档](OnlineDeployment.md#自定义房间的专服协议)。

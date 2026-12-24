@@ -11,7 +11,6 @@ import xml.etree.ElementTree as ET
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "Server~/Tests"))
 from online import host, ACCOUNTS
-from platform_tests import register
 
 
 def main(editor, project, report):
@@ -26,7 +25,7 @@ def main(editor, project, report):
         (folder/"OnlineIntegration.asmdef").write_text(json.dumps(assembly))
         shutil.copy(Path(__file__).with_name("OnlineIntegrationTests.cs"), folder)
         with tempfile.TemporaryDirectory() as state, host(state, EJOY_STORAGE="sqlite", EJOY_REQUIRE_SESSION="true") as send:
-            register(send)
+            send("east", "Register", "server", host="localhost", port=7990, capacity=2, spectatorCapacity=2, region="east")
             subprocess.run([editor, "-batchmode", "-nographics", "-projectPath", project, "-logFile", report+".log",
                             "-runTests", "-testPlatform", "EditMode", "-testResults", report, "-testFilter", "OnlineIntegrationTests"],
                            env=dict(os.environ, SMOKE_URL=send.url, SMOKE_A=ACCOUNTS["owner"], SMOKE_B=ACCOUNTS["one"]),

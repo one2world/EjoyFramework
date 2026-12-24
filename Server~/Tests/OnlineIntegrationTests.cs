@@ -10,6 +10,8 @@ using NUnit.Framework;
 /// <summary>Test-only HTTP adapter. Install in a disposable Unity Editor test assembly via unity_probe.py.</summary>
 public sealed class OnlineIntegrationTests : IHttpClient
 {
+    [Serializable] private sealed class Cancel { public string action = "Cancel", searchId; }
+
     public void Send(HttpRequest request, Action<HttpResponse> reply)
     {
         using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
@@ -42,7 +44,7 @@ public sealed class OnlineIntegrationTests : IHttpClient
         Assert.AreEqual(OnlineError.None, await second.RespondAsync(friend.Value.Id, InvitationState.Accepted, Guid.NewGuid()));
         using var host = new HttpRosterService(owner);
         using var peer = new HttpRosterService(guest);
-        var room = await host.CreateAsync("Private", 2, true, Guid.NewGuid());
+        var room = await host.CreateRoomAsync("Private", 2, 1, Guid.NewGuid(), isPrivate: true, password: "invite-only", requireSeatApproval: true);
         Assert.IsTrue(room.Value.IsPrivate);
         Assert.AreEqual(0, (await peer.QueryAsync(new RoomQuery(5))).Value.Rooms.Count);
         var invitation = await first.InviteAsync(InvitationKind.Room, guest.PlayerId, room.Value.Id, Guid.NewGuid());
@@ -73,6 +75,21 @@ public sealed class OnlineIntegrationTests : IHttpClient
         Assert.AreEqual("Confirming", (await owner.QueueAsync(request, true)).Value.status);
         Assert.AreEqual("Assigned", (await owner.ConfirmMatchAsync(search, true)).Value.status);
         Assert.IsNotEmpty((await owner.GetMatchAsync()).Value.ticketId);
+        await owner.PostAsync(OnlineEndpoint.Match, new Cancel { searchId = search.ToString("N") });
+        var before = (await peer.SyncAsync(RosterKind.Room)).Value;
+        Assert.IsTrue(before.RequiresPassword);
+        var pending = await peer.RequestSeatChangeAsync(before, RoomMemberRole.Spectator, 0, Guid.NewGuid());
+        Assert.AreEqual(OnlineError.None, pending.Error);
+        var review = (await host.SyncAsync(RosterKind.Room)).Value;
+        Assert.AreEqual(RoomMemberRole.Spectator, review.SeatRequests[0].Role);
+        var confirmed = await host.ApproveSeatChangeAsync(review, review.SeatRequests[0].Id, Guid.NewGuid());
+        Assert.IsTrue(confirmed.Value.IsSpectator(guest.PlayerId));
+        var game = await owner.StartRoomMatchAsync(confirmed.Value, Guid.NewGuid(), "mode", "map", "", "east");
+        Assert.AreEqual(OnlineError.None, game.Error);
+        var observer = (await guest.GetMatchAsync()).Value;
+        Assert.IsTrue(observer.IsSpectator);
+        Assert.IsNotEmpty(observer.spectatorTicketId);
+        Assert.IsTrue(string.IsNullOrEmpty(observer.ticketId));
         using var renewed = (await guest.RenewAsync()).Value;
         Assert.IsTrue(guest.IsDisposed);
         Assert.AreEqual(OnlineError.None, await renewed.LogoutAsync());

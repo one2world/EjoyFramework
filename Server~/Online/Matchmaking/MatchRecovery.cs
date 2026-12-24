@@ -19,7 +19,8 @@ internal sealed partial class MatchService
             (string.IsNullOrEmpty(ticket.Region) || s.Region == ticket.Region ||
                 (!string.IsNullOrEmpty(ticket.FallbackRegion) && s.Region == ticket.FallbackRegion)))
             .Select(s => (Lease: s, Free: s.Capacity - Reserved(s.Id)))
-            .Where(s => s.Free >= size)
+            .Where(s => s.Free >= size && (ticket.Spectators.Length == 0 ||
+                s.Lease.SpectatorCapacity - ReservedSpectators(s.Lease.Id) >= ticket.Spectators.Length))
             .OrderByDescending(s => s.Lease.Region == ticket.Region)
             .ThenByDescending(s => s.Free).ThenBy(s => s.Lease.Id, StringComparer.Ordinal)
             .FirstOrDefault().Lease;
@@ -76,7 +77,7 @@ internal sealed partial class MatchService
             unit.Recovering = true;
             unit.Connections.Clear();
             unit.Generations.Clear();
-            foreach (string player in unit.Players)
+            foreach (string player in unit.Members())
                 unit.Tickets[player] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             Transition(unit, SearchStatus.Assigned);
         }

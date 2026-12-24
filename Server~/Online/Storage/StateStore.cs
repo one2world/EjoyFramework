@@ -13,8 +13,8 @@ internal readonly record struct Friendship(string First, string Second)
         string.CompareOrdinal(a, b) < 0 ? new(a, b) : new(b, a);
 }
 
-internal record Membership(RosterSnapshot Snapshot, Dictionary<string, DateTimeOffset> Seen, bool Private);
-internal record Receipt(string Actor, Guid Id, string Request, JsonElement Result, DateTimeOffset Until);
+internal record Membership(RosterSnapshot Snapshot, Dictionary<string, DateTimeOffset> Seen, bool Private, string Verifier = null);
+internal record Receipt(string Actor, Guid Id, string Request, JsonElement Result, DateTimeOffset Until, string SecretVerifier = null);
 internal record Login(string Player, string Device, DateTimeOffset Until, string Account);
 internal record Notice(long Sequence, string Type, string Source, string Value, DateTimeOffset At, string Channel = null);
 
@@ -78,7 +78,8 @@ internal sealed partial class OnlineState
         Dirty = true;
     }
 
-    public object Once<T>(string actor, Guid id, T request, Func<object> run, bool durable = false)
+    public object Once<T>(string actor, Guid id, T request, Func<object> run, bool durable = false,
+        Func<string, bool> verifySecret = null, Func<object, string> captureVerifier = null)
     {
         if (id == Guid.Empty) return new { error = OnlineError.Conflict };
         if (!Persistent)
@@ -87,10 +88,15 @@ internal sealed partial class OnlineState
         string key = actor + "/" + id;
         string fingerprint = Digest(typeof(T).Name + JsonSerializer.Serialize(request));
         if (Operations.TryGetValue(key, out var prior) && prior.Until > Now)
-            return prior.Request == fingerprint ? prior.Result : new { error = OnlineError.Conflict };
+        {
+            if (prior.Request != fingerprint || (prior.SecretVerifier != null &&
+                verifySecret?.Invoke(prior.SecretVerifier) != true)) return new { error = OnlineError.Conflict };
+            return prior.Result;
+        }
         if (!Persistent && Operations.Count >= 4096) return new { error = OnlineError.Unavailable };
         var result = run();
-        Operations[key] = new(actor, id, fingerprint, JsonSerializer.SerializeToElement(result, StateStore.Json), durable ? DateTimeOffset.MaxValue : Now.AddMinutes(Persistent ? 60 : 2));
+        Operations[key] = new(actor, id, fingerprint, JsonSerializer.SerializeToElement(result, StateStore.Json),
+            durable ? DateTimeOffset.MaxValue : Now.AddMinutes(Persistent ? 60 : 2), captureVerifier?.Invoke(result));
         Dirty = true;
         return result;
     }
