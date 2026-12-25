@@ -24,7 +24,7 @@ internal static class UdpAuthorityProbe
             command.Value = (byte)value; return true;
         }
     }
-    private sealed class State { public int Sum, Accepted, Missing; }
+    private sealed class State { public int Sum, Accepted, Missing, StartupMissing; }
     private sealed class Simulation : ISystem
     {
         public TickAuthoritativeServer<Command, Codec> Server;
@@ -37,7 +37,11 @@ internal static class UdpAuthorityProbe
             {
                 var state = States[active.Peer.ConnectionId];
                 if (active.Selection.HasCommand) { state.Accepted++; state.Sum += active.Selection.Command.Value; }
-                else state.Missing++;
+                else
+                {
+                    state.Missing++;
+                    if (state.Accepted == 0) state.StartupMissing++;
+                }
             }
         }
     }
@@ -53,6 +57,7 @@ internal static class UdpAuthorityProbe
     {
         int port = int.Parse(args[1]); string report = args[2]; int role = args[0] == "authority-server" ? 0 : int.Parse(args[3]);
         int rate = int.Parse(args[role == 0 ? 3 : 4]);
+        bool batch = Array.IndexOf(args, "--batch-inputs") >= 0;
         using var transport = new UdpNetTransport(maxPeers: 2, retrySeconds: 0.04, timeoutSeconds: 4);
         var watch = Stopwatch.StartNew();
         int connected = 0, disconnected = 0;
@@ -62,7 +67,8 @@ internal static class UdpAuthorityProbe
         {
             using var world = new World();
             using var server = new TickAuthoritativeServer<Command, Codec>(transport, world, new Codec(),
-                new TickServerOptions(maxPeers: 2, commandWindowSize: 64, maxPayloadBits: 8, tickRate: rate));
+                new TickServerOptions(maxPeers: 2, commandWindowSize: 64, maxPayloadBits: 8, tickRate: rate,
+                    maxInputsPerPacket: batch ? TickInputBatchCodec.MaxFrames : 1));
             var simulation = new Simulation { Server = server }; server.AddSystem(EcsPhase.TickSimulation, simulation);
             server.ConnectionObserved += handle =>
             {
@@ -98,7 +104,7 @@ internal static class UdpAuthorityProbe
             foreach (var pair in simulation.States)
             {
                 var state = pair.Value; passed &= state.Sum == state.Accepted && state.Accepted > rate * 3;
-                states.Add(new { id = pair.Key, sum = state.Sum, accepted = state.Accepted, missing = state.Missing });
+                states.Add(new { id = pair.Key, sum = state.Sum, accepted = state.Accepted, missing = state.Missing, startupMissing = state.StartupMissing });
             }
             File.WriteAllText(report, JsonSerializer.Serialize(new { mode = args[0], pid = Environment.ProcessId, passed, connected, disconnected,
                 tickRate = rate, ticks = server.ClockTick, simulationCalls = simulation.Calls, states, callbackFailures = transport.CallbackFailures }));
@@ -106,37 +112,62 @@ internal static class UdpAuthorityProbe
         }
         TickSessionWelcome welcomeState = default;
         bool initialized = false, finished = false, correct = true; uint latestSnapshotTick = 0, lastSentTick = 0;
-        int snapshots = 0, sum = 0, packets = 0; double welcomeReceivedAtSeconds = 0;
+        int snapshots = 0, sum = 0, packets = 0;
+        // Keep extrapolating from the freshest observed server clock. A delayed welcome
+        // or snapshot must not shift the estimate backwards between snapshot arrivals.
+        double tickOffset = double.NegativeInfinity;
+        void ObserveTick(uint tick) =>
+            tickOffset = Math.Max(tickOffset, tick - watch.Elapsed.TotalSeconds * rate);
         transport.OnData += (id, data) =>
         {
             var bytes = new ReadOnlySpan<byte>(data.Array, data.Offset, data.Count);
             if (TickSessionWelcomeCodec.TryDecode(bytes, 0xFA01, 1, out var welcome))
-            { welcomeState = welcome; initialized = true; welcomeReceivedAtSeconds = watch.Elapsed.TotalSeconds; lastSentTick = welcome.ServerTick; return; }
+            { welcomeState = welcome; initialized = true; ObserveTick(welcome.ServerTick); lastSentTick = welcome.ServerTick; return; }
             if (bytes.Length != 20 || bytes[0] != 0xFA) { correct = false; return; }
             uint tick = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4));
             if (tick < latestSnapshotTick) return;
+            ObserveTick(tick);
             latestSnapshotTick = tick; snapshots++; sum = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(8));
             correct &= sum == BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(12));
             if (bytes[1] == 2) finished = true;
         };
+        var buffer = new byte[TickInputBatchCodec.MaxBytes];
+        var frame = new byte[TickInputFrameCodec.HeaderSize + 1];
+        var payload = new byte[] { 1 };
+        int inputs = 0;
         transport.Connect("127.0.0.1", port);
         while (!finished && watch.Elapsed.TotalSeconds < 18)
         {
             transport.Poll();
             if (initialized && !finished)
             {
-                uint estimatedServerTick = welcomeState.ServerTick + (uint)((watch.Elapsed.TotalSeconds - welcomeReceivedAtSeconds) * welcomeState.TickRate);
-                // A retransmitted welcome can arrive several ticks late. Never target inputs
-                // behind a server tick already observed in an authoritative snapshot.
-                uint inputHorizonTick = Math.Max(estimatedServerTick, latestSnapshotTick) + (uint)(rate / 3);
+                uint estimatedServerTick = (uint)(watch.Elapsed.TotalSeconds * rate + tickOffset);
+                uint inputHorizonTick = estimatedServerTick + (uint)(rate / 3);
                 // Redundant future command frames tolerate packet loss; admission never runs simulation.
-                uint start = Math.Max(welcomeState.ServerTick + 1, lastSentTick > 7 ? lastSentTick - 7 : 1);
+                uint start = Math.Max(welcomeState.ServerTick + 1, lastSentTick > 11 ? lastSentTick - 11 : 1);
+                var writer = new TickInputBatchCodec.Writer(buffer);
                 for (uint tick = start; tick <= inputHorizonTick; tick++)
                 {
                     var h = new TickInputFrameHeader(welcomeState.Context.SessionEpoch, 1, tick, 0xFA01, 1, 8);
-                    var frame = new byte[TickInputFrameCodec.HeaderSize + 1];
-                    if (!TickInputFrameCodec.TryEncode(in h, new byte[] { 1 }, frame, out _, out _)) throw new InvalidOperationException("Encode failed");
-                    transport.Send(0, new ArraySegment<byte>(frame), NetDeliveryMethod.Unreliable); packets++;
+                    if (!TickInputFrameCodec.TryEncode(in h, payload, frame, out _, out _)) throw new InvalidOperationException("Encode failed");
+                    inputs++;
+                    if (!batch)
+                    {
+                        transport.Send(0, new ArraySegment<byte>(frame), NetDeliveryMethod.Unreliable);
+                        packets++;
+                    }
+                    else if (!writer.TryAppend(frame))
+                    {
+                        transport.Send(0, new ArraySegment<byte>(buffer, 0, writer.BytesWritten), NetDeliveryMethod.Unreliable);
+                        packets++;
+                        writer = new TickInputBatchCodec.Writer(buffer);
+                        if (!writer.TryAppend(frame)) throw new InvalidOperationException("Frame exceeds batch capacity.");
+                    }
+                }
+                if (writer.Count > 0)
+                {
+                    transport.Send(0, new ArraySegment<byte>(buffer, 0, writer.BytesWritten), NetDeliveryMethod.Unreliable);
+                    packets++;
                 }
                 lastSentTick = Math.Max(lastSentTick, inputHorizonTick);
             }
@@ -145,7 +176,7 @@ internal static class UdpAuthorityProbe
         transport.Disconnect(); transport.Poll();
         bool clientPassed = finished && correct && initialized && snapshots > 20 && sum > rate * 3 && transport.CallbackFailures == 0;
         File.WriteAllText(report, JsonSerializer.Serialize(new { mode = args[0], pid = Environment.ProcessId, role, passed = clientPassed, connected, disconnected,
-            tickRate = rate, serverTick = latestSnapshotTick, snapshots, sum, packets, pollIntervalMs = role == 1 ? 5 : 33, callbackFailures = transport.CallbackFailures }));
+            tickRate = rate, serverTick = latestSnapshotTick, snapshots, sum, inputs, packets, pollIntervalMs = role == 1 ? 5 : 33, callbackFailures = transport.CallbackFailures }));
         return clientPassed ? 0 : 1;
     }
 }

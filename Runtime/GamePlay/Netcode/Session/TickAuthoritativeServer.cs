@@ -24,7 +24,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             public bool Connected, Authorized, PendingRevoke, KickOnRemove, NotifyClosed;
             public TickCommandInbox<TCommand, TCodec> Inbox;
             public uint ProcessedCommandTick;
-            public int Packets, Bytes, QuotaDrops;
+            public int Packets, Bytes, QuotaDrops, Inputs;
+            public TickInputStats InputStats;
             public TickCommandAdmissionResult LastAdmission;
         }
 

@@ -32,10 +32,13 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public ulong Nonce, Token;
             public bool Connected;
             public double Seen, ControlSent = -1, HelloSent = -1;
-            public uint SendReliable, ReceiveReliable, SendLoose, ReceiveLoose;
+            // Keep the v1 wire counter shared for older receivers.
+            public uint SendReliable, ReceiveReliable, SendLoose, LastSequenced, LatestLoose;
+            public bool HasSequenced, HasLoose;
+            public readonly ReceiveWindow Unordered = new ReceiveWindow();
             public readonly Queue<Pending> Outgoing = new Queue<Pending>();
             public int OutgoingBytes;
-            public Assembly Reliable, Loose;
+            public Assembly Reliable, Sequenced;
             public readonly PeerTelemetry Telemetry = new PeerTelemetry();
         }
         private struct Event { public Kind Kind; public int Id; public byte[] Data; public NetDisconnectReason Reason; }
@@ -121,14 +124,18 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (peer == null || !peer.Connected) throw new InvalidOperationException("Peer is not connected.");
             if (method == NetDeliveryMethod.ReliableOrdered && (peer.Outgoing.Count >= 64 || peer.OutgoingBytes + data.Count > 1024 * 1024))
                 throw new InvalidOperationException("Reliable send budget exhausted; apply backpressure.");
-            var copy = new byte[data.Count]; if (data.Count != 0) Buffer.BlockCopy(data.Array, data.Offset, copy, 0, data.Count);
-            if (method == NetDeliveryMethod.ReliableOrdered)
+            // Only retransmission needs an owned copy. SendTo consumes the wire buffer synchronously.
+            if (method != NetDeliveryMethod.ReliableOrdered)
             {
-                var pending = new Pending { Sequence = ++peer.SendReliable, Data = copy };
-                peer.Outgoing.Enqueue(pending); peer.OutgoingBytes += copy.Length;
-                if (peer.Outgoing.Count == 1) Transmit(peer, pending, method);
+                SendFragments(peer, method, unchecked(++peer.SendLoose), data);
+                return;
             }
-            else Transmit(peer, new Pending { Sequence = ++peer.SendLoose, Data = copy }, method);
+            var copy = new byte[data.Count];
+            if (data.Count != 0) Buffer.BlockCopy(data.Array, data.Offset, copy, 0, data.Count);
+            var pending = new Pending { Sequence = unchecked(++peer.SendReliable), Data = copy };
+            peer.Outgoing.Enqueue(pending);
+            peer.OutgoingBytes += copy.Length;
+            if (peer.Outgoing.Count == 1) Transmit(peer, pending);
         }
         /// <summary>Best-effort admission when a peer may close during Poll before its deferred disconnect callback.
         /// Returns false only for an unavailable peer; payload errors and reliable backpressure still throw.</summary>
@@ -220,7 +227,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     if (peer.Outgoing.Count > 0 && peer.Outgoing.Peek().FirstSent >= 0 && now - peer.Outgoing.Peek().FirstSent > m_TimeoutSeconds)
                     { Drop(peer, true, NetDisconnectReason.KeepAliveTimeout); continue; }
                     if (peer.Connected && peer.Outgoing.Count > 0 && now - peer.Outgoing.Peek().Sent >= m_RetryIntervalSeconds)
-                    { Retransmissions++; peer.Telemetry.RecordOutcome(false); Transmit(peer, peer.Outgoing.Peek(), NetDeliveryMethod.ReliableOrdered); }
+                    { Retransmissions++; peer.Telemetry.RecordOutcome(false); Transmit(peer, peer.Outgoing.Peek()); }
                 }
             }
             finally { m_Polling = false; }

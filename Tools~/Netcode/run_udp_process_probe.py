@@ -3,11 +3,18 @@
 import sys
 import argparse,heapq,ipaddress,json,os,selectors,socket,subprocess,time
 from pathlib import Path
-parser=argparse.ArgumentParser();parser.add_argument('--dotnet');parser.add_argument('--dll');parser.add_argument('--player');parser.add_argument('--output',required=True,type=Path);parser.add_argument('--impaired',action='store_true');parser.add_argument('--authority',action='store_true');parser.add_argument('--tick-rate',type=int,default=60);parser.add_argument('--rounds',type=int,default=1,choices=[1,2]);parser.add_argument('--prediction-faults',action='store_true');parser.add_argument('--drop-disconnects',action='store_true');parser.add_argument('--authority-blackout',action='store_true');parser.add_argument('--timeout',type=float);parser.add_argument('--first-client-role',type=int,choices=[1,2]);parser.add_argument('--player-extra-args',nargs=argparse.REMAINDER,default=[]);a=parser.parse_args();a.output.mkdir(parents=True,exist_ok=True)
+parser=argparse.ArgumentParser();parser.add_argument('--dotnet');parser.add_argument('--dll');parser.add_argument('--player');parser.add_argument('--output',required=True,type=Path);parser.add_argument('--impaired',action='store_true');parser.add_argument('--authority',action='store_true');parser.add_argument('--tick-rate',type=int,default=60);parser.add_argument('--rounds',type=int,default=1,choices=[1,2]);parser.add_argument('--prediction-faults',action='store_true');parser.add_argument('--drop-disconnects',action='store_true');parser.add_argument('--authority-blackout',action='store_true');parser.add_argument('--timeout',type=float);parser.add_argument('--first-client-role',type=int,choices=[1,2]);parser.add_argument('--player-extra-args',nargs=argparse.REMAINDER,default=[]);
+parser.add_argument('--batch-inputs',action='store_true')
+parser.add_argument('--mobile-jitter',action='store_true',help='106 ± 17 ms one-way, 23 drops per 1000 packets')
+a=parser.parse_args()
+if a.batch_inputs and (not a.authority or a.player):parser.error('--batch-inputs requires .NET --authority')
+if a.mobile_jitter and a.impaired:parser.error('choose one impairment profile')
+a.output.mkdir(parents=True,exist_ok=True)
 sel=selectors.DefaultSelector();pending=[];serial=0;stats={'received':0,'dropped':0,'delayed':0,'duplicated':0,'bindings':[]};children=[];logs=[];relays=[];first_client_ready=False
 def launch(name,*args):
  log=(a.output/(name+'.log')).open('w');logs.append(log)
  command=[a.dotnet,a.dll,*map(str,args)]
+ if a.batch_inputs:command.append('--batch-inputs')
  if a.player:
   server=args[0].endswith('server');command=[a.player,'-batchmode','-nographics','--fps-mode','server' if server else 'client','--fps-port',str(args[1]),'--fps-report',str(args[2]),'--fps-role','0' if server else str(args[3]),'--fps-tick-rate',str(a.tick_rate),'--fps-rounds',str(a.rounds),'--fps-prediction-faults',str(a.prediction_faults).lower(),'-logFile',str(a.output/(name+'-unity.log'))]
  if a.player:command.extend(a.player_extra_args)
@@ -117,6 +124,10 @@ try:
    if a.impaired and (n%7==0 or (kind in (1,2) and handshake not in relay['handshakes'])):
     relay['handshakes'].add(handshake);stats['dropped']+=1;continue
    delay=(.012+(n%5)*.009) if a.impaired else 0
+   if a.mobile_jitter:
+    if (n*347)%1000 < 23:
+     stats['dropped']+=1;continue
+    delay=.089+((n*17)%35)*.001
    if a.prediction_faults and kind==5 and reverse and 2.6<=age<4.4:
     delay+=1.7;stats['historyDelayPackets']=stats.get('historyDelayPackets',0)+1
    serial+=1;heapq.heappush(pending,(time.monotonic()+delay,serial,target,dest,data));stats['delayed']+=int(delay>0)
@@ -127,7 +138,7 @@ try:
   p.wait()
  reports={name:json.loads((a.output/(name+'.json')).read_text()) for name in ['server','client1','client2'] if (a.output/(name+'.json')).exists()}
  passed=len(reports)==3 and all(v['passed'] for v in reports.values()) and len({v['pid'] for v in reports.values()})==3 and all(p.returncode==0 for p in children)
- stats.update(passed=passed,impaired=a.impaired,firstClientRole=a.first_client_role,reports=reports,exitCodes=[p.returncode for p in children])
+ stats.update(passed=passed,batchInputs=a.batch_inputs,mobileJitter=a.mobile_jitter,impaired=a.impaired,firstClientRole=a.first_client_role,reports=reports,exitCodes=[p.returncode for p in children])
  (a.output/'result.json').write_text(json.dumps(stats,indent=2)+'\n');print(json.dumps(stats));raise SystemExit(0 if passed else 1)
 except Exception as error:
  stats.update(passed=False,error=str(error),firstClientRole=a.first_client_role,exitCodes=[p.poll() for p in children])

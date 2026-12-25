@@ -565,9 +565,86 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
             Assert.That(m_Server.IsFaulted, Is.True);
         }
 
-        [Test]
-        public void WarmFakeTransportAuthorityPathAllocatesNothingWithoutClaimingLoopbackZeroGc()
+        private void EnableBatches()
         {
+            m_Server.Dispose();
+            m_Transport = new ServerFakeTransport();
+            m_Server = new TickAuthoritativeServer<ServerTestCommand, ServerTestCodec>(m_Transport, m_World,
+                new ServerTestCodec { Error = m_CodecError }, new TickServerOptions(maxPeers: 2, tickRate: 8,
+                    maxPayloadBits: 8, maxInputsPerPacket: 4, maxPeerInputsPerFrame: 4));
+        }
+
+        private static byte[] Pack(params byte[][] frames)
+        {
+            var bytes = new byte[TickInputBatchCodec.MaxBytes];
+            var writer = new TickInputBatchCodec.Writer(bytes);
+            foreach (var frame in frames) Assert.True(writer.TryAppend(frame));
+            return bytes.AsSpan(0, writer.BytesWritten).ToArray();
+        }
+
+        [Test]
+        public void BatchChargesEveryEntryAndKeepsIndependentSessionChecks()
+        {
+            EnableBatches();
+            Connect();
+            var one = ServerTestFrames.Frame(1, 1, 1);
+            var two = ServerTestFrames.Frame(1, 2, 2);
+            m_Transport.QueueData(1, Pack(two, ServerTestFrames.Frame(2, 3, 255), one, two));
+            m_Transport.QueueData(1, ServerTestFrames.Frame(1, 3, 255));
+            m_Server.RunFrame(0.125);
+            var peer = Peer(0);
+            Assert.AreEqual(4, peer.InputsThisFrame);
+            Assert.AreEqual(1, peer.QuotaDropsThisFrame);
+            Assert.AreEqual(2, peer.InputStats.Accepted);
+            Assert.AreEqual(1, peer.InputStats.Rejected);
+            Assert.AreEqual(1, peer.InputStats.Duplicates);
+            Assert.AreEqual(4, peer.InputStats.AverageBatchSize);
+            Assert.AreEqual(1, peer.InputStats.LastAcceptedLead);
+            Assert.AreEqual(1, peer.LastProcessedCommandTick);
+            m_Transport.QueueData(1, one);
+            m_Server.RunFrame(0.25);
+            Assert.AreEqual(1, Peer(0).InputStats.Stale);
+            Assert.AreEqual(1, Peer(0).InputStats.Missing);
+            Assert.AreEqual(2, Peer(0).LastProcessedCommandTick);
+        }
+
+        [Test]
+        public void MalformedOrOverBudgetBatchAdmitsNoPrefix()
+        {
+            EnableBatches();
+            Connect();
+            var frame = ServerTestFrames.Frame(1, 1, 1);
+            var packet = Pack(frame, frame);
+            Array.Resize(ref packet, packet.Length - 1);
+            m_Transport.QueueData(1, packet);
+            m_Transport.QueueData(1, Pack(frame, frame, frame, frame, frame));
+            m_Server.RunFrame(0);
+            Assert.AreEqual(0, Peer(0).PendingCommandCount);
+            Assert.AreEqual(1, Peer(0).QuotaDropsThisFrame);
+            Assert.AreEqual(TickInputFrameError.InvalidBatch, Peer(0).LastAdmission.FrameError);
+        }
+
+        [Test]
+        public void BatchesAreOptInAndBounded()
+        {
+            Connect();
+            var frame = ServerTestFrames.Frame(1, 1, 1);
+            var packet = Pack(frame);
+            var writer = new TickInputBatchCodec.Writer(packet);
+            Assert.True(writer.TryAppend(frame));
+            Assert.False(writer.TryAppend(frame));
+            Assert.AreEqual(packet.Length, writer.BytesWritten);
+            m_Transport.QueueData(1, packet);
+            m_Server.RunFrame(0);
+            Assert.AreEqual(0, Peer(0).PendingCommandCount);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void WarmFakeTransportAuthorityPathAllocatesNothingWithoutClaimingLoopbackZeroGc(bool batch)
+        {
+            if (batch) EnableBatches();
+            var packet = new byte[76];
             m_Server.AddSystem(EcsPhase.TickSimulation, new ServerTestSystem { Action = (w, t) => w.Get<Total>(m_Total).Calls++ });
             Connect();
             var context = ServerTestFrames.Context(1);
@@ -582,7 +659,13 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Session
                     var header = new TickInputFrameHeader(context.SessionEpoch, context.WorldEpoch,
                         m_Server.LastCompletedTick + 1, 0x401, 1, 8);
                     TickInputFrameCodec.TryEncode(in header, payload, frame, out _, out _);
-                    m_Transport.QueueData(1, frame); // Fake stores a borrowed array until this immediate pump.
+                    if (batch)
+                    {
+                        var writer = new TickInputBatchCodec.Writer(packet);
+                        writer.TryAppend(frame);
+                        writer.TryAppend(frame);
+                    }
+                    m_Transport.QueueData(1, batch ? packet : frame);
                     completed += m_Server.RunFrame(0.125);
                 }
             };

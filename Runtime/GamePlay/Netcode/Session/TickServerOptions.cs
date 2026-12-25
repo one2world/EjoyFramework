@@ -12,6 +12,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         public int MaxPollDataBytes { get; }
         public int MaxPeerPacketsPerFrame { get; }
         public int MaxPeerDataBytesPerFrame { get; }
+        public int MaxInputsPerPacket { get; }
+        public int MaxPeerInputsPerFrame { get; }
         public int TickRate { get; }
         public int MaxTicksPerFrame { get; }
         public double MaxFrameDeltaSeconds { get; }
@@ -22,7 +24,8 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             int maxPayloadBits = TickInputFrameCodec.DefaultMaxPayloadBits, int maxPollEvents = 512,
             int maxPollDataBytes = 1024 * 1024, int maxPeerPacketsPerFrame = 64,
             int maxPeerDataBytesPerFrame = 64 * 1024, int tickRate = 30, int maxTicksPerFrame = 4,
-            double maxFrameDeltaSeconds = 0.25, uint initialTick = 0)
+            double maxFrameDeltaSeconds = 0.25, uint initialTick = 0,
+            int maxInputsPerPacket = 1, int? maxPeerInputsPerFrame = null)
         {
             Range(maxPeers, 1, 1024, nameof(maxPeers));
             Range(commandWindowSize, 1, 1024, nameof(commandWindowSize));
@@ -32,6 +35,10 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             int inputFrameBytes = checked(TickInputFrameCodec.HeaderSize + (int)(((long)maxPayloadBits + 7) / 8));
             Range(maxPollDataBytes, inputFrameBytes, 16 * 1024 * 1024, nameof(maxPollDataBytes));
             Range(maxPeerDataBytesPerFrame, inputFrameBytes, maxPollDataBytes, nameof(maxPeerDataBytesPerFrame));
+            Range(maxInputsPerPacket, 1, TickInputBatchCodec.MaxFrames, nameof(maxInputsPerPacket));
+            MaxInputsPerPacket = maxInputsPerPacket;
+            MaxPeerInputsPerFrame = maxPeerInputsPerFrame ?? maxPeerPacketsPerFrame;
+            Range(MaxPeerInputsPerFrame, maxInputsPerPacket, 65536, nameof(maxPeerInputsPerFrame));
             Range(tickRate, 1, 1000, nameof(tickRate));
             Range(maxTicksPerFrame, 1, 128, nameof(maxTicksPerFrame));
             if (!Finite(maxFrameDeltaSeconds) || maxFrameDeltaSeconds <= 0 || !Finite(maxFrameDeltaSeconds * tickRate))

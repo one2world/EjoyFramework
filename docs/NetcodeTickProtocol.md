@@ -63,3 +63,22 @@ Epoch equality is **not authentication**. Future session/transport admission mus
 New NUnit tests were authored first for golden bytes, endian layout, widths/offsets, failure atomicity, canonical padding, hostile lengths, strict context, overlap, explicit command roundtrips and warmed allocation behavior. Allocation tests use Unity's GC constraint conditionally or CLR thread allocation counters, with a positive control.
 
 `Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Codec.Tests.csproj` source-links only these six runtime codec files and three offline test files. It does not include legacy session/transport tests. **No restore, build or test run was performed** for this slice. Coverage and repeated-run stability are unmeasured; future CoreCLR success is not Unity/Mono/IL2CPP validation.
+
+## EJTB v1
+
+The optional batch envelope wraps complete EJTI frames. All integers are little endian.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | ASCII EJTB |
+| 4 | 1 | Version 1 |
+| 5 | 1 | Entry count 1–32 |
+| 6 onward | variable | Repeated uint16 byte length and exactly that many EJTI bytes |
+
+Maximum packet size is 1100 bytes including the envelope. TickInputBatchCodec.TryOpen
+checks all lengths, count, version and exact end before returning a borrowed reader.
+Nested envelopes are never recursively decoded. Each entry independently goes
+through TickCommandInbox.TryAdmit with its own session, world, schema, revision,
+tick and payload checks. A bad inner frame does not invalidate other valid entries.
+Session context checks do not provide cryptographic sender authentication.
+See [server options and diagnostics](TickAuthoritativeSession.md#redundant-udp-inputs).

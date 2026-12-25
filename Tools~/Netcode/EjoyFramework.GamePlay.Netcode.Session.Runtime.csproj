@@ -21,6 +21,7 @@
     <Compile Include="../../Runtime/GamePlay/Netcode/Session/TickInputFrameContext.cs" />
     <Compile Include="../../Runtime/GamePlay/Netcode/Session/TickInputFrameError.cs" />
     <Compile Include="../../Runtime/GamePlay/Netcode/Session/TickInputFrameCodec.cs" />
+    <Compile Include="../../Runtime/GamePlay/Netcode/Session/TickInputBatchCodec.cs" />
     <Compile Include="../../Runtime/GamePlay/Netcode/Session/ITickCommandCodec.cs" />
     <Compile Include="../../Runtime/GamePlay/Netcode/Session/TickSessionWelcome.cs" />
     <Compile Include="../../Runtime/GamePlay/Netcode/Session/TickCommandInbox.cs" />

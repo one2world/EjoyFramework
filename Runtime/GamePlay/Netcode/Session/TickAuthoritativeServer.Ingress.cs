@@ -10,7 +10,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             m_PollEvents = m_PollBytes = 0;
             for (int i = 0; i < m_Peers.Length; i++)
             {
-                m_Peers[i].Packets = m_Peers[i].Bytes = m_Peers[i].QuotaDrops = 0;
+                m_Peers[i].Packets = m_Peers[i].Bytes = m_Peers[i].QuotaDrops = m_Peers[i].Inputs = 0;
             }
         }
 
@@ -77,6 +77,23 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             finally { m_HandlerDepth--; }
         }
 
+        private static void Admit(ref PeerSlot peer, ReadOnlySpan<byte> frame)
+        {
+            peer.LastAdmission = default;
+            peer.LastAdmission = peer.Inbox.TryAdmit(frame);
+            switch (peer.LastAdmission.Status)
+            {
+                case TickCommandAdmissionStatus.Accepted:
+                    peer.InputStats.Accepted++;
+                    peer.InputStats.LastAcceptedLead = peer.Inbox.LastAcceptedLead;
+                    break;
+                case TickCommandAdmissionStatus.StaleTick: peer.InputStats.Stale++; break;
+                case TickCommandAdmissionStatus.Duplicate: peer.InputStats.Duplicates++; break;
+                case TickCommandAdmissionStatus.OutsideWindow: peer.InputStats.OutsideWindow++; break;
+                default: peer.InputStats.Rejected++; break;
+            }
+        }
+
         private void HandleData(int connectionId, ArraySegment<byte> payload)
         {
             if (!EnterTransportHandler(payload.Count)) return;
@@ -95,8 +112,30 @@ namespace EjoyFramework.GamePlay.Netcode.Session
                 }
                 peer.Packets++;
                 peer.Bytes += payload.Count;
-                peer.LastAdmission = default; // A throwing codec must not leave a previous acceptance visible.
-                peer.LastAdmission = peer.Inbox.TryAdmit(payload.AsSpan());
+                var packet = payload.AsSpan();
+                bool batched = m_Options.MaxInputsPerPacket > 1 && TickInputBatchCodec.IsBatch(packet);
+                TickInputBatchCodec.Reader reader = default;
+                if (batched && !TickInputBatchCodec.TryOpen(packet, out reader))
+                {
+                    peer.InputStats.Rejected++;
+                    peer.LastAdmission = new TickCommandAdmissionResult(TickCommandAdmissionStatus.FrameRejected,
+                        TickInputFrameError.InvalidBatch);
+                    return;
+                }
+                int count = batched ? reader.Count : 1;
+                if (count > m_Options.MaxInputsPerPacket || count > m_Options.MaxPeerInputsPerFrame - peer.Inputs)
+                {
+                    peer.QuotaDrops++;
+                    return;
+                }
+                peer.Inputs += count;
+                if (!batched) Admit(ref peer, packet);
+                else
+                {
+                    peer.InputStats.Batches++;
+                    peer.InputStats.BatchedInputs += count;
+                    while (reader.TryRead(out var frame)) Admit(ref peer, frame);
+                }
             }
             catch (Exception error) { LatchFailure(error); }
             finally { m_HandlerDepth--; }

@@ -14,22 +14,22 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         private static void Write64(byte[] bytes, int offset, ulong value)
         { Write32(bytes, offset, (uint)value); Write32(bytes, offset + 4, (uint)(value >> 32)); }
         private void Packet(Peer peer, Kind kind, NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered,
-            uint sequence = 0, byte[] data = null, int fragment = 0, int fragments = 0)
+            uint sequence = 0, ArraySegment<byte> data = default, int fragment = 0, int fragments = 0)
             => PacketTo(peer.Endpoint, kind, peer.Nonce, peer.Token, method, sequence, data, fragment, fragments, peer);
         private void PacketTo(IPEndPoint endpoint, Kind kind, ulong nonce, ulong token,
             NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered,
-            uint sequence = 0, byte[] data = null, int fragment = 0, int fragments = 0, Peer statsPeer = null)
+            uint sequence = 0, ArraySegment<byte> data = default, int fragment = 0, int fragments = 0, Peer statsPeer = null)
         {
             if (m_Socket == null) return;
             Array.Clear(m_Send, 0, HeaderBytes);
             Write32(m_Send, 0, Magic); m_Send[4] = 1; m_Send[5] = (byte)kind; m_Send[6] = (byte)method;
             Write64(m_Send, 8, nonce); Write64(m_Send, 16, token); Write32(m_Send, 24, sequence);
-            int length = data?.Length ?? 0, offset = fragment * FragmentBytes;
-            int size = data == null ? 0 : Math.Min(FragmentBytes, length - offset);
+            int length = data.Count, offset = fragment * FragmentBytes;
+            int size = Math.Min(FragmentBytes, length - offset);
             Write32(m_Send, 28, (uint)length);
             m_Send[32] = (byte)fragment; m_Send[34] = (byte)fragments;
             m_Send[36] = (byte)size; m_Send[37] = (byte)(size >> 8);
-            if (size > 0) Buffer.BlockCopy(data, offset, m_Send, HeaderBytes, size);
+            if (size > 0) Buffer.BlockCopy(data.Array, data.Offset + offset, m_Send, HeaderBytes, size);
             int wireBytes = HeaderBytes + size;
             try
             {
@@ -74,10 +74,15 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 || (bucket > 0 && token == ComputeCookie(endpoint, nonce, activePeerId, epoch, bucket - 1));
         }
         private void Control(Peer peer, Kind kind) { Packet(peer, kind); peer.ControlSent = Now; }
-        private void Transmit(Peer peer, Pending pending, NetDeliveryMethod method)
+        private void SendFragments(Peer peer, NetDeliveryMethod method, uint sequence, ArraySegment<byte> data)
         {
-            int count = Math.Max(1, (pending.Data.Length + FragmentBytes - 1) / FragmentBytes);
-            for (int i = 0; i < count; i++) Packet(peer, Kind.Data, method, pending.Sequence, pending.Data, i, count);
+            int count = Math.Max(1, (data.Count + FragmentBytes - 1) / FragmentBytes);
+            for (int i = 0; i < count; i++) Packet(peer, Kind.Data, method, sequence, data, i, count);
+        }
+
+        private void Transmit(Peer peer, Pending pending)
+        {
+            SendFragments(peer, NetDeliveryMethod.ReliableOrdered, pending.Sequence, new ArraySegment<byte>(pending.Data));
             pending.Sent = Now;
             if (pending.FirstSent < 0) pending.FirstSent = pending.Sent;
         }
@@ -213,7 +218,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                         peer.Telemetry.RecordRttSample((now - acked.FirstSent) * 1000.0);
                         peer.Telemetry.RecordOutcome(true);
                     }
-                    if (peer.Outgoing.Count > 0) Transmit(peer, peer.Outgoing.Peek(), NetDeliveryMethod.ReliableOrdered);
+                    if (peer.Outgoing.Count > 0) Transmit(peer, peer.Outgoing.Peek());
                 }
                 return;
             }
@@ -224,13 +229,22 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             bool reliable = method == NetDeliveryMethod.ReliableOrdered;
             if (reliable && sequence == peer.ReceiveReliable) { Packet(peer, Kind.Ack, sequence: sequence); return; }
             if (reliable && sequence != unchecked(peer.ReceiveReliable + 1)) return;
-            if (!reliable && !Newer(sequence, peer.ReceiveLoose)) return;
-            var assembly = reliable ? peer.Reliable : peer.Loose;
-            if (assembly == null || assembly.Sequence != sequence)
+            bool unordered = method == NetDeliveryMethod.Unreliable;
+            Assembly assembly;
+            if (unordered)
             {
-                if (assembly != null && !Newer(sequence, assembly.Sequence)) return;
-                assembly = new Assembly { Sequence = sequence, Data = new byte[total], Count = count };
-                if (reliable) peer.Reliable = assembly; else peer.Loose = assembly;
+                if (!peer.Unordered.TryStart(sequence, (int)total, count, out assembly)) return;
+            }
+            else
+            {
+                if (!reliable && peer.HasSequenced && !Newer(sequence, peer.LastSequenced)) return;
+                assembly = reliable ? peer.Reliable : peer.Sequenced;
+                if (assembly == null || assembly.Sequence != sequence)
+                {
+                    if (assembly != null && !Newer(sequence, assembly.Sequence)) return;
+                    assembly = new Assembly { Sequence = sequence, Data = new byte[total], Count = count };
+                    if (reliable) peer.Reliable = assembly; else peer.Sequenced = assembly;
+                }
             }
             if (assembly.Data.Length != total || assembly.Count != count) { RejectedDatagrams++; return; }
             ulong bit = 1UL << fragment;
@@ -250,13 +264,24 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
             else
             {
-                if (method == NetDeliveryMethod.UnreliableSequenced && peer.ReceiveLoose != 0)
+                if (unordered) peer.Unordered.Commit(sequence);
+                else
                 {
-                    uint gap = unchecked(sequence - peer.ReceiveLoose - 1u);
-                    if (gap > 0) peer.Telemetry.RecordLosses((int)Math.Min(gap, 64u));
+                    peer.LastSequenced = sequence;
+                    peer.HasSequenced = true;
+                    peer.Sequenced = null;
+                }
+                if (!peer.HasLoose || Newer(sequence, peer.LatestLoose))
+                {
+                    if (!unordered && peer.HasLoose)
+                    {
+                        uint gap = unchecked(sequence - peer.LatestLoose - 1u);
+                        if (gap > 0) peer.Telemetry.RecordLosses((int)Math.Min(gap, 64u));
+                    }
+                    peer.LatestLoose = sequence;
+                    peer.HasLoose = true;
                 }
                 peer.Telemetry.RecordOutcome(true);
-                peer.ReceiveLoose = sequence; peer.Loose = null;
             }
         }
     }

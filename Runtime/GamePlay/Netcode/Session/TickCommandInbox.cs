@@ -43,6 +43,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         // Read-only diagnostics remain available on the owner thread after fault/close.
         public TickInputFrameContext Context { get { EnsureOwnerThread(); return m_Context; } }
         public int WindowSize { get { EnsureOwnerThread(); return m_Slots.Length; } }
+        internal int LastAcceptedLead { get; private set; }
         public int PendingCommandCount { get { EnsureOwnerThread(); return m_PendingCommandCount; } }
         public uint LastSimulatedTick { get { EnsureOwnerThread(); return m_LastSimulatedTick; } }
         /// <summary>Highest actually consumed command tick; zero means none known here, not baseline acknowledgment.</summary>
@@ -104,6 +105,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
                 if (reader.BitPosition != header.PayloadBitLength || reader.RemainingBits != 0)
                     return Result(TickCommandAdmissionStatus.PayloadNotFullyConsumed);
                 m_Slots[index] = new Slot { Tick = tick, Command = command };
+                LastAcceptedLead = (int)(tick - m_LastSimulatedTick);
                 m_PendingCommandCount++;
                 return Result(TickCommandAdmissionStatus.Accepted);
             }

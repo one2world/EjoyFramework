@@ -20,6 +20,72 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
             server.StartServer(0); client.Connect("127.0.0.1", server.LocalPort);
             Pump(() => peer > 0 && client.ClientState == NetConnectionState.Connected);
         }
+        // Exercise the real wire parser with controlled send order on a connected loopback peer.
+        private void Datagram(uint sequence, NetDeliveryMethod method, int fragment = 0, int count = 1)
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var instance = typeof(UdpNetTransport).GetField("m_Client", flags).GetValue(client);
+            var send = typeof(UdpNetTransport).GetMethod("Packet", flags);
+            var data = new byte[count == 1 ? 1 : 1200];
+            data[0] = (byte)sequence;
+            var kind = Enum.Parse(send.GetParameters()[1].ParameterType, "Data");
+            send.Invoke(client, new object[] { instance, kind, method, sequence, new ArraySegment<byte>(data), fragment, count });
+        }
+
+        [Test]
+        public void UnorderedDeduplicatesWithinWindowAndIsIndependentOfSnapshots()
+        {
+            var received = new System.Collections.Generic.List<byte>();
+            server.OnData += (_, d) => received.Add(d.Array[d.Offset]);
+            var loose = NetDeliveryMethod.Unreliable;
+            Datagram(102, loose);
+            Datagram(200, NetDeliveryMethod.UnreliableSequenced);
+            Datagram(199, NetDeliveryMethod.UnreliableSequenced);
+            Datagram(100, loose);
+            Datagram(101, loose);
+            Datagram(100, loose);
+            Datagram(38, loose);
+            Datagram(39, loose);
+            Pump(() => received.Count >= 5);
+            CollectionAssert.AreEqual(new byte[] { 102, 200, 100, 101, 39 }, received);
+            Assert.True(server.TryGetUnreliableStats(peer, out var stats));
+            Assert.AreEqual(3, stats.Reordered);
+            Assert.AreEqual(1, stats.Duplicates);
+            Assert.AreEqual(1, stats.TooOld);
+        }
+
+        [Test]
+        public void InterleavedFragmentsSurviveWrapAndIndependentNewerDelivery()
+        {
+            var received = new System.Collections.Generic.List<byte>();
+            server.OnData += (_, d) => received.Add(d.Array[d.Offset]);
+            var loose = NetDeliveryMethod.Unreliable;
+            Datagram(uint.MaxValue - 1, loose);
+            Datagram(uint.MaxValue, loose, 0, 2);
+            Datagram(0, loose, 1, 2);
+            Datagram(1, loose);
+            Datagram(0, loose, 0, 2);
+            Datagram(uint.MaxValue, loose, 1, 2);
+            Pump(() => received.Count >= 4);
+            CollectionAssert.AreEqual(new byte[] { 254, 1, 0, 255 }, received);
+        }
+
+        [Test]
+        public void FragmentPressureIsBoundedAndSendUsesOnlySelectedSlice()
+        {
+            var received = new System.Collections.Generic.List<byte>();
+            server.OnData += (_, d) => received.Add(d.Array[d.Offset]);
+            for (uint i = 1; i <= 5; i++) Datagram(i, NetDeliveryMethod.Unreliable, 0, 2);
+            Datagram(5, NetDeliveryMethod.Unreliable, 1, 2);
+            var data = new byte[] { 11, 42, 13 };
+            client.Send(0, new ArraySegment<byte>(data, 1, 1), NetDeliveryMethod.UnreliableSequenced);
+            data[1] = 0;
+            Pump(() => received.Count >= 2);
+            CollectionAssert.AreEqual(new byte[] { 5, 42 }, received);
+            Assert.True(server.TryGetUnreliableStats(peer, out var stats));
+            Assert.AreEqual(1, stats.FragmentEvictions);
+        }
+
         [TearDown] public void Cleanup() { client.Dispose(); server.Dispose(); peer = 0; }
         private void Pump(Func<bool> done)
         {

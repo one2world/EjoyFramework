@@ -12,7 +12,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
     /// <para><see cref="ReliableOrdered"/>：可靠且有序（TCP 语义）。</para>
     /// <para><see cref="Unreliable"/>：不可靠、不保证顺序、不保证送达。</para>
     /// <para><see cref="UnreliableSequenced"/>：不可靠但丢弃过期包，只保留最新（不保证送达）。</para>
-    /// TCP 实现会把所有方式都视为 <see cref="ReliableOrdered"/>；未来的 UDP / KCP 实现才会真正区分。
+    /// TCP 实现会把所有方式都视为 <see cref="ReliableOrdered"/>；UDP 对 Unreliable 使用有限乱序窗口，对 UnreliableSequenced 丢弃旧消息。
     /// </summary>
     public enum NetDeliveryMethod
     {

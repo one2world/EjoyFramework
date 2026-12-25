@@ -84,7 +84,11 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             // Complete every flight before exposing any new processed-command diagnostics.
             for (int i = 0; i < m_ActiveCount; i++) m_Peers[m_ActiveIndices[i]].Inbox.CompleteTick(time.Tick);
             for (int i = 0; i < m_ActiveCount; i++)
-                if (m_Active[i].Selection.HasCommand) m_Peers[m_ActiveIndices[i]].ProcessedCommandTick = time.Tick;
+            {
+                ref var peer = ref m_Peers[m_ActiveIndices[i]];
+                if (m_Active[i].Selection.HasCommand) peer.ProcessedCommandTick = time.Tick;
+                else peer.InputStats.Missing++;
+            }
             m_LastCompletedTick = time.Tick;
             ClearActiveTick();
             ApplyPendingRevocations(); // Outside World iteration, after the whole tick committed.

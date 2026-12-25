@@ -23,6 +23,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
         PayloadTooLarge,
         PayloadLengthMismatch,
         NonCanonicalPadding,
-        DestinationTooSmall
+        DestinationTooSmall,
+        InvalidBatch
     }
 }

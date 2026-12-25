@@ -72,7 +72,7 @@ namespace EjoyFramework.GamePlay.Netcode.Session
             }
             diagnostics = new TickPeerDiagnostics(handle, peer.Connected, peer.Authorized, peer.PendingRevoke,
                 peer.ProcessedCommandTick, peer.Inbox == null ? 0 : peer.Inbox.PendingCommandCount,
-                peer.Packets, peer.Bytes, peer.QuotaDrops, peer.LastAdmission, in transportStats);
+                peer.Packets, peer.Bytes, peer.QuotaDrops, peer.LastAdmission, peer.Inputs, in peer.InputStats, in transportStats);
             return true;
         }
 
