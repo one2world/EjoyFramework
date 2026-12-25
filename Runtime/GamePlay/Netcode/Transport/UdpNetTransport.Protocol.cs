@@ -1,5 +1,4 @@
 using System;
-using System.Net;
 using System.Net.Sockets;
 
 namespace EjoyFramework.GamePlay.Netcode.Transport
@@ -16,7 +15,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         private void Packet(Peer peer, Kind kind, NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered,
             uint sequence = 0, ArraySegment<byte> data = default, int fragment = 0, int fragments = 0)
             => PacketTo(peer.Endpoint, kind, peer.Nonce, peer.Token, method, sequence, data, fragment, fragments, peer);
-        private void PacketTo(IPEndPoint endpoint, Kind kind, ulong nonce, ulong token,
+        private void PacketTo(DatagramEndpoint endpoint, Kind kind, ulong nonce, ulong token,
             NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered,
             uint sequence = 0, ArraySegment<byte> data = default, int fragment = 0, int fragments = 0, Peer statsPeer = null)
         {
@@ -33,25 +32,25 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             int wireBytes = HeaderBytes + size;
             try
             {
-                m_Socket.SendTo(m_Send, 0, wireBytes, SocketFlags.None, endpoint);
+                if (!m_Socket.Send(m_Send, wireBytes, endpoint)) return;
                 statsPeer?.Telemetry.RecordOut(Now, wireBytes);
             }
             catch (SocketException e) when (e.SocketErrorCode == SocketError.WouldBlock || e.SocketErrorCode == SocketError.NoBufferSpaceAvailable || e.SocketErrorCode == SocketError.ConnectionRefused || e.SocketErrorCode == SocketError.ConnectionReset) { }
         }
         private long CookieBucket() => (long)(Now / Math.Max(0.25, m_TimeoutSeconds * 0.5));
-        private uint GetEndpointEpoch(IPEndPoint endpoint) => m_EndpointEpochs.TryGetValue(endpoint, out uint epoch) ? epoch : 0u;
-        private void AdvanceEndpointEpoch(IPEndPoint endpoint)
+        private uint GetEndpointEpoch(DatagramEndpoint endpoint) => m_EndpointEpochs.TryGetValue(endpoint, out uint epoch) ? epoch : 0u;
+        private void AdvanceEndpointEpoch(DatagramEndpoint endpoint)
         {
             if (!m_EndpointEpochs.TryGetValue(endpoint, out uint epoch) && m_EndpointEpochs.Count >= 1024)
                 m_EndpointEpochs.Clear();
             m_EndpointEpochs[endpoint] = unchecked(epoch + 1u);
         }
-        private ulong ComputeCookie(IPEndPoint endpoint, ulong nonce, int activePeerId, uint endpointEpoch, long bucket)
+        private ulong ComputeCookie(DatagramEndpoint endpoint, ulong nonce, int activePeerId, uint endpointEpoch, long bucket)
         {
             Span<byte> input = stackalloc byte[32];
             Span<byte> hash = stackalloc byte[32];
             input.Clear();
-            endpoint.Address.TryWriteBytes(input.Slice(0, 4), out _);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(input, endpoint.Address);
             input[4] = (byte)endpoint.Port;
             input[5] = (byte)(endpoint.Port >> 8);
             for (int i = 0; i < 8; i++) input[8 + i] = (byte)(nonce >> (8 * i));
@@ -65,7 +64,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             for (int i = 0; i < 8; i++) value |= (ulong)hash[i] << (8 * i);
             return value == 0 ? 1UL : value;
         }
-        private bool IsValidCookie(IPEndPoint endpoint, ulong nonce, int activePeerId, ulong token)
+        private bool IsValidCookie(DatagramEndpoint endpoint, ulong nonce, int activePeerId, ulong token)
         {
             if (token == 0) return false;
             uint epoch = GetEndpointEpoch(endpoint);
@@ -80,9 +79,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             for (int i = 0; i < count; i++) Packet(peer, Kind.Data, method, sequence, data, i, count);
         }
 
-        private void Transmit(Peer peer, Pending pending)
+        private void Transmit(Peer peer, ref Pending pending)
         {
-            SendFragments(peer, NetDeliveryMethod.ReliableOrdered, pending.Sequence, new ArraySegment<byte>(pending.Data));
+            SendFragments(peer, NetDeliveryMethod.ReliableOrdered, pending.Sequence, pending.Data);
             pending.Sent = Now;
             if (pending.FirstSent < 0) pending.FirstSent = pending.Sent;
         }
@@ -93,7 +92,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (peer == m_Client) ClientState = NetConnectionState.Connected;
             if (!Enqueue(new Event { Kind = Kind.Ready, Id = peer.Id })) Drop(peer, true, NetDisconnectReason.TransportError);
         }
-        private void Receive(IPEndPoint endpoint, int length)
+        private void Receive(DatagramEndpoint endpoint, int length)
         {
             if (length >= HeaderBytes && Read32(m_Receive, 0) == Magic && m_Receive[4] != 1)
             {
@@ -209,16 +208,17 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
             if (kind == Kind.Ack)
             {
-                if (peer.Outgoing.Count > 0 && peer.Outgoing.Peek().Sequence == sequence)
+                if (peer.Outgoing.Count > 0 && peer.Outgoing.PeekFront().Sequence == sequence)
                 {
-                    var acked = peer.Outgoing.Dequeue();
-                    peer.OutgoingBytes -= acked.Data.Length; peer.Seen = now;
+                    var acked = peer.Outgoing.PopFront();
+                    peer.OutgoingBytes -= acked.Data.Count;
+                    ReleasePending(acked); peer.Seen = now;
                     if (acked.FirstSent >= 0 && acked.Sent == acked.FirstSent)
                     {
                         peer.Telemetry.RecordRttSample((now - acked.FirstSent) * 1000.0);
                         peer.Telemetry.RecordOutcome(true);
                     }
-                    if (peer.Outgoing.Count > 0) Transmit(peer, peer.Outgoing.Peek());
+                    if (peer.Outgoing.Count > 0) Transmit(peer, ref peer.Outgoing.PeekFront());
                 }
                 return;
             }
@@ -230,46 +230,69 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             if (reliable && sequence == peer.ReceiveReliable) { Packet(peer, Kind.Ack, sequence: sequence); return; }
             if (reliable && sequence != unchecked(peer.ReceiveReliable + 1)) return;
             bool unordered = method == NetDeliveryMethod.Unreliable;
-            Assembly assembly;
+            int slot = reliable ? Peer.Reliable : Peer.Sequenced;
             if (unordered)
             {
-                if (!peer.Unordered.TryStart(sequence, (int)total, count, out assembly)) return;
+                if (!peer.Unordered.TryStart(sequence, peer.Parts, count, out slot)) return;
+            }
+            else if (!reliable && peer.HasSequenced && !Newer(sequence, peer.LastSequenced)) return;
+
+            if (slot >= 0)
+            {
+                ref var previous = ref peer.Parts[slot];
+                if (previous.Data.Array != null && previous.Sequence != sequence)
+                {
+                    if (!Newer(sequence, previous.Sequence)) return;
+                    ReleaseAssembly(ref previous);
+                }
+                if (previous.Data.Array != null && previous.Data.Count != total) { RejectedDatagrams++; return; }
+            }
+
+            ArraySegment<byte> payload;
+            if (count == 1)
+            {
+                if (!m_Incoming.TryRent(size, ref m_Buffers, out payload)) { m_Buffers.CapacityDrops++; return; }
+                if (size != 0) Buffer.BlockCopy(m_Receive, HeaderBytes, payload.Array, 0, size);
             }
             else
             {
-                if (!reliable && peer.HasSequenced && !Newer(sequence, peer.LastSequenced)) return;
-                assembly = reliable ? peer.Reliable : peer.Sequenced;
-                if (assembly == null || assembly.Sequence != sequence)
+                ref var part = ref peer.Parts[slot];
+                if (part.Data.Array == null)
                 {
-                    if (assembly != null && !Newer(sequence, assembly.Sequence)) return;
-                    assembly = new Assembly { Sequence = sequence, Data = new byte[total], Count = count };
-                    if (reliable) peer.Reliable = assembly; else peer.Sequenced = assembly;
+                    if (!m_Incoming.TryRent((int)total, ref m_Buffers, out var storage)) { m_Buffers.CapacityDrops++; return; }
+                    part = new FragmentAssembly { Sequence = sequence, Data = storage, Started = now };
+                    m_Buffers.ActiveAssemblies++;
                 }
+                ulong bit = 1UL << fragment;
+                if ((part.Mask & bit) != 0) return;
+                Buffer.BlockCopy(m_Receive, HeaderBytes, part.Data.Array, fragment * FragmentBytes, size);
+                part.Mask |= bit;
+                if (part.Mask != (1UL << count) - 1) return;
+                payload = part.Data;
+                part = default;
+                m_Buffers.ActiveAssemblies--;
             }
-            if (assembly.Data.Length != total || assembly.Count != count) { RejectedDatagrams++; return; }
-            ulong bit = 1UL << fragment;
-            if ((assembly.Mask & bit) == 0)
+
+            // Transfer ownership only when admitted. Retransmission can retry a refused reliable message.
+            if (m_Events.Count >= 256 || !Enqueue(new Event { Kind = Kind.Data, Id = peer.Id, Data = payload }))
             {
-                if (size > 0) Buffer.BlockCopy(m_Receive, HeaderBytes, assembly.Data, fragment * FragmentBytes, size);
-                assembly.Mask |= bit;
+                m_Incoming.Release(payload, ref m_Buffers);
+                m_Buffers.CapacityDrops++;
+                return;
             }
-            if (assembly.Mask != (1UL << count) - 1) return;
-            // Reserve queue slots for disconnect/control events. Reliable frames are not ACKed until queued.
-            if (m_Events.Count >= 256 || !Enqueue(new Event { Kind = Kind.Data, Id = peer.Id, Data = assembly.Data })) return;
             if (reliable)
             {
-                peer.ReceiveReliable = sequence; peer.Reliable = null;
+                peer.ReceiveReliable = sequence;
                 peer.Telemetry.RecordOutcome(true);
                 Packet(peer, Kind.Ack, sequence: sequence);
             }
             else
             {
-                if (unordered) peer.Unordered.Commit(sequence);
+                if (unordered) peer.Unordered.Commit(sequence, peer, this);
                 else
                 {
                     peer.LastSequenced = sequence;
                     peer.HasSequenced = true;
-                    peer.Sequenced = null;
                 }
                 if (!peer.HasLoose || Newer(sequence, peer.LatestLoose))
                 {

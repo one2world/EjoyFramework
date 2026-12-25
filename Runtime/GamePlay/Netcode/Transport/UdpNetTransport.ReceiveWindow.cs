@@ -29,16 +29,15 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         // advance the window, so losing a fragment cannot suppress another message.
         private sealed class ReceiveWindow
         {
-            private readonly Assembly[] fragments = new Assembly[4];
             private uint newest;
             private ulong delivered;
             private long reordered, duplicates, tooOld, evictions;
 
             public UnreliableStats Stats => new UnreliableStats(reordered, duplicates, tooOld, evictions);
 
-            public bool TryStart(uint sequence, int length, int count, out Assembly message)
+            public bool TryStart(uint sequence, FragmentAssembly[] fragments, int count, out int slot)
             {
-                message = null;
+                slot = -1;
                 if (delivered != 0 && !Newer(sequence, newest))
                 {
                     uint age = unchecked(newest - sequence);
@@ -46,30 +45,25 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     if ((delivered & (1UL << (int)age)) != 0) { duplicates++; return false; }
                 }
 
-                int slot = -1;
-                if (count > 1)
+                int oldest = -1;
+                for (int i = 0; i < Peer.UnorderedSlots; i++)
                 {
-                    int oldest = 0;
-                    for (int i = 0; i < fragments.Length; i++)
-                    {
-                        var part = fragments[i];
-                        if (part == null) { slot = i; continue; }
-                        if (part.Sequence == sequence) { message = part; return true; }
-                        if (fragments[oldest] == null || Newer(fragments[oldest].Sequence, part.Sequence)) oldest = i;
-                    }
-                    if (slot < 0)
-                    {
-                        evictions++;
-                        if (!Newer(sequence, fragments[oldest].Sequence)) return false;
-                        slot = oldest;
-                    }
+                    ref var part = ref fragments[i];
+                    if (part.Data.Array == null) { slot = i; continue; }
+                    if (part.Sequence == sequence) { slot = i; return true; }
+                    if (oldest < 0 || Newer(fragments[oldest].Sequence, part.Sequence)) oldest = i;
                 }
-                message = new Assembly { Sequence = sequence, Data = new byte[length], Count = count };
-                if (slot >= 0) fragments[slot] = message;
+                if (count == 1) slot = -1;
+                else if (slot < 0)
+                {
+                    evictions++;
+                    if (!Newer(sequence, fragments[oldest].Sequence)) return false;
+                    slot = oldest;
+                }
                 return true;
             }
 
-            public void Commit(uint sequence)
+            public void Commit(uint sequence, Peer peer, UdpNetTransport owner)
             {
                 if (delivered == 0 || Newer(sequence, newest))
                 {
@@ -82,14 +76,13 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     delivered |= 1UL << unchecked((int)(newest - sequence));
                     reordered++;
                 }
-                for (int i = 0; i < fragments.Length; i++)
+                for (int i = 0; i < Peer.UnorderedSlots; i++)
                 {
-                    var part = fragments[i];
-                    if (part == null) continue;
-                    if (part.Sequence == sequence) fragments[i] = null;
-                    else if (!Newer(part.Sequence, newest) && unchecked(newest - part.Sequence) >= 64)
+                    ref var part = ref peer.Parts[i];
+                    if (part.Data.Array == null) continue;
+                    if (!Newer(part.Sequence, newest) && unchecked(newest - part.Sequence) >= 64)
                     {
-                        fragments[i] = null;
+                        owner.ReleaseAssembly(ref part);
                         evictions++;
                     }
                 }

@@ -23,6 +23,7 @@ internal static class UdpProcessProbe
     }
     public static int Main(string[] args)
     {
+        if (args[0] == "alloc") return UdpAllocationProbe.Run(args.Length > 1 ? int.Parse(args[1]) : 0);
         if (args[0].StartsWith("authority-", StringComparison.Ordinal)) return UdpAuthorityProbe.Run(args);
         string mode = args[0], report = args[2]; int port = int.Parse(args[1]);
         using var transport = new UdpNetTransport(maxPeers: 2, retrySeconds: 0.04, timeoutSeconds: 4);

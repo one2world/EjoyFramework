@@ -23,7 +23,8 @@ The completion sink runs after despawn processing. Application capture must fini
 
 Options are immutable. Peer/window counts, poll events/data, and per-peer decode work are bounded. Byte budgets must fit one maximum configured legal frame. Unauthorized/unknown data consumes global poll resources but is dropped before codec execution or inbox allocation. Quotas reset once per server frame, not per packet.
 
-`IBudgetedNetTransport` is mandatory; there is no unbounded TCP fallback. The current bounded Loopback can intentionally discard individually oversized packets, including reliable ones. It bounds consumed events and delivered bytes, not queued memory, arbitrary callback CPU time or all allocations. Loopback still copies payloads and invocation lists; only the warmed nonallocating-fake session path has allocation assertions.
+`IBudgetedNetTransport` is mandatory. Both Loopback and UDP can discard an individual message larger than a positive poll byte budget, including reliable messages. Size the budget for the largest legal frame. UDP callers must consume the borrowed segment synchronously. See [UDP transport and validation](UdpTransportValidation.md) for prewarming, strict capacity and real socket allocation measurements. Callback cost and application retention remain the caller's responsibility.
+
 
 Use the World and transport exclusively. Do not simultaneously drive them with a legacy server, `NetcodeRunner`, `EcsWorldComponent`, another loop or an external poll. Systems are registered before Start. This is not an IO sandbox or a general rollback coordinator.
 
@@ -40,8 +41,6 @@ Cleanup continues across failures. `CleanupFailure` records the first cleanup er
 [TickAuthorityScenario](../Samples~/EcsDemo/TickAuthorityScenario.md) creates two real in-memory Loopback peers, explicitly performs local fixture authorization, sends reordered commands, and demonstrates an explicitly neutral missing-input policy. Its 8 Hz sample configuration does not alter the framework's 30 Hz default.
 
 The standalone session suite source-links the production implementation, Loopback, and real Core/ECS dependencies. No fake ECS or logging runtime is substituted; the test-only transport is used solely for deterministic fault/budget/allocation scenarios.
-
-**Current status:** implementation and tests are written. The C# review found a sample interface mismatch and disposal reentry during idle revocation; both were fixed and statically reverified. The separate security review found no confirmed vulnerabilities within the documented ownership/codec/authorization contracts. No build or tests have run. This profile is not accepted for production use yet; scoped static approvals are not end-to-end runtime validation.
 
 ## Redundant UDP inputs
 

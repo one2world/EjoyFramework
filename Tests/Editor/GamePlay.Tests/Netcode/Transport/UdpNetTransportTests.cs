@@ -86,6 +86,270 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
             Assert.AreEqual(1, stats.FragmentEvictions);
         }
 
+        [TestCase(0, NetDeliveryMethod.Unreliable)]
+        [TestCase(64, NetDeliveryMethod.Unreliable)]
+        [TestCase(1100, NetDeliveryMethod.UnreliableSequenced)]
+        [TestCase(1101, NetDeliveryMethod.Unreliable)]
+        [TestCase(4096, NetDeliveryMethod.UnreliableSequenced)]
+        [TestCase(16384, NetDeliveryMethod.ReliableOrdered)]
+        [TestCase(65536, NetDeliveryMethod.ReliableOrdered)]
+        public void RealSocketsAllocateNothingAfterWarmup(int size, NetDeliveryMethod method)
+        {
+            var bytes = new byte[size];
+            if (size != 0) bytes[size - 1] = 77;
+            var payload = new ArraySegment<byte>(bytes);
+            int received = 0;
+            bool valid = true;
+            server.OnData += (_, data) =>
+            {
+                valid &= data.Count == size && (size == 0 || data.Array[data.Offset + size - 1] == 77);
+                received++;
+            };
+            int rounds = size > 4096 ? 8 : 64;
+            TestDelegate run = () =>
+            {
+                for (int i = 0; i < rounds; i++)
+                {
+                    int target = received + 1;
+                    client.Send(0, payload, method);
+                    long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+                    do
+                    {
+                        server.Poll();
+                        client.Poll();
+                        if (Stopwatch.GetTimestamp() > deadline) throw new TimeoutException("Loopback did not complete");
+                    } while (received < target || client.GetBufferStats().PendingReliableBytes != 0);
+                }
+            };
+            run();
+            run();
+            var watch = Stopwatch.StartNew();
+            Messages.NetcodeCodecAllocationTests.AssertZero(run);
+            watch.Stop();
+            Assert.IsTrue(valid);
+            Assert.AreEqual(3 * rounds, received);
+            Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+            Assert.AreEqual(0, client.GetBufferStats().OutstandingBuffers);
+            TestContext.WriteLine($"UDP size={size} method={method} rounds={rounds} us={watch.Elapsed.TotalMilliseconds * 1000 / rounds:F2}");
+        }
+
+        [Test]
+        public void EmptyPollAllocatesNothingAfterWarmup()
+        {
+            TestDelegate run = () => { for (int i = 0; i < 1000; i++) { server.Poll(); client.Poll(); } };
+            run();
+            Messages.NetcodeCodecAllocationTests.AssertZero(run);
+        }
+
+        private void ReconnectWithSingleBuffer()
+        {
+            client.Dispose();
+            server.Dispose();
+            peer = 0;
+            var budget = new UdpBufferOptions(1, 0, 1, 0, 0, 0);
+            server = new UdpNetTransport(buffers: budget, retrySeconds: 0.02, timeoutSeconds: 1);
+            client = new UdpNetTransport(buffers: budget, retrySeconds: 0.02, timeoutSeconds: 1);
+            server.OnClientConnected += id => peer = id;
+            server.StartServer(0);
+            client.Connect("127.0.0.1", server.LocalPort);
+            Pump(() => peer != 0 && client.ClientState == NetConnectionState.Connected);
+        }
+
+        [Test]
+        public void StrictCapacityDefersAckAndDoesNotStarveTheOtherDirection()
+        {
+            ReconnectWithSingleBuffer();
+            int delivered = 0;
+            server.OnData += (_, __) => delivered++;
+            var bytes = new ArraySegment<byte>(new byte[64]);
+            client.Send(0, bytes, NetDeliveryMethod.Unreliable);
+            var wait = Stopwatch.StartNew();
+            while (server.GetBufferStats().QueuedPayloadBytes == 0 && wait.ElapsedMilliseconds < 500) server.Poll(0, 0);
+            Assert.AreEqual(64, server.GetBufferStats().QueuedPayloadBytes);
+            Assert.True(client.TrySend(0, bytes));
+            Assert.False(client.TrySend(0, bytes));
+            Assert.True(server.TrySend(peer, bytes));
+            while (server.GetBufferStats().CapacityDrops == 0 && wait.ElapsedMilliseconds < 750)
+            {
+                server.Poll(0, 0);
+                client.Poll();
+            }
+            Assert.Greater(server.GetBufferStats().CapacityDrops, 0);
+            Assert.AreEqual(64, client.GetBufferStats().PendingReliableBytes);
+            Pump(() => delivered == 2 && client.GetBufferStats().OutstandingBuffers == 0
+                && server.GetBufferStats().OutstandingBuffers == 0);
+            Assert.Greater(client.Retransmissions, 0);
+            Assert.AreEqual(0, client.GetBufferStats().FallbackRentals);
+            Assert.AreEqual(0, server.GetBufferStats().FallbackRentals);
+        }
+
+        [Test]
+        public void RetransmitReusesOwnedBytesAndDeduplicates()
+        {
+            var payload = new ArraySegment<byte>(new byte[1200]);
+            int delivered = 0;
+            server.OnData += (_, __) => delivered++;
+            TestDelegate sendAgain = () => client.Poll();
+            for (int i = 1; i <= 2; i++)
+            {
+                client.Send(0, payload);
+                Thread.Sleep(35);
+                if (i == 1) sendAgain();
+                else Messages.NetcodeCodecAllocationTests.AssertZero(sendAgain);
+                Assert.GreaterOrEqual(client.Retransmissions, i);
+                Assert.AreEqual(1, client.GetBufferStats().OutstandingBuffers);
+                Pump(() => delivered >= i && client.GetBufferStats().OutstandingBuffers == 0);
+                Assert.AreEqual(i, delivered);
+            }
+        }
+
+        [Test]
+        public void IncompleteUnorderedMessagesExpireOnLiveConnections()
+        {
+            Datagram(20, NetDeliveryMethod.Unreliable, 0, 2);
+            Pump(() => server.GetBufferStats().ActiveAssemblies == 1);
+            Pump(() => server.GetBufferStats().FragmentTimeouts == 1);
+            Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+            Assert.AreEqual(NetConnectionState.Connected, client.ClientState);
+        }
+
+        [Test]
+        public void ReplacementAndDisconnectReleasePartialMessagesAndReliableQueue()
+        {
+            Datagram(1, NetDeliveryMethod.UnreliableSequenced, 0, 2);
+            Datagram(2, NetDeliveryMethod.UnreliableSequenced, 0, 2);
+            Datagram(3, NetDeliveryMethod.Unreliable, 1, 2);
+            Pump(() => server.GetBufferStats().ActiveAssemblies == 2);
+            var bytes = new ArraySegment<byte>(new byte[50]);
+            server.Send(peer, bytes);
+            server.Send(peer, bytes);
+            Assert.AreEqual(4, server.GetBufferStats().OutstandingBuffers);
+            server.Kick(peer);
+            Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+            Assert.AreEqual(0, server.GetBufferStats().ActiveAssemblies);
+            Assert.AreEqual(0, server.GetBufferStats().PendingReliableBytes);
+        }
+
+        [Test]
+        public void ThrowingSubscriberAndReentrantShutdownKeepCurrentPayloadAlive()
+        {
+            bool survived = false;
+            Action<int, ArraySegment<byte>> throwing = (_, __) => throw new InvalidOperationException();
+            server.OnData += throwing;
+            server.OnData += (_, __) => { server.OnData -= throwing; server.Shutdown(); };
+            server.OnData += (_, data) => survived = data.Count == 3 && data.Array[data.Offset + 2] == 99;
+            var bytes = new ArraySegment<byte>(new byte[] { 1, 2, 99 });
+            client.Send(0, bytes, NetDeliveryMethod.Unreliable);
+            client.Send(0, bytes, NetDeliveryMethod.Unreliable);
+            var wait = Stopwatch.StartNew();
+            while (server.GetBufferStats().QueuedPayloadBytes < 6 && wait.ElapsedMilliseconds < 500) server.Poll(0, 0);
+            Assert.AreEqual(6, server.GetBufferStats().QueuedPayloadBytes);
+            server.Poll();
+            Assert.True(survived);
+            Assert.AreEqual(1, server.CallbackFailures);
+            Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+            Assert.AreEqual(0, server.GetBufferStats().ReservedBytes);
+        }
+
+        [Test]
+        public void BudgetedOversizeConsumesOneEventAndReleasesTheLease()
+        {
+            client.Send(0, new ArraySegment<byte>(new byte[1800]));
+            var wait = Stopwatch.StartNew();
+            while (server.GetBufferStats().QueuedPayloadBytes == 0 && wait.ElapsedMilliseconds < 500) server.Poll(0, 0);
+            Assert.AreEqual(1800, server.GetBufferStats().QueuedPayloadBytes);
+            server.Poll(1, 128);
+            Assert.AreEqual(1, server.GetBufferStats().OversizedDrops);
+            Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+        }
+
+        [Test]
+        public void ElasticPoolRetainsItsHighWaterAcrossRepeatedBursts()
+        {
+            var bytes = new ArraySegment<byte>(new byte[32]);
+            long growth = 0;
+            for (int burst = 0; burst < 2; burst++)
+            {
+                for (int i = 0; i < 40; i++) client.Send(0, bytes, NetDeliveryMethod.Unreliable);
+                var wait = Stopwatch.StartNew();
+                while (server.GetBufferStats().OutstandingBuffers < 40 && wait.ElapsedMilliseconds < 500) server.Poll(0, 0);
+                Assert.AreEqual(40, server.GetBufferStats().OutstandingBuffers);
+                server.Poll();
+                Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+                if (burst == 0) growth = server.GetBufferStats().FallbackRentals;
+                Assert.Greater(growth, 0);
+                Assert.AreEqual(growth, server.GetBufferStats().FallbackRentals);
+            }
+        }
+
+        [Test]
+        public void ReorderedAndDuplicateFragmentsDoNotAllocateDuringPoll()
+        {
+            int received = 0;
+            server.OnData += (_, __) => received++;
+            TestDelegate drain = () =>
+            {
+                long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+                int target = received + 2;
+                while (received < target)
+                {
+                    server.Poll();
+                    if (Stopwatch.GetTimestamp() > deadline) throw new TimeoutException();
+                }
+            };
+            for (uint i = 1; i <= 5; i += 2)
+            {
+                Datagram(i, NetDeliveryMethod.Unreliable, 1, 2);
+                Datagram(i + 1, NetDeliveryMethod.Unreliable);
+                Datagram(i + 1, NetDeliveryMethod.Unreliable);
+                Datagram(i, NetDeliveryMethod.Unreliable, 0, 2);
+                if (i == 5) Messages.NetcodeCodecAllocationTests.AssertZero(drain);
+                else drain();
+            }
+            Assert.True(server.TryGetUnreliableStats(peer, out var stats));
+            Assert.AreEqual(3, stats.Duplicates);
+            Assert.AreEqual(3, stats.Reordered);
+            Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+        }
+
+        [Test]
+        public void ReopeningInCallbackPreservesNewGenerationBudget()
+        {
+            ReconnectWithSingleBuffer();
+            long reserved = server.GetBufferStats().ReservedBytes;
+            bool restarted = false;
+            server.OnData += (_, __) =>
+            {
+                server.Shutdown();
+                server.StartServer(0);
+                restarted = true;
+            };
+            client.Send(0, new ArraySegment<byte>(new byte[10]), NetDeliveryMethod.Unreliable);
+            Pump(() => restarted);
+            Assert.AreEqual(reserved, server.GetBufferStats().ReservedBytes);
+            Assert.AreEqual(4, server.GetBufferStats().AvailableBuffers);
+            Assert.AreEqual(0, server.GetBufferStats().OutstandingBuffers);
+        }
+
+        [Test]
+        public void RepeatedShutdownAndReconnectLeaveNoBufferLoans()
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                client.Send(0, new ArraySegment<byte>(new byte[1200]));
+                client.Shutdown();
+                client.Shutdown();
+                server.Shutdown();
+                Assert.AreEqual(0, client.GetBufferStats().ReservedBytes);
+                Assert.AreEqual(0, server.GetBufferStats().ReservedBytes);
+                Assert.AreEqual(0, client.GetBufferStats().OutstandingBuffers);
+                peer = 0;
+                server.StartServer(0);
+                client.Connect("127.0.0.1", server.LocalPort);
+                Pump(() => peer != 0 && client.ClientState == NetConnectionState.Connected);
+            }
+        }
+
         [TearDown] public void Cleanup() { client.Dispose(); server.Dispose(); peer = 0; }
         private void Pump(Func<bool> done)
         {

@@ -8,17 +8,20 @@ Current inputs:
 - Golden-byte, boundary, overlap, rejection-atomicity and allocation-detector tests.
 - `TickCommandInbox` and a fixed-step owner flow fixture proving that admission itself does not advance simulation.
 
-`EjoyFramework.Core.SessionSupport.csproj` source-links the real engine-independent Core plus the same-tree ECS project for the upcoming connected-session suite; it does not replace logging or ECS with test stubs. Core's existing warnings remain visible rather than being suppressed. Per-project intermediate/output directories prevent the adjacent projects from sharing restore assets.
+`EjoyFramework.Core.SessionSupport.csproj` source-links the real engine-independent Core plus the same-tree ECS project for the connected-session suite; it does not replace logging or ECS with test stubs. Core's existing warnings remain visible rather than being suppressed. Per-project intermediate/output directories prevent the adjacent projects from sharing restore assets.
 
-## Status
+## Real UDP validation
 
-The codec, inbox, budgeted Loopback and connected server received scoped C# and security static reviews. The server's sample interface mismatch and revocation-time disposal reentry were fixed and reverified. **No build or test execution has completed for these projects.** Runtime allocation behavior, coverage and Unity/IL2CPP compatibility remain unverified.
+Run from the repository root with .NET 8. The allocation probe requires a working positive control. Supply a duration in seconds after `alloc` to add mixed traffic.
 
-When execution resumes, run from the repository root and keep build reports, logs and any restore/cache outputs inside the project according to the workspace rules. The isolated .NET result is not a substitute for the Unity EditMode/PlayMode package suites.
+```sh
+dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj -c Release
+dotnet run --project Tools~/Netcode/EjoyFramework.Udp.ProcessProbe.csproj -c Release -- alloc 1800
+```
 
-Command admission is implemented as an independent inbox; the connected tick-authoritative profile is a separate opt-in path under review. Neither changes how the legacy `NetcodeServer` processes input.
+See [UDP transport and validation](../../docs/UdpTransportValidation.md) for buffer profiles, Unity Player instrumentation, the weak-network matrix and platform limits. The tick-authoritative profile is opt-in. It leaves legacy `NetcodeServer` input handling unchanged.
 
-Contracts: [NetcodeTickProtocol](../../docs/NetcodeTickProtocol.md), [TickCommandAdmission](../../docs/TickCommandAdmission.md), [TickAuthoritativeSession](../../docs/TickAuthoritativeSession.md).
+Related contracts include [NetcodeTickProtocol](../../docs/NetcodeTickProtocol.md), [TickCommandAdmission](../../docs/TickCommandAdmission.md) and [TickAuthoritativeSession](../../docs/TickAuthoritativeSession.md).
 
 ## ECS prediction and replay
 
