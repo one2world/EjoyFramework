@@ -21,9 +21,12 @@ def launch(name,*args):
  p=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT);children.append(p);return p
 def udp():
  s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.bind(('127.0.0.1',0));s.setblocking(False);stats['bindings'].append(s.getsockname());return s
+def probe_pids():
+    return [os.getpid()] + [p.pid for p in children if p.poll() is None]
+
 def mac_socket_rows():
     # Limit inspection to this probe and its live children. lsof returns 1 for no matches.
-    pids = [os.getpid()] + [p.pid for p in children if p.poll() is None]
+    pids = probe_pids()
     result = subprocess.run(
         ['/usr/sbin/lsof', '-nP', '-a', '-p', ','.join(map(str, pids)), '-i4', '-FpfPnT'],
         capture_output=True, text=True)
@@ -48,28 +51,57 @@ def mac_socket_rows():
                 rows[(pid, fd)] = dict(protocol=protocol, address='0.0.0.0' if address == '*' else address, port=int(port))
     return rows
 
+def linux_bindings():
+    rows = {}
+    for protocol in ('udp', 'tcp'):
+        for line in Path('/proc/net', protocol).read_text().splitlines()[1:]:
+            fields = line.split()
+            if protocol == 'tcp' and fields[3] != '0A':
+                continue
+            iphex, porthex = fields[1].split(':')
+            port = int(porthex, 16)
+            if port:
+                address = socket.inet_ntop(socket.AF_INET, int(iphex, 16).to_bytes(4, sys.byteorder))
+                rows[protocol, fields[9]] = dict(protocol=protocol, address=address, port=port)
+    return rows
+
+def probe_socket_inodes():
+    inodes = set()
+    for pid in probe_pids():
+        try:
+            descriptors = list(Path('/proc', str(pid), 'fd').iterdir())
+        except FileNotFoundError:
+            continue  # Child exited between poll and inspection.
+        for descriptor in descriptors:
+            try:
+                target = os.readlink(descriptor)
+            except FileNotFoundError:
+                continue  # Descriptor closed after enumeration.
+            if target.startswith('socket:['):
+                inodes.add(target[8:-1])
+    return inodes
+
 def socket_rows():
- if sys.platform == 'darwin':return mac_socket_rows()
- rows={}
- for protocol in ['udp','tcp']:
-  for line in Path('/proc/net/'+protocol).read_text().splitlines()[1:]:
-   fields=line.split()
-   if protocol=='tcp' and fields[3]!='0A':continue
-   iphex,porthex=fields[1].split(':');port=int(porthex,16)
-   if not port:continue
-   address=socket.inet_ntop(socket.AF_INET,int(iphex,16).to_bytes(4,'little'))
-   rows[(protocol,fields[9])]={'protocol':protocol,'address':address,'port':port}
- return rows
-baseline=set() if sys.platform == 'darwin' else set(socket_rows());last_audit=0
-stats['socketAuditScope']='New namespace IPv4 UDP bindings/TCP listeners relative to pre-launch baseline; per-PID fd inspection is not permitted.'
-if sys.platform == 'darwin':
- stats['socketAuditScope']='IPv4 UDP bindings/TCP listeners for the probe and its child processes via lsof.'
+    if sys.platform == 'darwin':
+        return mac_socket_rows()
+    rows = linux_bindings()
+    try:
+        owned = probe_socket_inodes()
+    except PermissionError:
+        # Restricted runners cannot attribute sockets. Retain the stricter namespace check.
+        stats['socketAuditScope'] = 'New namespace IPv4 UDP bindings/TCP listeners after launch (fd access denied).'
+        return {key: row for key, row in rows.items() if key not in baseline}
+    return {key: row for key, row in rows.items() if key[1] in owned}
+
+baseline = set() if sys.platform == 'darwin' else set(linux_bindings())
+last_audit = 0
+stats['socketAuditScope'] = 'IPv4 UDP bindings/TCP listeners for the probe and its child processes via ' + (
+    'lsof.' if sys.platform == 'darwin' else '/proc socket inodes.')
 def audit_sockets():
  global last_audit
  if time.monotonic()-last_audit<.1:return
  last_audit=time.monotonic()
  for key,record in socket_rows().items():
-  if key in baseline:continue
   if record not in stats.setdefault('newSocketObservations',[]):stats['newSocketObservations'].append(record)
   if not ipaddress.ip_address(record['address']).is_loopback:raise RuntimeError('New non-loopback binding observed: '+str(record))
 try:

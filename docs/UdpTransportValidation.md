@@ -72,7 +72,7 @@ One server and two client processes use real loopback sockets through an impairm
 
 All six runs met the scenario thresholds. The separate impaired transport and 30/60 Hz authority runs also passed. Timing changes with scheduling. These tests do not establish zero input loss or diagnose gameplay timing on physical devices. See [redundant inputs](TickAuthoritativeSession.md#redundant-udp-inputs).
 
-For an explicitly built validation player use `--player`. Run socket-audited processes separately from launching editors. The audit observes new IPv4 UDP bindings and TCP listeners across the host. Development players may broadcast discovery. On headless Linux use a display backend such as Xvfb. With `--rounds 2` the same processes reconnect. A relay endpoint changes only on a fresh loopback Hello. Validate fresh session identity, gameplay thresholds and stale state removal in the consumer.
+For an explicitly built validation player use `--player`. Run socket-audited processes separately from launching editors. The audit checks IPv4 UDP bindings and TCP listeners owned by the runner and its child processes using lsof on macOS and socket inodes on Linux. When Linux denies descriptor access it falls back to checking every new binding in the network namespace against a pre-launch baseline. Development players may broadcast discovery. On headless Linux use a display backend such as Xvfb. With `--rounds 2` the same processes reconnect. A relay endpoint changes only on a fresh loopback Hello. Validate fresh session identity, gameplay thresholds and stale state removal in the consumer.
 
 ## Results on macOS ARM64, 2026-12-24
 
