@@ -1,6 +1,8 @@
-# 无 Task 运行时发布候选版
+# 无 Task 运行时 Release
 
-`feature/task-free` 从 `main` 的 `90bc48802efc2543faa4a48b61f981732fc04183` 分出。该分支用于验证异步实现，后续常规功能在 `main` 开发。尚未合入主线。依赖旧版签名、反射返回类型或预编译 DLL 的项目需要重新编译和适配。
+`feature/task-free` 从 `main` 的 `90bc48802efc2543faa4a48b61f981732fc04183` 分出。本次 Release 仅针对独立分支，未合入主线，也未变更 UPM 包版本号。常规功能继续在 `main` 开发。依赖旧版签名、反射返回类型或预编译 DLL 的项目需要重新编译和适配。
+
+项目接入时在 Packages/manifest.json 中将 com.ejoy.framework 指向 `https://github.com/one2world/EjoyFramework.git#<完整提交 SHA>`。解析后核对 Packages/packages-lock.json 的 hash，重新编译所有调用方。回退时恢复原依赖和对应的调用方代码。
 
 ## 适用范围
 
@@ -143,10 +145,13 @@ macOS ARM64、.NET 8 Release，同一个手动完成的加载器，预热 64 次
 
 Unity 6000.6.5f1 macOS Mono、Android 与 iOS IL2CPP Development Player 使用 UnityAllocationProbe，每次刻意分配的正向对照为 1 次。同步成功及同步 async 均为 0 次。完成源加一次挂起恢复为 2 次。资源作用域句柄、异步加载、加外层 await 分别为 7、8、9 次。LoadAssetOnceAsync 为 7 次。传入可取消令牌后，单消费者和共享加载分别为 12、13 次。Unity 指标是分配次数，不能换算成 .NET 字节。取消注册、共享结果、后台委托、计时器、异常和业务回调仍可能分配。
 
-## 验收记录
+## Release 验收记录
+
+[跨平台工作流](https://github.com/one2world/EjoyFramework/actions/runs/51897249164) 对应提交 `22611febf3993fdf5352c06a4402c5855d5fb126`。与 Android 和 iOS 探针所用版本相比，运行时及探针源码均未变化。
 
 - 默认 EditMode 3,806 通过，10 跳过。启用 EJOY_UNSAFE_STRING 后 3,812 通过，4 跳过。显式运行资源包、内容发布及本机回环测试共 10 项通过。按完整测试名称去重，只有 Windows 文件锁测试未在 macOS 覆盖。
-- PlayMode 44 项通过。独立 SQLite 服务与 Unity SDK 联调 1 项通过。六组 .NET 测试在 macOS 上共 1,050 项通过，跳过 1 项 Windows 文件锁用例，服务端集成测试 45 项通过。12 个 Runtime 程序集的标准 Task 类型引用检查通过。
+- [Windows 文件锁测试](https://github.com/one2world/EjoyFramework/actions/runs/51897249164/job/160452182193) 在 windows-latest 的 .NET 8 上复用 Unity 测试源码。独占文件后分别验证内存映射与整块读取失败的原因及内部异常。GitHub Actions 读取 TRX，只有指定用例恰好通过一次才算成功。实测 1 项通过，0 跳过。该项使用 CoreCLR，未运行 Windows Unity Player。
+- PlayMode 44 项通过。独立 SQLite 服务与 Unity SDK 联调 1 项通过。六组 .NET 测试在 macOS 上共 1,050 项通过，跳过 1 项 Windows 文件锁用例，服务端集成测试 45 项通过，PostgreSQL 配置另跑 27 项通过。三进程 UDP 弱网测试覆盖传输、60 Hz 和 30 Hz 权威同步。12 个 Runtime 程序集的标准 Task 类型引用检查通过。
 - P0 版本预热后运行 5 亿轮，分配 0 B。最终版本另外运行 1 亿轮，分配 0 B，未增加池对象或占用计时器。最终 50 万轮跨线程测试完成 250,025 次，取消 249,975 次，没有重复完成或迟到写入成功。
 - 旧版 ITimerManager 通过回调实现编译和运行测试。资源作用域、组队、匹配与 SDK 的迁移通过框架内测试验证。下游项目没有切换依赖。
 - Android 真机复测使用候选版最终 APK。每轮均值 16.527 微秒，结束时活动计时器为 0。启动阶段记录了 Play Asset Delivery 的 AssetPackManager 类缺失提示，探针未使用该模块。已核对正向对照、计量结果与末项 HTTP 桥接输出，测试后已卸载探针。

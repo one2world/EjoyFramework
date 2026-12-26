@@ -5,6 +5,12 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Task-free runtime release (feature/task-free only)
+
+- Migrated Unity runtime async contracts to `GameOperation` and `GameOperation<T>`. Callers and implementations using the previous return types must recompile. See the [migration guide and measurements](docs/GameOperation.md).
+- Added pooled single-consumer operations, frame waits, paired completion and single-consumer asset loading. Existing callback-only timer implementations remain compatible.
+- Added an allocation and cancellation race probe and a Windows CI check for exclusive file access during configuration loading.
+
 ## [Unreleased]
 
 ### Online sessions
