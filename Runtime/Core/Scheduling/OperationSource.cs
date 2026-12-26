@@ -106,7 +106,7 @@ namespace EjoyFramework.Core.Scheduling
                 if (!IsCompleted)
                 {
                     if (m_First.Callback == null) m_First = next;
-                    else (m_Others ??= new List<OperationContinuation>()).Add(next);
+                    else (m_Others ??= ListPool<OperationContinuation>.Get()).Add(next);
                     return;
                 }
             }
@@ -152,7 +152,10 @@ namespace EjoyFramework.Core.Scheduling
             }
             if (first.Callback != null) first.Invoke(m_Defer);
             if (others != null)
-                foreach (var item in others) item.Invoke(m_Defer);
+            {
+                try { foreach (var item in others) item.Invoke(m_Defer); }
+                finally { ListPool<OperationContinuation>.Release(others); }
+            }
             return true;
         }
     }

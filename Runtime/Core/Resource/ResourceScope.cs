@@ -67,16 +67,30 @@ namespace EjoyFramework.Core.Resource
             this CancellationToken token, Action cancel)
         {
             if (!token.CanBeCanceled) return default;
-            var context = SynchronizationContext.Current;
-            if (context?.GetType() == typeof(SynchronizationContext)) context = null;
-            int owner = Thread.CurrentThread.ManagedThreadId;
-            var dispatcher = context == null ? Framework.GetModule<IMainThreadDispatcher>() : null;
-            return token.Register(() =>
-            {
-                if (Thread.CurrentThread.ManagedThreadId == owner) cancel();
-                else if (context != null) context.Post(_ => cancel(), null);
-                else dispatcher.Post(cancel);
-            });
+            var target = new CancellationTarget(SynchronizationContext.Current);
+            return token.Register(() => target.Invoke(cancel));
+        }
+    }
+
+    internal readonly struct CancellationTarget
+    {
+        private static readonly SendOrPostCallback s_Invoke = state => ((Action)state)();
+        private readonly int m_Owner;
+        private readonly SynchronizationContext m_Context;
+        private readonly IMainThreadDispatcher m_Dispatcher;
+
+        internal CancellationTarget(SynchronizationContext context)
+        {
+            m_Owner = Thread.CurrentThread.ManagedThreadId;
+            m_Context = context?.GetType() == typeof(SynchronizationContext) ? null : context;
+            m_Dispatcher = m_Context == null ? Framework.GetModule<IMainThreadDispatcher>() : null;
+        }
+
+        internal void Invoke(Action cancel)
+        {
+            if (Thread.CurrentThread.ManagedThreadId == m_Owner) cancel();
+            else if (m_Context != null) m_Context.Post(s_Invoke, cancel);
+            else m_Dispatcher.Post(cancel);
         }
     }
 
@@ -196,34 +210,70 @@ namespace EjoyFramework.Core.Resource
             int priority = 0) where T : class
         {
             if (cancellationToken.IsCancellationRequested) return GameOperation.FromCanceled<T>(cancellationToken);
+            return LoadAssetOnceAsync<T>(name, cancellationToken, priority).Preserve();
+        }
+
+        /// <summary>Await once. The scope retains the asset until release, just as for LoadAssetAsync.</summary>
+        public SingleUseOperation<T> LoadAssetOnceAsync<T>(string name, CancellationToken cancellationToken = default,
+            int priority = 0) where T : class
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var canceled = SingleUseSource<T>.Rent();
+                canceled.TrySetCanceled(cancellationToken);
+                return canceled.Operation;
+            }
             var handle = LoadAsset(name, typeof(T), priority);
             if (handle.Status == LoadAssetStatus.Done && !cancellationToken.IsCancellationRequested && handle.Asset is T asset)
-                return GameOperation.FromResult(asset);
+                return SingleUseOperation<T>.FromResult(asset);
 
-            var source = new OperationSource<T>();
+            var source = SingleUseSource<T>.Rent();
             var observer = ReferencePool.Acquire<AssetObserver<T>>();
-            observer.Bind(this, source, handle, cancellationToken);
+            try { observer.Bind(this, source, handle, cancellationToken); }
+            catch
+            {
+                observer.Unbind(handle);
+                source.TryAbandon();
+                throw;
+            }
             return source.Operation;
         }
 
-        // The handle fires once. Only pool the subscription, never the caller's shared result.
         private sealed class AssetObserver<T> : IReference where T : class
         {
+            private static readonly Action<object> s_Cancel = state => ((AssetObserver<T>)state).Cancel();
             private readonly Action<IAssetLoadHandle> m_Complete;
             private ResourceScope m_Owner;
-            private OperationSource<T> m_Source;
+            private SingleUseSource<T> m_Source;
             private CancellationToken m_Token;
             private CancellationTokenRegistration m_Registration;
+            private CancellationTarget m_Target;
+            private IAssetLoadHandle m_Handle;
 
             public AssetObserver() => m_Complete = Complete;
 
-            internal void Bind(ResourceScope owner, OperationSource<T> source, IAssetLoadHandle handle, CancellationToken token)
+            internal void Bind(ResourceScope owner, SingleUseSource<T> source, IAssetLoadHandle handle, CancellationToken token)
             {
                 m_Owner = owner;
                 m_Source = source;
                 m_Token = token;
-                if (token.CanBeCanceled) m_Registration = token.RegisterMainThreadCancellation(handle.Cancel);
+                if (token.CanBeCanceled)
+                {
+                    m_Handle = handle;
+                    m_Target = new CancellationTarget(SynchronizationContext.Current);
+                    m_Registration = token.Register(s_Cancel, this);
+                }
                 handle.Completed += m_Complete;
+            }
+
+            // Only post the original handle. The observer may be reused before the owner pumps the queue.
+            private void Cancel() => m_Target.Invoke(m_Handle.Cancel);
+
+            internal void Unbind(IAssetLoadHandle handle)
+            {
+                handle.Completed -= m_Complete;
+                m_Registration.Dispose();
+                ReferencePool.Release(this);
             }
 
             private void Complete(IAssetLoadHandle handle)
@@ -231,9 +281,7 @@ namespace EjoyFramework.Core.Resource
                 var owner = m_Owner;
                 var source = m_Source;
                 var token = m_Token;
-                handle.Completed -= m_Complete;
-                m_Registration.Dispose();
-                ReferencePool.Release(this);
+                Unbind(handle);
 
                 if (token.IsCancellationRequested && handle.Status == LoadAssetStatus.Done && !owner.IsDisposed)
                 {
@@ -252,7 +300,9 @@ namespace EjoyFramework.Core.Resource
             public void Clear()
             {
                 m_Owner = null;
-                m_Source = null;
+                m_Source = default;
+                m_Handle = null;
+                m_Target = default;
                 m_Token = default;
                 m_Registration = default;
             }
@@ -377,6 +427,8 @@ namespace EjoyFramework.Core.Resource
         internal BundleLease(ResourceScope scope) => m_Scope = scope;
         public GameOperation<T> LoadAssetAsync<T>(string name, CancellationToken cancellationToken = default,
             int priority = 0) where T : class => m_Scope.LoadAssetAsync<T>(name, cancellationToken, priority);
+        public SingleUseOperation<T> LoadAssetOnceAsync<T>(string name, CancellationToken cancellationToken = default,
+            int priority = 0) where T : class => m_Scope.LoadAssetOnceAsync<T>(name, cancellationToken, priority);
         public GameOperation ReleaseAsync() => m_Scope.ReleaseAsync();
         public void Dispose() => m_Scope.Dispose();
     }

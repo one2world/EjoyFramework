@@ -11,11 +11,28 @@ using System.Threading;
 namespace EjoyFramework.Core.Scheduling
 {
     /// <summary>A pooled signal with one consumer. Await it once or preserve it for sharing.</summary>
+    [AsyncMethodBuilder(typeof(SingleUseOperationBuilder))]
     public readonly struct SingleUseOperation
     {
         private readonly SingleUseOperation<bool> m_Inner;
         internal SingleUseOperation(SingleUseOperation<bool> inner) => m_Inner = inner;
         public bool IsCompleted => m_Inner.IsCompleted;
+        public static SingleUseOperation Completed => new SingleUseOperation(SingleUseOperation<bool>.FromResult(true));
+
+        /// <summary>Consume both started operations, even on failure. Faults take precedence over cancellation.</summary>
+        public static async SingleUseOperation WhenAll(SingleUseOperation first, SingleUseOperation second)
+        {
+            Exception failure = null;
+            try { await first; }
+            catch (Exception error) { failure = error; }
+            try { await second; }
+            catch (Exception error)
+            {
+                if (failure == null || failure is OperationCanceledException) failure = error;
+            }
+            if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+
         public GameOperation Preserve() => m_Inner.Preserve();
         public Awaiter GetAwaiter() => new Awaiter(m_Inner.GetAwaiter());
 
@@ -262,5 +279,24 @@ namespace EjoyFramework.Core.Scheduling
             EnsureSource();
             OperationRunner<TMachine>.AwaitUnsafe(ref awaiter, ref machine);
         }
+    }
+
+    public struct SingleUseOperationBuilder
+    {
+        private SingleUseOperationBuilder<bool> m_Inner;
+        public static SingleUseOperationBuilder Create() => default;
+        public SingleUseOperation Task => new SingleUseOperation(m_Inner.Task);
+        public void Start<TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine => machine.MoveNext();
+        public void SetStateMachine(IAsyncStateMachine machine) { }
+        public void SetResult() => m_Inner.SetResult(true);
+        public void SetException(Exception error) => m_Inner.SetException(error);
+
+        public void AwaitOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
+            where TAwaiter : INotifyCompletion where TMachine : IAsyncStateMachine =>
+            m_Inner.AwaitOnCompleted(ref awaiter, ref machine);
+
+        public void AwaitUnsafeOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
+            where TAwaiter : ICriticalNotifyCompletion where TMachine : IAsyncStateMachine =>
+            m_Inner.AwaitUnsafeOnCompleted(ref awaiter, ref machine);
     }
 }

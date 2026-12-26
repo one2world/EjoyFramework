@@ -327,6 +327,46 @@ namespace EjoyFramework.Tests
             }
         }
 
+        private static async SingleUseOperation FailAfter(SingleUseOperation signal)
+        {
+            await signal;
+            throw new InvalidOperationException("failed");
+        }
+
+        [Test]
+        public void SingleUsePairDrainsFailureAfterCancellation()
+        {
+            var timer = new TimerManager();
+            var first = timer.WaitFramesAsync(1, new CancellationToken(true));
+            var second = FailAfter(timer.WaitFramesAsync());
+            var pair = SingleUseOperation.WhenAll(first, second);
+            Assert.IsFalse(pair.IsCompleted);
+            timer.Update(0, 0);
+            var error = Assert.Throws<InvalidOperationException>(() => pair.GetAwaiter().GetResult());
+            Assert.AreEqual("failed", error.Message);
+            Assert.Throws<InvalidOperationException>(() => second.GetAwaiter());
+            Assert.AreEqual(0, timer.ActiveTimerCount);
+        }
+
+        [Test]
+        public void SharedSubscribersSurviveReentrantFanOut()
+        {
+            var outer = new OperationSource<int>();
+            var inner = new OperationSource<int>();
+            int count = 0;
+            Action increment = () => count++;
+            outer.Operation.GetAwaiter().OnCompleted(increment);
+            outer.Operation.GetAwaiter().OnCompleted(() => inner.SetResult(1));
+            for (int i = 0; i < 8; i++)
+            {
+                outer.Operation.GetAwaiter().OnCompleted(increment);
+                inner.Operation.GetAwaiter().OnCompleted(increment);
+            }
+            outer.SetResult(2);
+            Assert.AreEqual(17, count);
+            Assert.AreEqual(2, outer.Operation.Result);
+        }
+
         private static async SingleUseOperation<int> WaitTwice(ITimerManager timer)
         {
             await timer.WaitFramesAsync();

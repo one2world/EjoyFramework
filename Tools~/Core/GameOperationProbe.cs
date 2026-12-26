@@ -41,6 +41,7 @@ internal static class GameOperationProbe
                 clock.Update(0, 0);
                 total += result.GetAwaiter().GetResult();
                 if (source.TrySetCanceled()) throw new InvalidOperationException("Accepted stale producer.");
+                SingleUseOperation.WhenAll(SingleUseOperation.Completed, SingleUseOperation.Completed).GetAwaiter().GetResult();
                 GameOperation.WhenAll(group).GetAwaiter().GetResult();
             }
             return total;
