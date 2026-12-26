@@ -104,17 +104,20 @@ namespace EjoyFramework.Core.Scheduling
         private sealed class Slot : IReference, IDispatchFailure, IRejectedRental
         {
             internal ReferencePool.ReferenceCollection Pool;
+            internal OperationGate Gate;
             internal long Version;
             void IDispatchFailure.Reject(Exception error) =>
                 new SingleUseSource<T>(this, Volatile.Read(ref Version) & ~ClaimBit).TrySetException(error);
 
             public void Retire(long version)
             {
-                lock (this)
+                Gate.Enter();
+                try
                 {
                     if (Version != (version | ClaimBit)) return;
                     Invalidate();
                 }
+                finally { Gate.Exit(); }
                 Pool.Release(this);
             }
             // Low bits: 00 retired, 01 open, 11 claimed. Claim competes atomically
@@ -187,13 +190,15 @@ namespace EjoyFramework.Core.Scheduling
 
         internal void Subscribe(OperationContinuation next)
         {
-            lock (Storage)
+            Storage.Gate.Enter();
+            try
             {
                 Validate();
                 if (m_Slot.Next.Callback != null) throw new InvalidOperationException("Continuation already registered.");
                 m_Slot.Next = next;
                 if (!m_Slot.Completed) return;
             }
+            finally { m_Slot.Gate.Exit(); }
             next.Invoke(true, m_Slot, m_Version);
         }
 
@@ -206,7 +211,8 @@ namespace EjoyFramework.Core.Scheduling
         {
             OperationContinuation next;
             bool defer;
-            lock (Storage)
+            Storage.Gate.Enter();
+            try
             {
                 if (!Current || m_Slot.Completed) return false;
                 m_Slot.Value = value;
@@ -217,6 +223,7 @@ namespace EjoyFramework.Core.Scheduling
                 next = m_Slot.Next;
                 defer = m_Slot.Deferred;
             }
+            finally { m_Slot.Gate.Exit(); }
             // GetResult can return the slot to the pool from inside this call.
             if (next.Callback != null) next.Invoke(defer, m_Slot, m_Version);
             return true;
@@ -225,23 +232,27 @@ namespace EjoyFramework.Core.Scheduling
         /// <summary>Release an unpublished operation when producer setup throws before await.</summary>
         public bool TryAbandon()
         {
-            lock (Storage)
+            Storage.Gate.Enter();
+            try
             {
                 if (Interlocked.CompareExchange(ref m_Slot.Version, unchecked(m_Version + 3), m_Version) != m_Version)
                     return false;
             }
+            finally { m_Slot.Gate.Exit(); }
             m_Slot.Pool.Release(m_Slot);
             return true;
         }
 
         internal T Consume()
         {
-            lock (Storage)
+            Storage.Gate.Enter();
+            try
             {
                 Validate();
                 if (!m_Slot.Completed) throw new InvalidOperationException("Operation still pending.");
                 m_Slot.Invalidate();
             }
+            finally { m_Slot.Gate.Exit(); }
             try
             {
                 m_Slot.Error?.Throw();

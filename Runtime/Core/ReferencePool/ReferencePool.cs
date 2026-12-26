@@ -62,7 +62,7 @@ namespace EjoyFramework.Core
                 {
                     lock (s_ReferenceCollections)
                     {
-                        owner = GetReferenceCollection(typeof(T));
+                        owner = GetReferenceCollection(typeof(T), operation: true);
                         owner.IsOperationPool = true;
                         owner.MaxCapacity = OperationLimit;
                         s_Current = owner;
@@ -230,7 +230,7 @@ namespace EjoyFramework.Core
             }
         }
 
-        private static ReferenceCollection GetReferenceCollection(Type referenceType)
+        private static ReferenceCollection GetReferenceCollection(Type referenceType, bool operation = false)
         {
             if (referenceType == null)
             {
@@ -242,7 +242,7 @@ namespace EjoyFramework.Core
             {
                 if (!s_ReferenceCollections.TryGetValue(referenceType, out collection))
                 {
-                    collection = new ReferenceCollection(referenceType);
+                    collection = new ReferenceCollection(referenceType, operation);
                     if (s_DefaultMaxCapacity > 0)
                     {
                         collection.MaxCapacity = s_DefaultMaxCapacity;

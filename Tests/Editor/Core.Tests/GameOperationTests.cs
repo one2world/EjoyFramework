@@ -259,6 +259,126 @@ namespace EjoyFramework.Tests
             local.Value = null;
         }
 
+        private static async SingleUseOperation<string> ResumeTwice(AsyncLocal<string> local,
+            GameOperation<int> first, GameOperation<int> second)
+        {
+            local.Value = "request";
+            await first.ConfigureAwait(false);
+            var initial = local.Value;
+            local.Value = "continuation";
+            await second.ConfigureAwait(false);
+            return initial + "/" + local.Value;
+        }
+
+        [Test]
+        public void NestedSuspensionsRestoreCallerAndBothProducers()
+        {
+            var local = new AsyncLocal<string> { Value = "caller" };
+            var first = new OperationSource<int>();
+            var second = new OperationSource<int>();
+#if UNITY_5_3_OR_NEWER
+            var result = OperationContext.RunIsolated(() => ResumeTwice(local, first.Operation, second.Operation));
+#else
+            var result = ResumeTwice(local, first.Operation, second.Operation);
+#endif
+            Assert.AreEqual("caller", local.Value);
+            string producer = null;
+            var thread = new Thread(() =>
+            {
+                local.Value = "worker";
+                first.SetResult(1);
+                producer = local.Value;
+            });
+            thread.Start();
+            Assert.IsTrue(thread.Join(5000));
+            Assert.AreEqual("worker", producer);
+            Assert.IsFalse(result.IsCompleted);
+            local.Value = "sender";
+            second.SetResult(2);
+            Assert.AreEqual("request/continuation", result.GetAwaiter().GetResult());
+            Assert.AreEqual("sender", local.Value);
+            local.Value = null;
+        }
+
+#if !UNITY_5_3_OR_NEWER
+        [Test]
+        public void SuppressedCaptureDoesNotLeakContinuationChangesToProducer()
+        {
+            var local = new AsyncLocal<string> { Value = "caller" };
+            var gate = new OperationSource<int>();
+            GameOperation<string> result;
+            using (ExecutionContext.SuppressFlow()) result = ReadAmbient(local, gate.Operation);
+            Assert.AreEqual("caller", local.Value);
+            local.Value = "producer";
+            gate.SetResult(1);
+            Assert.AreEqual("producer", result.Result);
+            Assert.AreEqual("producer", local.Value);
+            local.Value = null;
+        }
+
+        [Test]
+        public void SynchronousFaultRestoresAmbientStateAndScheduler()
+        {
+            var previous = SynchronizationContext.Current;
+            var local = new AsyncLocal<int> { Value = 1 };
+            async GameOperation ChangeAndFail()
+            {
+                local.Value = 2;
+                SynchronizationContext.SetSynchronizationContext(new Mailbox());
+                await GameOperation.Completed;
+                throw new FormatException();
+            }
+
+            try
+            {
+                var result = ChangeAndFail();
+                Assert.Throws<FormatException>(() => result.GetAwaiter().GetResult());
+                Assert.AreSame(previous, SynchronizationContext.Current);
+                Assert.AreEqual(1, local.Value);
+            }
+            finally
+            {
+                local.Value = 0;
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+        }
+#endif
+
+        [Test]
+        public void ConcurrentRentResumeAndTrimPreserveOwnership()
+        {
+            const int workers = 4;
+            using var start = new ManualResetEventSlim();
+            var threads = new Thread[workers];
+            var errors = new Exception[workers];
+            for (int index = 0; index < workers; index++)
+            {
+                int id = index;
+                threads[id] = new Thread(() =>
+                {
+                    try
+                    {
+                        start.Wait();
+                        for (int i = 0; i < 2000; i++)
+                        {
+                            int value = i * workers + id;
+                            var producer = SingleUseSource<int>.Rent();
+                            var pending = Increment(producer.Operation);
+                            if (id == 0 && i % 100 == 0) ReferencePool.TrimOperations();
+                            if (!producer.TrySetResult(value) || pending.GetAwaiter().GetResult() != value + 1 ||
+                                producer.TrySetCanceled() || producer.TryAbandon())
+                                throw new InvalidOperationException("Rental crossed operation boundaries.");
+                        }
+                    }
+                    catch (Exception error) { errors[id] = error; }
+                }) { IsBackground = true };
+                threads[id].Start();
+            }
+            start.Set();
+            foreach (var thread in threads) Assert.IsTrue(thread.Join(10000));
+            foreach (var error in errors) Assert.IsNull(error);
+        }
+
         [Test]
         public void SessionEndCancelsQueuedContinuationAndLateDeliveryIsInert()
         {

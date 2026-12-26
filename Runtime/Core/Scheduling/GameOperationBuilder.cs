@@ -9,10 +9,16 @@ using System.Threading;
 
 namespace EjoyFramework.Core.Scheduling
 {
-    // Capture and restore ambient state at both boundaries. The initial call must copy
-    // the builder back because the compiler reads its result immediately after Start.
     internal static class OperationExecution<TMachine> where TMachine : IAsyncStateMachine
     {
+#if !UNITY_5_3_OR_NEWER
+        // Use only the BCL's synchronous, by-ref state-machine entry point. It
+        // restores ambient state on exit. Our own builders still own all results,
+        // suspensions and completions. No iterator or task is created.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void Start(ref TMachine machine) =>
+            AsyncIteratorMethodBuilder.Create().MoveNext(ref machine);
+#else
         private sealed class Frame
         {
             internal TMachine Machine;
@@ -51,19 +57,22 @@ namespace EjoyFramework.Core.Scheduling
             finally
             {
                 OperationContext.Flow = previous;
+                frame.Scheduler = null;
                 machine = frame.Machine;
                 frame.Machine = default;
-                frame.Scheduler = null;
                 s_Spare = frame;
             }
         }
+#endif
     }
 
     public static class OperationContext
     {
         // Mono copies the execution context on each capture. Keep frame-driven methods
         // allocation-free; opt into logical context at the root of a Unity request.
+#if UNITY_5_3_OR_NEWER
         [ThreadStatic] internal static bool Flow;
+#endif
 
         internal static ExecutionContext Capture()
         {
@@ -77,10 +86,14 @@ namespace EjoyFramework.Core.Scheduling
         public static TResult RunIsolated<TResult>(Func<TResult> start)
         {
             if (start == null) throw new ArgumentNullException(nameof(start));
+#if UNITY_5_3_OR_NEWER
             bool previous = Flow;
             Flow = true;
             try { return start(); }
             finally { Flow = previous; }
+#else
+            return start();
+#endif
         }
     }
 
@@ -130,16 +143,48 @@ namespace EjoyFramework.Core.Scheduling
             catch { runner.RegistrationFailed(); throw; }
         }
 
+#if !UNITY_5_3_OR_NEWER
+        private static readonly ContextCallback s_Resume = state => ((OperationRunner<TMachine>)state).MoveNext();
+#endif
+
         private void Resume()
         {
-            // Copy before returning the runner. MoveNext may synchronously suspend or reenter.
-            bool pooled = m_ForeignState == 0;
-            if (!pooled && Interlocked.Exchange(ref m_ForeignState, 2) != 1) return;
+            if (m_ForeignState != 0 && Interlocked.Exchange(ref m_ForeignState, 2) != 1) return;
+#if !UNITY_5_3_OR_NEWER
+            // Pass the existing runner to Run. A second frame and copy-back
+            // would be redundant once the compiler has read the builder result.
+            if (m_Context != null)
+            {
+                ExecutionContext.Run(m_Context, s_Resume, this);
+                return;
+            }
+#endif
+            MoveNext();
+        }
+
+        private void MoveNext()
+        {
             var machine = m_Machine;
             var context = m_Context;
-            if (pooled) m_Pool.Release(this);
+            // Do not touch this runner after release. MoveNext can immediately rent it again.
+            if (m_Pool != null) m_Pool.Release(this);
             else Clear();
-            OperationExecution<TMachine>.Run(ref machine, context);
+#if UNITY_5_3_OR_NEWER
+            if (context != null)
+            {
+                OperationExecution<TMachine>.Run(ref machine, context);
+                return;
+            }
+#else
+            // Suppression prevents capture, but a continuation must still restore
+            // the producer's ambient state when it returns.
+            if (context == null)
+            {
+                OperationExecution<TMachine>.Start(ref machine);
+                return;
+            }
+#endif
+            machine.MoveNext();
         }
 
         void IDispatchFailure.Reject(Exception error)

@@ -11,15 +11,8 @@ namespace EjoyFramework.Core
 {
     public static partial class ReferencePool
     {
-        /// <summary>
-        /// 引用集合：每类型一个。
-        /// 修复：
-        ///   - 五个统计字段全部用 Interlocked。
-        ///   - Acquire 路径下 m_AddReferenceCount 在创建对象后 Interlocked.Increment。
-        ///   - Release.Clear 用 try/finally 保证计数对齐。
-        ///   - 增加 MaxCapacity，超过即丢弃避免无界增长（同时调用 Clear 释放成员资源）。
-        ///   - Strict check 用 HashSet 实现 O(1) 查找（仅 Strict 模式时分配）。
-        /// </summary>
+        // Update rental counters together with the queue transition. Only the cold
+        // creation/removal counters also have writers outside the queue guard.
         internal sealed class ReferenceCollection
         {
             private readonly Queue<IReference> m_References;
@@ -39,8 +32,31 @@ namespace EjoyFramework.Core
             internal volatile bool Retired;
             internal bool IsOperationPool;
 
-            public ReferenceCollection(Type referenceType)
+            // The synchronization strategy never changes after publication. Ordinary
+            // reference types may call back into their pool and require a reentrant monitor.
+            private readonly bool m_UseOperationGate;
+            private OperationGate m_Gate;
+
+            private readonly struct Guard : IDisposable
             {
+                private readonly ReferenceCollection m_Owner;
+                internal Guard(ReferenceCollection owner)
+                {
+                    m_Owner = owner;
+                    if (owner.m_UseOperationGate) owner.m_Gate.Enter();
+                    else Monitor.Enter(owner.m_References);
+                }
+
+                public void Dispose()
+                {
+                    if (m_Owner.m_UseOperationGate) m_Owner.m_Gate.Exit();
+                    else Monitor.Exit(m_Owner.m_References);
+                }
+            }
+
+            public ReferenceCollection(Type referenceType, bool operation)
+            {
+                m_UseOperationGate = operation;
                 m_References = new Queue<IReference>();
                 m_ReferenceType = referenceType;
             }
@@ -54,7 +70,7 @@ namespace EjoyFramework.Core
             {
                 get
                 {
-                    lock (m_References) { return m_References.Count; }
+                    using (new Guard(this)) { return m_References.Count; }
                 }
             }
 
@@ -84,40 +100,26 @@ namespace EjoyFramework.Core
 
                 if (m_Factory == null) m_Factory = () => new T();
 
-                Interlocked.Increment(ref m_UsingReferenceCount);
-                Interlocked.Increment(ref m_AcquireReferenceCount);
-
-                lock (m_References)
-                {
-                    if (m_References.Count > 0)
-                    {
-                        T obj = (T)m_References.Dequeue();
-                        if (m_StrictSet != null) m_StrictSet.Remove(obj);
-                        return obj;
-                    }
-                }
-
-                Interlocked.Increment(ref m_AddReferenceCount);
-                return new T();
+                return (T)Take() ?? new T();
             }
 
-            public IReference Acquire()
+            public IReference Acquire() => Take() ?? CreateInstance();
+
+            private IReference Take()
             {
-                Interlocked.Increment(ref m_UsingReferenceCount);
-                Interlocked.Increment(ref m_AcquireReferenceCount);
-
-                lock (m_References)
+                using (new Guard(this))
                 {
-                    if (m_References.Count > 0)
+                    m_UsingReferenceCount++;
+                    m_AcquireReferenceCount++;
+                    if (m_References.Count == 0)
                     {
-                        IReference obj = m_References.Dequeue();
-                        if (m_StrictSet != null) m_StrictSet.Remove(obj);
-                        return obj;
+                        Interlocked.Increment(ref m_AddReferenceCount);
+                        return null;
                     }
+                    var item = m_References.Dequeue();
+                    m_StrictSet?.Remove(item);
+                    return item;
                 }
-
-                Interlocked.Increment(ref m_AddReferenceCount);
-                return CreateInstance();
             }
 
             // 反射-free 创建：用泛型路径捕获的 () => new T() 工厂；非泛型 Type 路径若从未经泛型 Acquire<T>/Add<T>
@@ -149,19 +151,10 @@ namespace EjoyFramework.Core
                     FrameworkLog.Error("Reference.Clear() threw on type '{0}': {1}", m_ReferenceType.FullName, ex);
                 }
 
-                if (!clearOk)
+                using (new Guard(this))
                 {
-                    // Clear 失败的对象不能复用，直接丢弃，但仍记录 Release 计数对齐。
-                    Interlocked.Increment(ref m_ReleaseReferenceCount);
-                    Interlocked.Decrement(ref m_UsingReferenceCount);
-                    Interlocked.Increment(ref m_RemoveReferenceCount);
-                    return;
-                }
-
-                lock (m_References)
-                {
-                    int max = Volatile.Read(ref m_MaxCapacity);
-                    if (m_StrictCheckEnabled())
+                    int max = m_MaxCapacity;
+                    if (clearOk && EnableStrictCheck)
                     {
                         if (m_StrictSet == null) m_StrictSet = new HashSet<IReference>();
                         if (!m_StrictSet.Add(reference))
@@ -173,21 +166,16 @@ namespace EjoyFramework.Core
                         }
                     }
 
-                    if (Retired || (max > 0 && m_References.Count >= max))
+                    m_ReleaseReferenceCount++;
+                    m_UsingReferenceCount--;
+                    if (!clearOk || Retired || (max > 0 && m_References.Count >= max))
                     {
-                        // 超出上限：丢弃。
-                        if (m_StrictSet != null) m_StrictSet.Remove(reference);
-                        Interlocked.Increment(ref m_ReleaseReferenceCount);
-                        Interlocked.Decrement(ref m_UsingReferenceCount);
+                        m_StrictSet?.Remove(reference);
                         Interlocked.Increment(ref m_RemoveReferenceCount);
                         return;
                     }
-
                     m_References.Enqueue(reference);
                 }
-
-                Interlocked.Increment(ref m_ReleaseReferenceCount);
-                Interlocked.Decrement(ref m_UsingReferenceCount);
             }
 
             public void Add<T>(int count) where T : class, IReference, new()
@@ -199,9 +187,9 @@ namespace EjoyFramework.Core
                 if (m_Factory == null) m_Factory = () => new T();
                 if (count <= 0) return;
 
-                int max = Volatile.Read(ref m_MaxCapacity);
-                lock (m_References)
+                using (new Guard(this))
                 {
+                    int max = m_MaxCapacity;
                     int actual = count;
                     if (max > 0)
                     {
@@ -220,9 +208,9 @@ namespace EjoyFramework.Core
             public void Add(int count)
             {
                 if (count <= 0) return;
-                int max = Volatile.Read(ref m_MaxCapacity);
-                lock (m_References)
+                using (new Guard(this))
                 {
+                    int max = m_MaxCapacity;
                     int actual = count;
                     if (max > 0)
                     {
@@ -241,7 +229,7 @@ namespace EjoyFramework.Core
             public void Remove(int count)
             {
                 if (count <= 0) return;
-                lock (m_References)
+                using (new Guard(this))
                 {
                     if (count > m_References.Count) count = m_References.Count;
                     Interlocked.Add(ref m_RemoveReferenceCount, count);
@@ -260,7 +248,7 @@ namespace EjoyFramework.Core
             public void RemoveAll()
             {
                 IReference[] toClear;
-                lock (m_References)
+                using (new Guard(this))
                 {
                     int n = m_References.Count;
                     toClear = new IReference[n];
@@ -291,7 +279,7 @@ namespace EjoyFramework.Core
             {
                 int max = Volatile.Read(ref m_MaxCapacity);
                 if (max <= 0) return;
-                lock (m_References)
+                using (new Guard(this))
                 {
                     while (m_References.Count > max)
                     {
@@ -300,11 +288,6 @@ namespace EjoyFramework.Core
                         Interlocked.Increment(ref m_RemoveReferenceCount);
                     }
                 }
-            }
-
-            private bool m_StrictCheckEnabled()
-            {
-                return ReferencePool.EnableStrictCheck;
             }
         }
     }

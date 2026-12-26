@@ -166,6 +166,7 @@ namespace EjoyFramework.Core.Scheduling
     /// <summary>First completion wins. All observers can read the same terminal result.</summary>
     public class OperationSource<T> : IDispatchFailure
     {
+        private OperationGate m_Gate;
         private readonly bool m_Defer;
         private enum Status : byte { Pending, Succeeded, Canceled, Faulted }
         private volatile Status m_Status;
@@ -197,20 +198,23 @@ namespace EjoyFramework.Core.Scheduling
 
         internal bool TrySubscribe(OperationContinuation next)
         {
-            lock (this)
+            m_Gate.Enter();
+            try
             {
                 if (IsCompleted) return false;
                 if (m_First.Callback == null) m_First = next;
                 else (m_Others ??= ListPool<OperationContinuation>.Get()).Add(next);
                 return true;
             }
+            finally { m_Gate.Exit(); }
         }
 
         // Race combinators detach only their own listener. Completion may already own
         // a snapshot, in which case its callback arbitrates via the same winner flag.
         internal void Unsubscribe(Action callback)
         {
-            lock (this)
+            m_Gate.Enter();
+            try
             {
                 if (ReferenceEquals(m_First.Callback, callback))
                 {
@@ -233,6 +237,7 @@ namespace EjoyFramework.Core.Scheduling
                     m_Others = null;
                 }
             }
+            finally { m_Gate.Exit(); }
         }
 
         void IDispatchFailure.Reject(Exception error) => TrySetException(error);
@@ -262,7 +267,8 @@ namespace EjoyFramework.Core.Scheduling
         {
             OperationContinuation first;
             List<OperationContinuation> others;
-            lock (this)
+            m_Gate.Enter();
+            try
             {
                 if (IsCompleted) return false;
                 m_Result = result;
@@ -274,6 +280,7 @@ namespace EjoyFramework.Core.Scheduling
                 m_Cancellation = cancellation;
                 m_Status = status;
             }
+            finally { m_Gate.Exit(); }
             if (first.Callback != null) first.Invoke(m_Defer);
             if (others != null)
             {

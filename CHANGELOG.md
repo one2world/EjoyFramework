@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an allocation and cancellation race probe and a Windows CI check for exclusive file access during configuration loading.
 - Added isolated logical context for Unity requests, session-aware continuation dispatch, typed joins, races, cancellable waits, bounded background admission and async pool trimming.
 - Added [cross-platform operation cost probes](docs/GameOperationCosts.md) and a signature migration table.
+- Reduced .NET state-machine entry and resume costs while preserving ambient state. Short internal completion and async pool transitions now share a contention-aware gate. Added cross-thread context and concurrent pool trimming tests, plus a three-revision benchmark with AsyncLocal coverage.
 
 ## [Unreleased]
 

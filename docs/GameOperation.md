@@ -51,7 +51,7 @@ static async GameOperation<T> LoadAsync<T>(ResourceScope scope, string name,
 
 ## 上下文与生命周期
 
-在 Unity 中，默认按同步上下文派发续体。帧热路径不自动隔离 AsyncLocal。需要隔离的请求从入口调用 `OperationContext.RunIsolated(() => FetchAsync(token))`，让框架异步方法在首次执行及恢复时捕获和还原 ExecutionContext。委托应直接返回异步方法，避免在委托本身修改环境。独立 .NET 进程默认启用逻辑上下文流转。显式抑制 ExecutionContext 流转时无法捕获。ConfigureAwait(false) 仅控制同步上下文派发。
+在 Unity 中，默认按同步上下文派发续体。帧热路径不自动隔离 AsyncLocal。需要隔离的请求从入口调用 `OperationContext.RunIsolated(() => FetchAsync(token))`，让框架异步方法在首次执行及恢复时捕获和还原 ExecutionContext。委托应直接返回异步方法，避免在委托本身修改环境。独立 .NET 进程默认启用逻辑上下文流转。显式抑制 ExecutionContext 流转时，.NET 续体使用完成线程的环境，返回后恢复该线程原有的逻辑上下文。ConfigureAwait(false) 仅控制同步上下文派发。
 
 - 在主线程销毁前先取消并等待业务操作，再关闭框架。框架结束会话时撤销已投递、尚未被目标同步上下文领取的框架续体，旧上下文的迟到投递无效。此机制不终止已运行的工作、外部等待者或未绑定同步上下文的后台任务。
 - 目标拒绝 Post 时，框架构建器将错误传给外层操作，避免在错误线程执行 Unity 代码。此时被拒绝的状态机不会恢复，不能依赖其内部 finally 收尾。为资源设置外部所有者，在关闭同步上下文前主动释放。手写回调和第三方构建器自行管理拒绝和销毁。

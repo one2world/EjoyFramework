@@ -82,6 +82,23 @@ internal static class OperationCosts
     private static object s_Result;
 
     private static async Op Chain(Op input) => await input;
+#if !UNITY_2023_1_OR_NEWER
+    private static readonly AsyncLocal<object> s_Ambient = new AsyncLocal<object>();
+
+    private static async Op ReadAmbient(Op input)
+    {
+        await input.ConfigureAwait(false);
+        return s_Ambient.Value;
+    }
+
+#if EJOY_OPERATION_CANDIDATE
+    private static async SingleUseOperation<object> ReadSingleAmbient(SingleUseOperation<object> input)
+    {
+        await input;
+        return s_Ambient.Value;
+    }
+#endif
+#endif
 #if EJOY_OPERATION_CANDIDATE
 
     private static async SingleUseOperation<object> Single(SingleUseOperation<object> input) => await input;
@@ -255,6 +272,32 @@ internal static class OperationCosts
             loader.FlushSuccess(s_Asset);
             s_Result = t.GetAwaiter().GetResult();
         });
+#endif
+#if !UNITY_2023_1_OR_NEWER
+        // Set the ambient value outside the measured loop. The cost of changing
+        // AsyncLocal is independent of the cost of preserving it across awaits.
+        var previous = s_Ambient.Value;
+        s_Ambient.Value = s_Asset;
+        try
+        {
+            Time("ambient", () =>
+            {
+                var source = new Source();
+                var pending = ReadAmbient(Read(source));
+                source.SetResult(s_Asset);
+                s_Result = pending.GetAwaiter().GetResult();
+            });
+#if EJOY_OPERATION_CANDIDATE
+            Time("singleAmbient", () =>
+            {
+                var source = SingleUseSource<object>.Rent();
+                var pending = ReadSingleAmbient(source.Operation);
+                source.TrySetResult(s_Asset);
+                s_Result = pending.GetAwaiter().GetResult();
+            });
+#endif
+        }
+        finally { s_Ambient.Value = previous; }
 #endif
     }
 }

@@ -90,6 +90,11 @@ jobs:
           ref: 90bc48802efc2543faa4a48b61f981732fc04183
           path: operation-baseline
           sparse-checkout: Runtime/Core
+      - uses: actions/checkout@v4
+        with:
+          ref: d401fd664681efbfb914d797fe13fe021a75374c
+          path: operation-previous
+          sparse-checkout: Runtime/Core
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
@@ -98,14 +103,20 @@ jobs:
         run: |
           $project = 'Tools~/Core/OperationCosts/OperationCosts.csproj'
           $baseline = (Resolve-Path operation-baseline).Path
-          foreach ($revision in 'main', 'candidate', 'candidate', 'main') {
+          $previous = (Resolve-Path operation-previous).Path
+          foreach ($revision in 'main', 'previous', 'candidate', 'candidate', 'previous', 'main') {
             $options = @()
             if ($revision -eq 'main') { $options = @('-p:TaskBaseline=true', "-p:FrameworkRoot=$baseline") }
+            if ($revision -eq 'previous') { $options = @("-p:FrameworkRoot=$previous") }
             Write-Host "Measuring $revision"
             $lines = dotnet run --project $project -c Release @options
             $lines | Write-Host
             if ($LASTEXITCODE -ne 0 -or $lines -notcontains 'COST end') { throw 'Benchmark did not complete' }
-            if ($revision -eq 'candidate' -and !($lines -match '^COST False single .* alloc=0 gc=0$')) {
-              throw 'Single-consumer steady state allocated or triggered a collection'
+            if ($revision -eq 'candidate') {
+              foreach ($case in 'single', 'singleAmbient') {
+                if (!($lines -match "^COST False $case .* alloc=0 gc=0$")) {
+                  throw "$case steady state allocated or triggered a collection"
+                }
+              }
             }
           }
