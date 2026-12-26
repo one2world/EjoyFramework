@@ -6,7 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Matchmaking;
 
 namespace EjoyFramework.GamePlay.Social
@@ -98,10 +98,10 @@ namespace EjoyFramework.GamePlay.Social
         string PlayerId { get; }
         IDisposable SubscribeFriends(Action<long, IReadOnlyList<FriendStatus>> receive);
         IDisposable SubscribeInvitations(Action<long, IReadOnlyList<Invitation>> receive);
-        Task<OnlineError> RemoveFriendAsync(string playerId, Guid requestId, CancellationToken cancellationToken);
-        Task<OnlineResult<Invitation>> InviteAsync(InvitationKind kind, string recipientId, string targetId,
+        GameOperation<OnlineError> RemoveFriendAsync(string playerId, Guid requestId, CancellationToken cancellationToken);
+        GameOperation<OnlineResult<Invitation>> InviteAsync(InvitationKind kind, string recipientId, string targetId,
             Guid requestId, CancellationToken cancellationToken);
-        Task<OnlineError> RespondAsync(string invitationId, InvitationState response, Guid requestId,
+        GameOperation<OnlineError> RespondAsync(string invitationId, InvitationState response, Guid requestId,
             CancellationToken cancellationToken);
     }
 }

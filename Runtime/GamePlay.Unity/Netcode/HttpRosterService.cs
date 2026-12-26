@@ -5,7 +5,7 @@
 
 using System;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Http;
 using UnityEngine;
 using EjoyFramework.GamePlay.Online;
@@ -43,7 +43,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             if (m_Subscriptions[(int)kind] != null) throw new InvalidOperationException("Already subscribed.");
             var subscription = new Subscription(this, kind, id, receive);
             m_Subscriptions[(int)kind] = subscription;
-            _ = subscription.PollAsync();
+            subscription.PollAsync().Forget();
             return subscription;
         }
 
@@ -51,21 +51,21 @@ namespace EjoyFramework.GamePlay.Matchmaking
         {
             EnsureActive();
             foreach (var subscription in m_Subscriptions)
-                if (subscription != null) _ = subscription.PollAsync();
+                if (subscription != null) subscription.PollAsync().Forget();
         }
 
-        public Task<OnlineResult<RosterSnapshot>> CreateAsync(RosterKind kind, int capacity, Guid requestId,
+        public GameOperation<OnlineResult<RosterSnapshot>> CreateAsync(RosterKind kind, int capacity, Guid requestId,
             CancellationToken token = default) => ReadAsync(new Command(kind, "Create", null, requestId)
                 { capacity = capacity }, token);
 
-        public Task<OnlineResult<RosterSnapshot>> CreatePrivateAsync(RosterKind kind, int capacity, Guid requestId,
+        public GameOperation<OnlineResult<RosterSnapshot>> CreatePrivateAsync(RosterKind kind, int capacity, Guid requestId,
             CancellationToken token = default) => ReadAsync(new Command(kind, "Create", null, requestId)
                 { capacity = capacity, @private = true }, token);
 
-        public Task<OnlineResult<RosterSnapshot>> SyncAsync(RosterKind kind, string id = null,
+        public GameOperation<OnlineResult<RosterSnapshot>> SyncAsync(RosterKind kind, string id = null,
             CancellationToken token = default) => ReadAsync(new Command(kind, "Sync", id, Guid.Empty), token);
 
-        private async Task<OnlineResult<RosterSnapshot>> ReadAsync(Command command, CancellationToken token)
+        private async GameOperation<OnlineResult<RosterSnapshot>> ReadAsync(Command command, CancellationToken token)
         {
             var reply = await SendAsync(command, token);
             if (reply.Error != OnlineError.None) return new OnlineResult<RosterSnapshot>(reply.Error);
@@ -73,7 +73,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 : new OnlineResult<RosterSnapshot>(reply.Snapshot);
         }
 
-        public async Task<OnlineError> ExecuteAsync(RosterKind kind, string id, RosterAction action,
+        public async GameOperation<OnlineError> ExecuteAsync(RosterKind kind, string id, RosterAction action,
             string targetPlayerId, long expectedRevision, Guid requestId, CancellationToken cancellationToken)
         {
             var command = new Command(kind, action.ToString(), id, requestId)
@@ -81,12 +81,12 @@ namespace EjoyFramework.GamePlay.Matchmaking
             return (await SendAsync(command, cancellationToken)).Error;
         }
 
-        public async Task<OnlineError> MoveAsync(string roomId, int seat, long revision, Guid requestId,
+        public async GameOperation<OnlineError> MoveAsync(string roomId, int seat, long revision, Guid requestId,
             CancellationToken token = default) =>
             (await SendAsync(new Command(RosterKind.Room, "Move", roomId, requestId)
                 { seat = seat, revision = revision }, token)).Error;
 
-        public async Task<OnlineResult<RoomPage>> QueryAsync(RoomQuery query, CancellationToken token = default)
+        public async GameOperation<OnlineResult<RoomPage>> QueryAsync(RoomQuery query, CancellationToken token = default)
         {
             EnsureActive();
             if (query.Filters?.Count > 0) throw new ArgumentException("Unsupported directory filters.", nameof(query));
@@ -100,11 +100,11 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 r => new RoomSummary(r.id, r.name, r.playerCount, r.capacity, r.requiresPassword, r.spectatorCount, r.spectatorCapacity)), result.Value.nextCursor));
         }
 
-        public Task<OnlineResult<Room>> CreateAsync(string name, int capacity, bool isPrivate, Guid requestId,
+        public GameOperation<OnlineResult<Room>> CreateAsync(string name, int capacity, bool isPrivate, Guid requestId,
             CancellationToken token = default) => RoomAsync(new Command(RosterKind.Room, "Create", null, requestId)
                 { name = name, capacity = capacity, @private = isPrivate }, token);
 
-        public Task<OnlineResult<Room>> CreateRoomAsync(string name, int capacity, int spectatorCapacity,
+        public GameOperation<OnlineResult<Room>> CreateRoomAsync(string name, int capacity, int spectatorCapacity,
             Guid requestId, bool isPrivate = false, string password = null, bool requireSeatApproval = false,
             CancellationToken token = default) =>
             RoomAsync(new Command(RosterKind.Room, "Create", null, requestId)
@@ -113,58 +113,58 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 password = password, requireSeatApproval = requireSeatApproval
             }, token);
 
-        public Task<OnlineResult<Room>> JoinAsSpectatorAsync(string roomId, Guid requestId,
+        public GameOperation<OnlineResult<Room>> JoinAsSpectatorAsync(string roomId, Guid requestId,
             string password = null, CancellationToken token = default) =>
             RoomAsync(new Command(RosterKind.Room, "Join", roomId, requestId)
                 { role = "Spectator", password = password }, token);
 
-        public Task<OnlineResult<Room>> SpectateByInviteAsync(InviteCredential credential, Guid requestId,
+        public GameOperation<OnlineResult<Room>> SpectateByInviteAsync(InviteCredential credential, Guid requestId,
             CancellationToken token = default) =>
             RoomAsync(new Command(RosterKind.Room, "JoinByInvite", null, requestId)
                 { role = "Spectator", invite = credential.GetToken() }, token);
 
-        public Task<OnlineResult<RosterSnapshot>> RequestSeatChangeAsync(RosterSnapshot room, RoomMemberRole role,
+        public GameOperation<OnlineResult<RosterSnapshot>> RequestSeatChangeAsync(RosterSnapshot room, RoomMemberRole role,
             int seat, Guid requestId, CancellationToken token = default) =>
             ReadAsync(new Command(RosterKind.Room, "RequestSeatChange", room.Id, requestId)
                 { role = role.ToString(), seat = seat, revision = room.Revision }, token);
 
-        public Task<OnlineResult<RosterSnapshot>> ApproveSeatChangeAsync(RosterSnapshot room, string seatRequestId,
+        public GameOperation<OnlineResult<RosterSnapshot>> ApproveSeatChangeAsync(RosterSnapshot room, string seatRequestId,
             Guid requestId, CancellationToken token = default) =>
             ReadAsync(new Command(RosterKind.Room, "ApproveSeatChange", room.Id, requestId)
                 { seatRequestId = seatRequestId, revision = room.Revision }, token);
 
-        public Task<OnlineResult<RosterSnapshot>> RejectSeatChangeAsync(RosterSnapshot room, string seatRequestId,
+        public GameOperation<OnlineResult<RosterSnapshot>> RejectSeatChangeAsync(RosterSnapshot room, string seatRequestId,
             Guid requestId, CancellationToken token = default) =>
             ReadAsync(new Command(RosterKind.Room, "RejectSeatChange", room.Id, requestId)
                 { seatRequestId = seatRequestId, revision = room.Revision }, token);
 
-        public Task<OnlineResult<RosterSnapshot>> MoveMemberAsync(RosterSnapshot room, string playerId,
+        public GameOperation<OnlineResult<RosterSnapshot>> MoveMemberAsync(RosterSnapshot room, string playerId,
             RoomMemberRole role, int seat, Guid requestId, CancellationToken token = default) =>
             ReadAsync(new Command(RosterKind.Room, "MoveMember", room.Id, requestId)
                 { target = playerId, role = role.ToString(), seat = seat, revision = room.Revision }, token);
 
-        public Task<OnlineResult<Room>> JoinWithPasswordAsync(string roomId, string password, Guid requestId,
+        public GameOperation<OnlineResult<Room>> JoinWithPasswordAsync(string roomId, string password, Guid requestId,
             CancellationToken token = default) =>
             RoomAsync(new Command(RosterKind.Room, "Join", roomId, requestId) { password = password }, token);
 
-        public async Task<OnlineError> SetRoomPasswordAsync(RosterSnapshot room, string password, Guid requestId,
+        public async GameOperation<OnlineError> SetRoomPasswordAsync(RosterSnapshot room, string password, Guid requestId,
             CancellationToken token = default) =>
             (await SendAsync(new Command(RosterKind.Room, "SetPassword", room.Id, requestId)
                 { revision = room.Revision, password = password }, token)).Error;
 
-        public async Task<OnlineError> ClearRoomPasswordAsync(RosterSnapshot room, Guid requestId,
+        public async GameOperation<OnlineError> ClearRoomPasswordAsync(RosterSnapshot room, Guid requestId,
             CancellationToken token = default) =>
             (await SendAsync(new Command(RosterKind.Room, "ClearPassword", room.Id, requestId)
                 { revision = room.Revision }, token)).Error;
 
-        public Task<OnlineResult<Room>> JoinAsync(string roomId, Guid requestId, CancellationToken token = default) =>
+        public GameOperation<OnlineResult<Room>> JoinAsync(string roomId, Guid requestId, CancellationToken token = default) =>
             RoomAsync(new Command(RosterKind.Room, "Join", roomId, requestId), token);
 
-        public Task<OnlineResult<Room>> JoinByInviteAsync(InviteCredential credential, Guid requestId,
+        public GameOperation<OnlineResult<Room>> JoinByInviteAsync(InviteCredential credential, Guid requestId,
             CancellationToken token = default) => RoomAsync(new Command(RosterKind.Room, "JoinByInvite", null, requestId)
                 { invite = credential.GetToken() }, token);
 
-        private async Task<OnlineResult<Room>> RoomAsync(Command command, CancellationToken token)
+        private async GameOperation<OnlineResult<Room>> RoomAsync(Command command, CancellationToken token)
         {
             var result = await ReadAsync(command, token);
             if (result.Error != OnlineError.None) return new OnlineResult<Room>(result.Error);
@@ -174,15 +174,15 @@ namespace EjoyFramework.GamePlay.Matchmaking
             return new OnlineResult<Room>(room);
         }
 
-        public async Task<OnlineError> SetPropertiesAsync(RosterSnapshot snapshot, RosterProperty[] fields,
+        public async GameOperation<OnlineError> SetPropertiesAsync(RosterSnapshot snapshot, RosterProperty[] fields,
             Guid requestId, bool resetReady = false, CancellationToken token = default) =>
             await UpdateAsync(snapshot, fields, requestId, false, resetReady, token);
 
-        public Task<OnlineError> SetMemberPropertiesAsync(RosterSnapshot snapshot, RosterProperty[] fields,
+        public GameOperation<OnlineError> SetMemberPropertiesAsync(RosterSnapshot snapshot, RosterProperty[] fields,
             Guid requestId, CancellationToken token = default) =>
             UpdateAsync(snapshot, fields, requestId, true, false, token);
 
-        private async Task<OnlineError> UpdateAsync(RosterSnapshot snapshot, RosterProperty[] fields,
+        private async GameOperation<OnlineError> UpdateAsync(RosterSnapshot snapshot, RosterProperty[] fields,
             Guid requestId, bool personal, bool resetReady, CancellationToken token)
         {
             var command = new Command(snapshot.Kind, personal ? "SetMemberProperties" : "SetProperties",
@@ -195,7 +195,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             return (await SendAsync(command, token)).Error;
         }
 
-        private async Task<(OnlineError Error, RosterSnapshot Snapshot)> SendAsync(Command command, CancellationToken token)
+        private async GameOperation<(OnlineError Error, RosterSnapshot Snapshot)> SendAsync(Command command, CancellationToken token)
         {
             EnsureActive();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(m_Lifetime.Token, token);
@@ -262,7 +262,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 m_Receive = receive;
             }
 
-            internal async Task PollAsync()
+            internal async GameOperation PollAsync()
             {
                 if (m_Pending || m_Released) return;
                 m_Pending = true;

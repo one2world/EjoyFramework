@@ -137,7 +137,7 @@ ByteBuffer、FrameworkLog（免装箱重载）、Jobs 封装。缺口按优先�
 | 3 | 零分配字符串格式化 | Utility.Text 仍走 string.Format 产生分配；需 ValueStringBuilder / 缓存式 number→string（UI 数字高频）| P0 |
 | 4 | Struct 泛型事件通道 | EventPool 基于 class BaseEventArgs（池化但仍是引用+虚调）；补 `Event<T> where T:struct` 无装箱直发通道用于每帧高频事件 → WS5-M2：`EventChannel<T>` | P1 |
 | 5 | 无 GC 集合 | RingBuffer/Deque、二叉堆 PriorityQueue（Timer/AI 调度用）、BitSet、SlotMap/SparseSet（实体 id 索引）→ WS5-M2：`Core/Collections/`（PriorityQueue 即已有的 BinaryHeap；SparseSet 即 ECS 内核的 `ComponentPool<T>`，internal） | P1 |
-| 6 | 零 GC 资源异步 | 定案（2026-08-10）：不做 awaiter/Task（async 状态机挂起时必装箱）。采用 AssetBatch 批量预载 + Pin 缓存同步 Get<T>（玩法热路径无异步）+ struct 版本号句柄轮询（流程状态机）+ 缓存委托回调补充 | P0 |
+| 6 | 零 GC 资源异步 | 实验分支的流程等待见 [GameOperation](GameOperation.md)。采用 AssetBatch 批量预载 + Pin 缓存同步 Get<T>（玩法热路径无异步）+ struct 版本号句柄轮询（流程状态机）+ 缓存委托回调补充 | P0 |
 | 7 | 字符串哈希 ID | FNV1a StringHash + 编辑期碰撞检查；RedDot/DataNode/Config 热路径当前用 string 键 | P1 |
 | 8 | Span 化解析 | DataTable/CSV/Localization 解析走 string.Split；改 ReadOnlySpan<char> 切片 + span Parse 零分配 | P1 |
 | 9 | 帧临时分配器 | FrameAllocator/scratch arena，每帧 Reset，供索敌/寻路等临时集合 | P2 |

@@ -4,7 +4,7 @@
 //------------------------------------------------------------
 
 using System;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using System.Collections.Generic;
 
 namespace EjoyFramework.Core.Resource
@@ -637,9 +637,9 @@ namespace EjoyFramework.Core.Resource
             }
 
             // Logical cancellation precedes completion of non-interruptible loader work.
-            private TaskCompletionSource<bool> m_Drain;
-            internal Task Drained => m_Drain?.Task ?? Task.CompletedTask;
-            internal void BeginDrain() => m_Drain = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            private OperationSource<bool> m_Drain;
+            internal GameOperation Drained => m_Drain?.Operation ?? GameOperation.Completed;
+            internal void BeginDrain() => m_Drain = new OperationSource<bool>(deferContinuations: true);
             internal void FinishRead() => m_Drain?.TrySetResult(true);
 
             public void Cancel()

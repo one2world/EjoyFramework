@@ -1,5 +1,7 @@
 # EjoyFramework
 
+> 当前为 [无 Task 运行时实验分支](docs/GameOperation.md)。常规开发和稳定接入仍使用 main。
+
 [模块审查与升级指南](docs/ModuleReview.md) 收录热更发布、续传、HTTP 取消、云存档确认、技能装配、视频租约、排行榜及交易、补间与预测恢复的行为变化和回归入口。
 
 [服务端工作区](Server~/README.md) 统一构建在线服务、独立 HTTP/HTTPS 资源服务、运维工具和压测程序。

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Resource;
 
 namespace EjoyFramework.Core.Patch
@@ -11,7 +11,7 @@ namespace EjoyFramework.Core.Patch
     /// <summary>Optional transport extension for bounded, cancellable downloads.</summary>
     public interface IContentDownloadHelper : IDownloadHelper
     {
-        Task DownloadFileAsync(string url, string destination, long sizeBytes,
+        GameOperation DownloadFileAsync(string url, string destination, long sizeBytes,
             Action<float> progress, CancellationToken cancellationToken);
     }
 
@@ -43,14 +43,14 @@ namespace EjoyFramework.Core.Patch
         public ContentStore(string root, ContentPolicy policy) : this(root, policy, true) { }
 
         /// <summary>Verify blob bytes off the main thread, retaining the owner context for publication.</summary>
-        public static async Task<ContentStore> OpenAsync(string root, ContentPolicy policy,
+        public static async GameOperation<ContentStore> OpenAsync(string root, ContentPolicy policy,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var store = new ContentStore(root, policy, false);
             try
             {
-                await Task.Run(() => store.ValidateInstalled(cancellationToken), cancellationToken);
+                await GameOperation.Run(() => store.ValidateInstalled(cancellationToken), cancellationToken);
                 store.Recover();
                 return store;
             }
@@ -177,7 +177,7 @@ namespace EjoyFramework.Core.Patch
             catch { Close(); throw; }
         }
 
-        public async Task PublishAsync(SignedContentCatalog catalog, Uri baseUri, IDownloadHelper download,
+        public async GameOperation PublishAsync(SignedContentCatalog catalog, Uri baseUri, IDownloadHelper download,
             IEnumerable<string> optionalRoots = null, CancellationToken cancellationToken = default,
             IProgress<float> progress = null)
         {
@@ -205,7 +205,7 @@ namespace EjoyFramework.Core.Patch
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     string path = BlobPath(pair.Key);
-                    if (await Task.Run(() => Valid(path, pair.Key, pair.Value), cancellationToken)) continue;
+                    if (await GameOperation.Run(() => Valid(path, pair.Key, pair.Value), cancellationToken)) continue;
                     if (IsLeased(pair.Key)) throw new IOException("In-use file is damaged: " + pair.Key);
                     pending.Add(pair);
                     required = checked(required + pair.Value);
@@ -233,12 +233,12 @@ namespace EjoyFramework.Core.Patch
                         else
                         {
                             if (download == null) throw new ArgumentNullException(nameof(download));
-                            var received = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            var received = new OperationSource<bool>(deferContinuations: true);
                             download.DownloadAsync(url, part, Report, _ => received.TrySetResult(true),
                                 message => received.TrySetException(new IOException(message)));
-                            await received.Task;
+                            await received.Operation;
                         }
-                        if (!await Task.Run(() => Valid(part, pair.Key, pair.Value), cancellationToken))
+                        if (!await GameOperation.Run(() => Valid(part, pair.Key, pair.Value), cancellationToken))
                             throw new InvalidDataException("Content size or SHA-256 mismatch: " + pair.Key);
                         cancellationToken.ThrowIfCancellationRequested();
                         if (IsLeased(pair.Key)) throw new IOException("Cannot replace a leased file.");

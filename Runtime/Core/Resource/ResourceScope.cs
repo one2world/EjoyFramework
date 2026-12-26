@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
 using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.Core.Resource
@@ -9,7 +8,7 @@ namespace EjoyFramework.Core.Resource
     /// <summary>Optional loader capability. The returned pin owns the entire dependency closure.</summary>
     public interface IBundleProvider
     {
-        Task<IDisposable> PinBundleAsync(string name, IProgress<float> progress);
+        GameOperation<IDisposable> PinBundleAsync(string name, IProgress<float> progress);
         bool ContainsAsset(string bundle, string asset);
         void GetBundleSnapshots(List<BundleSnapshot> results);
         bool DependsOn(string bundle, string dependency);
@@ -92,8 +91,8 @@ namespace EjoyFramework.Core.Resource
         private readonly List<Entry> m_Entries = new List<Entry>();
         private readonly double m_Started = Utility.Timestamp.Seconds;
         private readonly string m_Bundle;
-        private Task<IDisposable> m_Pin;
-        private TaskCompletionSource<bool> m_Release;
+        private OperationSource<IDisposable> m_Pin;
+        private OperationSource<bool> m_Release;
         private readonly Action m_OnReleased;
         private Action m_BeforeRelease;
 
@@ -101,7 +100,7 @@ namespace EjoyFramework.Core.Resource
         {
             public IAssetLoadHandle Handle;
             public double Started = Utility.Timestamp.Seconds;
-            public Task Drained => Handle is ResourceManager.AssetLoadHandle h ? h.Drained : Task.CompletedTask;
+            public GameOperation Drained => Handle is ResourceManager.AssetLoadHandle h ? h.Drained : GameOperation.Completed;
         }
 
         internal ResourceScope(IResourceManager resources, string name, ResourceScope parent = null,
@@ -193,32 +192,73 @@ namespace EjoyFramework.Core.Resource
             m_Entries.RemoveAt(index);
         }
 
-        public Task<T> LoadAssetAsync<T>(string name, CancellationToken cancellationToken = default,
+        public GameOperation<T> LoadAssetAsync<T>(string name, CancellationToken cancellationToken = default,
             int priority = 0) where T : class
         {
-            if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<T>(cancellationToken);
+            if (cancellationToken.IsCancellationRequested) return GameOperation.FromCanceled<T>(cancellationToken);
             var handle = LoadAsset(name, typeof(T), priority);
-            var completion = new TaskCompletionSource<T>();
-            var registration = cancellationToken.RegisterMainThreadCancellation(handle.Cancel);
-            handle.Completed += result =>
-            {
-                registration.Dispose();
-                if (cancellationToken.IsCancellationRequested && result.Status == LoadAssetStatus.Done && !IsDisposed)
-                {
-                    m_Entries.RemoveAll(entry => ReferenceEquals(entry.Handle, result));
-                    m_Resources.UnloadAsset(result.Asset);
-                    completion.TrySetCanceled(cancellationToken);
-                }
-                else if (IsDisposed || result.Status == LoadAssetStatus.Cancelled)
-                    completion.TrySetCanceled();
-                else if (result.Status == LoadAssetStatus.Done && result.Asset is T typed)
-                    completion.TrySetResult(typed);
-                else completion.TrySetException(new FrameworkException(result.ErrorMessage ?? "Unexpected asset type: " + name));
-            };
-            return completion.Task;
+            if (handle.Status == LoadAssetStatus.Done && !cancellationToken.IsCancellationRequested && handle.Asset is T asset)
+                return GameOperation.FromResult(asset);
+
+            var source = new OperationSource<T>();
+            var observer = ReferencePool.Acquire<AssetObserver<T>>();
+            observer.Bind(this, source, handle, cancellationToken);
+            return source.Operation;
         }
 
-        public async Task<BundleLease> AcquireBundleAsync(string name, CancellationToken cancellationToken = default,
+        // The handle fires once. Only pool the subscription, never the caller's shared result.
+        private sealed class AssetObserver<T> : IReference where T : class
+        {
+            private readonly Action<IAssetLoadHandle> m_Complete;
+            private ResourceScope m_Owner;
+            private OperationSource<T> m_Source;
+            private CancellationToken m_Token;
+            private CancellationTokenRegistration m_Registration;
+
+            public AssetObserver() => m_Complete = Complete;
+
+            internal void Bind(ResourceScope owner, OperationSource<T> source, IAssetLoadHandle handle, CancellationToken token)
+            {
+                m_Owner = owner;
+                m_Source = source;
+                m_Token = token;
+                if (token.CanBeCanceled) m_Registration = token.RegisterMainThreadCancellation(handle.Cancel);
+                handle.Completed += m_Complete;
+            }
+
+            private void Complete(IAssetLoadHandle handle)
+            {
+                var owner = m_Owner;
+                var source = m_Source;
+                var token = m_Token;
+                handle.Completed -= m_Complete;
+                m_Registration.Dispose();
+                ReferencePool.Release(this);
+
+                if (token.IsCancellationRequested && handle.Status == LoadAssetStatus.Done && !owner.IsDisposed)
+                {
+                    for (int i = owner.m_Entries.Count - 1; i >= 0; i--)
+                        if (ReferenceEquals(owner.m_Entries[i].Handle, handle)) owner.m_Entries.RemoveAt(i);
+                    owner.m_Resources.UnloadAsset(handle.Asset);
+                    source.TrySetCanceled(token);
+                }
+                else if (owner.IsDisposed || handle.Status == LoadAssetStatus.Cancelled)
+                    source.TrySetCanceled(token);
+                else if (handle.Status == LoadAssetStatus.Done && handle.Asset is T typed)
+                    source.TrySetResult(typed);
+                else source.TrySetException(new FrameworkException(handle.ErrorMessage ?? "Unexpected asset type: " + handle.AssetName));
+            }
+
+            public void Clear()
+            {
+                m_Owner = null;
+                m_Source = null;
+                m_Token = default;
+                m_Registration = default;
+            }
+        }
+
+        public async GameOperation<BundleLease> AcquireBundleAsync(string name, CancellationToken cancellationToken = default,
             IProgress<float> progress = null)
         {
             EnsureOpen();
@@ -229,11 +269,11 @@ namespace EjoyFramework.Core.Resource
             {
                 using var registration = cancellationToken.RegisterMainThreadCancellation(child.Dispose);
                 // The coroutine can report progress synchronously, including a reentrant parent release.
-                var pin = new TaskCompletionSource<IDisposable>();
-                child.m_Pin = pin.Task;
+                var pin = new OperationSource<IDisposable>();
+                child.m_Pin = pin;
                 try { pin.SetResult(await m_Provider.PinBundleAsync(name, new BundleProgressObserver(child, progress))); }
                 catch (Exception error) { pin.SetException(error); }
-                await child.m_Pin;
+                await child.m_Pin.Operation;
                 if (child.IsDisposed || cancellationToken.IsCancellationRequested)
                     throw new OperationCanceledException(cancellationToken);
                 return new BundleLease(child);
@@ -265,7 +305,7 @@ namespace EjoyFramework.Core.Resource
 
         private void Collect(string filter, bool pendingOnly, List<ResourceOwnerInfo> results)
         {
-            if (m_Release?.Task.IsCompleted == true) return;
+            if (m_Release?.Operation.IsCompleted == true) return;
             void Add(IAssetLoadHandle handle, string owner, bool pending, double started)
             {
                 if (pendingOnly && !pending) return;
@@ -286,38 +326,41 @@ namespace EjoyFramework.Core.Resource
 
         public void Dispose() => _ = ReleaseAsync();
 
-        public Task ReleaseAsync()
+        public GameOperation ReleaseAsync()
         {
             Framework.EnsureMainThread(nameof(ReleaseAsync));
-            if (m_Release != null) return m_Release.Task;
-            m_Release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (m_Release != null) return m_Release.Operation;
+            m_Release = new OperationSource<bool>(deferContinuations: true);
             var detach = m_BeforeRelease;
             m_BeforeRelease = null;
             try { detach?.Invoke(); }
             catch (Exception ex) { FrameworkLog.Error("Resource scope detach failed: {0}", ex); }
             _ = DrainAsync();
-            return m_Release.Task;
+            return m_Release.Operation;
         }
 
-        private async Task DrainAsync()
+        private async GameOperation DrainAsync()
         {
             try
             {
-                var pending = new List<Task>();
-                foreach (var child in m_Children.ToArray()) pending.Add(child.ReleaseAsync());
+                List<GameOperation> pending = null;
+                if (m_Children.Count != 0)
+                    foreach (var child in m_Children.ToArray())
+                        (pending ??= new List<GameOperation>()).Add(child.ReleaseAsync());
                 foreach (var entry in m_Entries)
                 {
                     var handle = entry.Handle;
                     if (!handle.IsDone) handle.Cancel();
                     if (handle.Status == LoadAssetStatus.Done) m_Resources.UnloadAsset(handle.Asset);
-                    if (!entry.Drained.IsCompleted) pending.Add(entry.Drained);
+                    if (!entry.Drained.IsCompleted) (pending ??= new List<GameOperation>()).Add(entry.Drained);
                 }
-                await Task.WhenAll(pending);
+                if (pending != null) await GameOperation.Drain(pending);
                 if (m_Pin != null)
                 {
-                    try { await m_Pin; }
+                    IDisposable pin = null;
+                    try { pin = await m_Pin.Operation; }
                     catch { /* Acquisition reports the failure. No pin was acquired. */ }
-                    if (m_Pin.Status == TaskStatus.RanToCompletion) m_Pin.Result.Dispose();
+                    pin?.Dispose();
                 }
                 m_Entries.Clear();
                 m_Parent?.m_Children.Remove(this);
@@ -332,9 +375,9 @@ namespace EjoyFramework.Core.Resource
     {
         private readonly ResourceScope m_Scope;
         internal BundleLease(ResourceScope scope) => m_Scope = scope;
-        public Task<T> LoadAssetAsync<T>(string name, CancellationToken cancellationToken = default,
+        public GameOperation<T> LoadAssetAsync<T>(string name, CancellationToken cancellationToken = default,
             int priority = 0) where T : class => m_Scope.LoadAssetAsync<T>(name, cancellationToken, priority);
-        public Task ReleaseAsync() => m_Scope.ReleaseAsync();
+        public GameOperation ReleaseAsync() => m_Scope.ReleaseAsync();
         public void Dispose() => m_Scope.Dispose();
     }
 }

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.Core.Patch
 {
@@ -10,8 +10,8 @@ namespace EjoyFramework.Core.Patch
         long BudgetBytes { get; set; }
         long UsedBytes { get; }
         long ReclaimableBytes { get; }
-        Task<CacheTrimResult> TrimAsync(long targetBytes);
-        Task<CacheTrimResult> CleanupAsync();
+        GameOperation<CacheTrimResult> TrimAsync(long targetBytes);
+        GameOperation<CacheTrimResult> CleanupAsync();
     }
 
     public readonly struct CacheTrimResult
@@ -73,7 +73,7 @@ namespace EjoyFramework.Core.Patch
                 pending?.Blobs.ContainsKey(digest) == true || IsLeased(digest);
         }
 
-        public async Task<CacheTrimResult> TrimAsync(long targetBytes)
+        public async GameOperation<CacheTrimResult> TrimAsync(long targetBytes)
         {
             if (targetBytes < 0) throw new ArgumentOutOfRangeException(nameof(targetBytes));
             Begin();
@@ -81,30 +81,30 @@ namespace EjoyFramework.Core.Patch
             {
                 // Ownership is snapshotted on the main thread. No new version can be published while trimming.
                 var files = Candidates(null, out long before);
-                return await Task.Run(() => DeleteCandidates(files, before, targetBytes));
+                return await GameOperation.Run(() => DeleteCandidates(files, before, targetBytes));
             }
             finally { m_Busy = false; }
         }
 
-        public async Task<CacheTrimResult> CleanupAsync()
+        public async GameOperation<CacheTrimResult> CleanupAsync()
         {
             Begin();
             try
             {
                 // Do not invalidate a live reader. Reconcile damaged selections before reclaiming their files.
-                if (m_Current != null && !await Task.Run(() => Complete(m_Current)))
+                if (m_Current != null && !await GameOperation.Run(() => Complete(m_Current)))
                 {
-                    if (m_Previous != null && await Task.Run(() => Complete(m_Previous))) Commit(m_Previous, null);
+                    if (m_Previous != null && await GameOperation.Run(() => Complete(m_Previous))) Commit(m_Previous, null);
                     else
                     {
                         File.Delete(m_IndexPath);
                         m_Current = m_Previous = null;
                     }
                 }
-                else if (m_Previous != null && !await Task.Run(() => Complete(m_Previous)))
+                else if (m_Previous != null && !await GameOperation.Run(() => Complete(m_Previous)))
                     Commit(m_Current, null);
                 var files = Candidates(null, out long before);
-                return await Task.Run(() => DeleteCandidates(files, before, 0));
+                return await GameOperation.Run(() => DeleteCandidates(files, before, 0));
             }
             finally { m_Busy = false; }
         }

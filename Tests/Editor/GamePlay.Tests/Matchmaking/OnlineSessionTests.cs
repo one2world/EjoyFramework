@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Matchmaking;
 using EjoyFramework.GamePlay.Social;
 using NUnit.Framework;
@@ -27,7 +28,7 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             public Action<RosterSnapshot> Push;
             public Subscription Handle;
             public RosterSnapshot Initial;
-            public readonly TaskCompletionSource<OnlineError> Reply = new();
+            public readonly OperationSource<OnlineError> Reply = new();
             public long ExpectedRevision;
             public RosterAction ActionSent;
 
@@ -39,12 +40,12 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
                 return handle;
             }
 
-            public Task<OnlineError> ExecuteAsync(RosterKind kind, string id, RosterAction action,
+            public GameOperation<OnlineError> ExecuteAsync(RosterKind kind, string id, RosterAction action,
                 string targetPlayerId, long expectedRevision, Guid requestId, CancellationToken cancellationToken)
             {
                 ActionSent = action;
                 ExpectedRevision = expectedRevision;
-                return Reply.Task;
+                return Reply.Operation;
             }
         }
 
@@ -172,7 +173,7 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             Assert.Throws<ArgumentException>(() => Snapshot(5, "unknown"));
         }
 
-        private static async Task<T> After<T>(Task gate, Func<Task<T>> request)
+        private static async GameOperation<T> After<T>(GameOperation gate, Func<GameOperation<T>> request)
         {
             await gate;
             return await request();
@@ -189,11 +190,11 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             var room = (await host.CreateAsync("room", 2, false, create, default)).Value;
             await host.CreateAsync("room", 2, false, create, default);
             Assert.AreEqual(1, backend.AllRooms.Count);
-            var gateA = new TaskCompletionSource<bool>();
-            var gateB = new TaskCompletionSource<bool>();
+            var gateA = new OperationSource<bool>();
+            var gateB = new OperationSource<bool>();
             var key = Guid.NewGuid();
-            var first = After(gateA.Task, () => a.JoinAsync(room.Id, key, default));
-            var second = After(gateB.Task, () => b.JoinAsync(room.Id, key, default));
+            var first = After(gateA.Operation, () => a.JoinAsync(room.Id, key, default));
+            var second = After(gateB.Operation, () => b.JoinAsync(room.Id, key, default));
             gateB.SetResult(true);
             Assert.AreEqual(OnlineError.None, (await second).Error);
             gateA.SetResult(true);
@@ -233,7 +234,7 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             Assert.AreEqual(3, (await host.QueryAsync(new RoomQuery(10), default)).Value.Rooms.Count);
             Assert.AreEqual(OnlineError.Forbidden, (await guest.JoinAsync(hidden.Id, Guid.NewGuid(), default)).Error);
             Assert.AreEqual(OnlineError.NotFound, (await guest.JoinAsync("missing", Guid.NewGuid(), default)).Error);
-            async Task<OnlineError> Join(string token) =>
+            async GameOperation<OnlineError> Join(string token) =>
                 (await guest.JoinByInviteAsync(new InviteCredential(token), Guid.NewGuid(), default)).Error;
             Assert.AreEqual(OnlineError.InvalidCredential, await Join("bad"));
             Assert.AreEqual(OnlineError.Expired, await Join("expired"));
@@ -260,10 +261,10 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             OnlineError nested = OnlineError.None;
             room.OnChanged += _ => nested = invite.Respond("b", InvitationState.Accepted, now,
                 () => { calls++; return OnlineError.None; });
-            Task<OnlineError> Accept() => Task.FromResult(invite.Respond("b", InvitationState.Accepted, now,
+            GameOperation<OnlineError> Accept() => GameOperation.FromResult(invite.Respond("b", InvitationState.Accepted, now,
                 () => { calls++; return RoomAdmission.TryJoin(room, "b", true); }));
-            var gate = new TaskCompletionSource<bool>();
-            var pending = After(gate.Task, Accept);
+            var gate = new OperationSource<bool>();
+            var pending = After(gate.Operation, Accept);
             Assert.AreEqual(OnlineError.None, await Accept());
             gate.SetResult(true);
             Assert.AreEqual(OnlineError.None, await pending);
@@ -279,15 +280,15 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
 
         private sealed class Allocator : IMatchmakerTransport
         {
-            private readonly Dictionary<string, TaskCompletionSource<MatchmakingResult>> m_Searches = new();
+            private readonly Dictionary<string, OperationSource<MatchmakingResult>> m_Searches = new();
             public int Searches => m_Searches.Count;
-            public Task<MatchmakingResult> ExchangeAsync(string endpoint, MatchmakingTicketRequest request, CancellationToken token)
+            public GameOperation<MatchmakingResult> ExchangeAsync(string endpoint, MatchmakingTicketRequest request, CancellationToken token)
             {
                 var attributes = request.GroupAttributes;
                 string key = attributes["partyId"] + "/" + attributes["partyRevision"] + "/" + attributes["searchId"];
                 if (!m_Searches.TryGetValue(key, out var pending))
-                    m_Searches.Add(key, pending = new TaskCompletionSource<MatchmakingResult>());
-                return pending.Task;
+                    m_Searches.Add(key, pending = new OperationSource<MatchmakingResult>());
+                return pending.Operation;
             }
 
             public void Complete()
@@ -311,7 +312,7 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             using var clientA = new MatchmakerClient("endpoint", allocator);
             using var clientB = new MatchmakerClient("endpoint", allocator);
             Guid search = Guid.NewGuid();
-            Task<MatchmakingResult> Start(MatchmakerClient client, RosterSession session)
+            GameOperation<MatchmakingResult> Start(MatchmakerClient client, RosterSession session)
             {
                 var ticket = new MatchmakingTicketRequest { PlayerId = session.PlayerId, TeamSize = 2 };
                 var token = session.BindMatch(ticket.GroupAttributes, search);

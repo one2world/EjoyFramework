@@ -1,7 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Resource;
 
 namespace EjoyFramework.Core.Unity.Resource
@@ -26,17 +26,17 @@ namespace EjoyFramework.Core.Unity.Resource
             }
         }
 
-        public Task<IDisposable> PinBundleAsync(string name, IProgress<float> progress)
+        public GameOperation<IDisposable> PinBundleAsync(string name, IProgress<float> progress)
         {
             if (!m_Initialized || !m_BundleByName.TryGetValue(name, out var info))
                 throw new InvalidOperationException("Unknown bundle: " + name);
-            var source = new TaskCompletionSource<IDisposable>();
+            var source = new OperationSource<IDisposable>();
             if (!m_Coroutine.Run(PinRoutine(info, progress, source), CoroutineTag, this).IsValid)
                 source.TrySetException(new InvalidOperationException("Could not start bundle acquisition."));
-            return source.Task;
+            return source.Operation;
         }
 
-        private IEnumerator PinRoutine(BundleInfo info, IProgress<float> progress, TaskCompletionSource<IDisposable> source)
+        private IEnumerator PinRoutine(BundleInfo info, IProgress<float> progress, OperationSource<IDisposable> source)
         {
             var refs = new List<BundleHandle>();
             void Report(float value)

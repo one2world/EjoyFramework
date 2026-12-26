@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Matchmaking;
 using EjoyFramework.GamePlay.Social;
 
@@ -38,7 +38,7 @@ namespace EjoyFramework.GamePlay.Online
             public void Dispose() => Interlocked.Exchange(ref m_Release, null)?.Invoke();
         }
 
-        public async Task<OnlineError> PollAsync(CancellationToken token = default)
+        public async GameOperation<OnlineError> PollAsync(CancellationToken token = default)
         {
             if (m_Polling) return OnlineError.Conflict;
             m_Polling = true;
@@ -64,7 +64,7 @@ namespace EjoyFramework.GamePlay.Online
                 item.outgoing ? PlayerId : item.peer, item.outgoing ? item.peer : PlayerId, item.groupId,
                 DateTimeOffset.FromUnixTimeMilliseconds(item.expiresAt));
 
-        public async Task<OnlineResult<Invitation>> InviteAsync(InvitationKind kind, string recipientId, string targetId,
+        public async GameOperation<OnlineResult<Invitation>> InviteAsync(InvitationKind kind, string recipientId, string targetId,
             Guid requestId, CancellationToken token = default)
         {
             var reply = await Send(kind == InvitationKind.Friend ? "friend" : "inviteGroup", recipientId, targetId, requestId, token);
@@ -75,7 +75,7 @@ namespace EjoyFramework.GamePlay.Online
             return invite.Kind == kind ? new OnlineResult<Invitation>(invite) : new OnlineResult<Invitation>(OnlineError.Conflict);
         }
 
-        public async Task<OnlineError> RespondAsync(string invitationId, InvitationState response, Guid requestId,
+        public async GameOperation<OnlineError> RespondAsync(string invitationId, InvitationState response, Guid requestId,
             CancellationToken token = default)
         {
             string action = response switch
@@ -88,10 +88,10 @@ namespace EjoyFramework.GamePlay.Online
             return (await Send(action, invitationId, null, requestId, token)).Error;
         }
 
-        public async Task<OnlineError> RemoveFriendAsync(string playerId, Guid requestId, CancellationToken token = default) =>
+        public async GameOperation<OnlineError> RemoveFriendAsync(string playerId, Guid requestId, CancellationToken token = default) =>
             (await Send("remove", playerId, null, requestId, token)).Error;
 
-        private async Task<OnlineResult<Snapshot>> Send(string action, string target, string group, Guid id, CancellationToken token)
+        private async GameOperation<OnlineResult<Snapshot>> Send(string action, string target, string group, Guid id, CancellationToken token)
         {
             if (m_Lifetime.IsCancellationRequested) return new OnlineResult<Snapshot>(OnlineError.Cancelled);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(m_Lifetime.Token, token);

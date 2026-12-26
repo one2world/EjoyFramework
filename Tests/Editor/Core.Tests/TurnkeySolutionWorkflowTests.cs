@@ -6,7 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core;
 using EjoyFramework.Core.Localization;
 using EjoyFramework.Core.Sound;
@@ -187,7 +187,7 @@ namespace EjoyFramework.Tests
             var cts = new CancellationTokenSource();
             var spriteRef = AssetRef<Sprite>.FromPath("Assets/Game/UI/Icon.png");
 
-            Task<AssetLease<Sprite>> task = mockRes.LoadAssetLeaseAsync(spriteRef, cancellationToken: cts.Token);
+            GameOperation<AssetLease<Sprite>> task = mockRes.LoadAssetLeaseAsync(spriteRef, cancellationToken: cts.Token);
             Assert.IsFalse(task.IsCompleted);
 
             cts.Cancel();

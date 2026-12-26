@@ -1,5 +1,5 @@
 using System;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.Core.Scene
 {
@@ -9,7 +9,7 @@ namespace EjoyFramework.Core.Scene
     public sealed class SceneLease : IDisposable
     {
         private readonly ISceneManager m_Manager;
-        private TaskCompletionSource<bool> m_Release;
+        private OperationSource<bool> m_Release;
         public string AssetName { get; }
         public SceneLeaseState State { get; private set; }
         public string Error { get; private set; }
@@ -83,13 +83,13 @@ namespace EjoyFramework.Core.Scene
             if (State == SceneLeaseState.Ready || State == SceneLeaseState.ReleaseFailed) Release();
         }
 
-        public Task ReleaseAsync()
+        public GameOperation ReleaseAsync()
         {
-            if (IsTerminal) return Task.CompletedTask;
-            if (m_Release == null || m_Release.Task.IsFaulted)
-                m_Release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (IsTerminal) return GameOperation.Completed;
+            if (m_Release == null || m_Release.Operation.IsFaulted)
+                m_Release = new OperationSource<bool>(deferContinuations: true);
             Dispose();
-            return m_Release.Task;
+            return m_Release.Operation;
         }
 
         private void Release()
@@ -128,7 +128,7 @@ namespace EjoyFramework.Core.Scene
 
         public SceneSlot(ISceneManager manager) => m_Manager = manager ?? throw new ArgumentNullException(nameof(manager));
 
-        public async Task<SceneLease> SwitchAsync(string assetName, int priority = 0, bool activateOnLoad = true)
+        public async GameOperation<SceneLease> SwitchAsync(string assetName, int priority = 0, bool activateOnLoad = true)
         {
             long selection = ++m_Selection;
             if (Current != null) await Current.ReleaseAsync();
@@ -142,10 +142,10 @@ namespace EjoyFramework.Core.Scene
             return Current = next;
         }
 
-        public Task ReleaseAsync()
+        public GameOperation ReleaseAsync()
         {
             ++m_Selection;
-            return Current?.ReleaseAsync() ?? Task.CompletedTask;
+            return Current?.ReleaseAsync() ?? GameOperation.Completed;
         }
 
         public void Dispose() => _ = ReleaseAsync();

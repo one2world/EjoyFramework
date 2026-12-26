@@ -1,0 +1,106 @@
+//------------------------------------------------------------
+// EjoyGame Framework
+// Copyright (c) 2024-2026 EjoyGame. All rights reserved.
+//------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+
+namespace EjoyFramework.Core.Scheduling
+{
+    public readonly partial struct GameOperation
+    {
+        /// <summary>Wait for all started operations. Failures take priority over cancellation.</summary>
+        public static GameOperation WhenAll(IReadOnlyList<GameOperation> operations)
+        {
+            if (operations == null) throw new ArgumentNullException(nameof(operations));
+            if (operations.Count == 0) return Completed;
+            if (operations.Count == 1) return operations[0];
+            var snapshot = new GameOperation[operations.Count];
+            for (int i = 0; i < snapshot.Length; i++) snapshot[i] = operations[i];
+            return Drain(snapshot);
+        }
+
+        internal static async GameOperation Drain(IReadOnlyList<GameOperation> operations)
+        {
+            Exception first = null;
+            for (int i = 0; i < operations.Count; i++)
+            {
+                try { await operations[i]; }
+                catch (Exception error)
+                {
+                    if (first == null || first is OperationCanceledException) first = error;
+                }
+            }
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+        }
+
+        public static GameOperation Run(Action work, CancellationToken token = default)
+        {
+            if (work == null) throw new ArgumentNullException(nameof(work));
+            return Run(() => { work(); return true; }, token);
+        }
+
+        public static GameOperation<T> Run<T>(Func<T> work, CancellationToken token = default)
+        {
+            if (work == null) throw new ArgumentNullException(nameof(work));
+            if (token.IsCancellationRequested) return FromCanceled<T>(token);
+            var source = new OperationSource<T>();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                T result;
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    result = work();
+                }
+                catch (Exception error) { source.SetException(error); return; }
+                source.SetResult(result);
+            });
+            return source.Operation;
+        }
+
+        /// <summary>Wall-clock wait for service polling, independent of game time.</summary>
+        public static GameOperation Delay(int milliseconds, CancellationToken token = default)
+        {
+            if (milliseconds < 0) throw new ArgumentOutOfRangeException(nameof(milliseconds));
+            if (token.IsCancellationRequested) return FromCanceled<bool>(token);
+            if (milliseconds == 0) return Completed;
+            return new DelaySource(milliseconds, token).Operation;
+        }
+
+        private sealed class DelaySource : OperationSource<bool>
+        {
+            private readonly System.Threading.Timer m_Timer;
+            private readonly CancellationToken m_Token;
+            private CancellationTokenRegistration m_Registration;
+
+            internal DelaySource(int milliseconds, CancellationToken token)
+            {
+                m_Token = token;
+                m_Timer = new System.Threading.Timer(Elapsed, null, Timeout.Infinite, Timeout.Infinite);
+                // Registration may run synchronously. Arm only after publishing the registration.
+                lock (m_Timer)
+                {
+                    if (token.CanBeCanceled) m_Registration = token.Register(Cancel);
+                    if (!IsCompleted) m_Timer.Change(milliseconds, Timeout.Infinite);
+                }
+            }
+
+            private void Cancel()
+            {
+                lock (m_Timer) m_Timer.Dispose();
+                TrySetCanceled(m_Token);
+            }
+
+            private void Elapsed(object state)
+            {
+                m_Timer.Dispose();
+                m_Registration.Dispose();
+                TrySetResult(true);
+            }
+        }
+    }
+}

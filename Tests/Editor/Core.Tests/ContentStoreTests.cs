@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core;
 using EjoyFramework.Core.Coroutines;
 using EjoyFramework.Core.Patch;
@@ -104,7 +105,7 @@ namespace EjoyFramework.Tests
             };
         }
 
-        private Task Publish(int version) => m_Store.PublishAsync(Catalog(version), Cdn, m_Downloads, new[] { "map" });
+        private GameOperation Publish(int version) => m_Store.PublishAsync(Catalog(version), Cdn, m_Downloads, new[] { "map" });
 
         private void Restart()
         {
@@ -112,7 +113,7 @@ namespace EjoyFramework.Tests
             m_Store = new ContentStore(m_Root, m_Policy);
         }
 
-        private static async Task Expect<T>(Task task) where T : Exception
+        private static async Task Expect<T>(GameOperation task) where T : Exception
         {
             try { await task; }
             catch (T) { return; }

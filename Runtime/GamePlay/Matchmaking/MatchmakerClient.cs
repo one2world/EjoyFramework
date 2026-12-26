@@ -7,7 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Http;
 
 namespace EjoyFramework.GamePlay.Matchmaking
@@ -90,7 +90,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         string Endpoint { get; set; }
         TimeSpan DefaultTimeout { get; set; }
 
-        Task<MatchmakingResult> RequestMatchAsync(
+        GameOperation<MatchmakingResult> RequestMatchAsync(
             MatchmakingTicketRequest request,
             TimeSpan? timeout = null,
             CancellationToken cancellationToken = default);
@@ -105,7 +105,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
     public interface IMatchmakerTransport
     {
         /// <summary>收到取消信号后应及时结束任务。客户端会等待传输结束，并丢弃过期结果。</summary>
-        Task<MatchmakingResult> ExchangeAsync(
+        GameOperation<MatchmakingResult> ExchangeAsync(
             string endpoint,
             MatchmakingTicketRequest request,
             CancellationToken cancellationToken);
@@ -183,7 +183,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             DefaultTimeout = defaultTimeout ?? TimeSpan.FromSeconds(15);
         }
 
-        public async Task<MatchmakingResult> RequestMatchAsync(
+        public async GameOperation<MatchmakingResult> RequestMatchAsync(
             MatchmakingTicketRequest request,
             TimeSpan? timeout = null,
             CancellationToken cancellationToken = default)
@@ -304,7 +304,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             m_Session = session;
         }
 
-        public async Task<MatchmakingResult> ExchangeAsync(
+        public async GameOperation<MatchmakingResult> ExchangeAsync(
             string endpoint,
             MatchmakingTicketRequest request,
             CancellationToken cancellationToken)
@@ -338,7 +338,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
                     if (status == "Queued")
                     {
                         body = Control("Current", search);
-                        await Task.Delay(500, cancellationToken);
+                        await GameOperation.Delay(500, cancellationToken);
                         continue;
                     }
                     if (status == "Cancelled") return MatchmakingResult.Cancelled();
@@ -357,7 +357,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         }
 
         /// <summary>Explicit leader operation. Cancelling a local wait never cancels other participants.</summary>
-        public async Task<bool> CancelSearchAsync(string endpoint, Guid searchId, CancellationToken token = default)
+        public async GameOperation<bool> CancelSearchAsync(string endpoint, Guid searchId, CancellationToken token = default)
         {
             if (m_Token == null || searchId == Guid.Empty) throw new InvalidOperationException("Missing session or search.");
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, m_Session);
@@ -369,7 +369,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         private static string Control(string action, Guid id) =>
             "{\"action\":\"" + action + "\",\"searchId\":\"" + id.ToString("N") + "\"}";
 
-        private async Task<HttpResponse> PostAsync(string endpoint, string body, CancellationToken token)
+        private async GameOperation<HttpResponse> PostAsync(string endpoint, string body, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var request = HttpRequest.PostJson(endpoint, body);
@@ -381,10 +381,10 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 request.DisableRedirects = true;
                 request.SetHeader("Authorization", "Bearer " + m_Token);
             }
-            var completion = new TaskCompletionSource<HttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var completion = new OperationSource<HttpResponse>(deferContinuations: true);
             using var registration = token.Register(() => completion.TrySetCanceled());
             m_Http.Send(request, response => completion.TrySetResult(response));
-            return await completion.Task;
+            return await completion.Operation;
         }
 
         private static string BuildJsonPayload(MatchmakingTicketRequest req)

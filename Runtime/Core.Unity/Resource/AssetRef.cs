@@ -5,7 +5,7 @@
 
 using System;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Resource;
 using UnityEngine;
 
@@ -196,7 +196,7 @@ namespace EjoyFramework.Core.Unity
         /// <summary>
         /// 异步加载 <see cref="AssetRef{T}"/> 并返回自动管理引用计数的 <see cref="AssetLease{T}"/>。
         /// </summary>
-        public static Task<AssetLease<T>> LoadAssetLeaseAsync<T>(
+        public static GameOperation<AssetLease<T>> LoadAssetLeaseAsync<T>(
             this IResourceManager resourceManager,
             AssetRef<T> assetRef,
             int priority = 0,
@@ -206,7 +206,7 @@ namespace EjoyFramework.Core.Unity
             if (resourceManager == null) throw new ArgumentNullException(nameof(resourceManager));
             if (!assetRef.IsValid)
             {
-                return Task.FromException<AssetLease<T>>(
+                return GameOperation.FromException<AssetLease<T>>(
                     new FrameworkException("AssetRef<" + typeof(T).Name + "> is empty."));
             }
 
@@ -216,7 +216,7 @@ namespace EjoyFramework.Core.Unity
         /// <summary>
         /// 按资产路径异步加载强类型资产并返回自动管理引用计数的 <see cref="AssetLease{T}"/>。
         /// </summary>
-        public static Task<AssetLease<T>> LoadAssetLeaseAsync<T>(
+        public static GameOperation<AssetLease<T>> LoadAssetLeaseAsync<T>(
             this IResourceManager resourceManager,
             string assetPath,
             int priority = 0,
@@ -226,25 +226,25 @@ namespace EjoyFramework.Core.Unity
             if (resourceManager == null) throw new ArgumentNullException(nameof(resourceManager));
             if (string.IsNullOrEmpty(assetPath))
             {
-                return Task.FromException<AssetLease<T>>(new FrameworkException("Asset path is invalid."));
+                return GameOperation.FromException<AssetLease<T>>(new FrameworkException("Asset path is invalid."));
             }
 
             if (cancellationToken.IsCancellationRequested)
             {
-                return Task.FromCanceled<AssetLease<T>>(cancellationToken);
+                return GameOperation.FromCanceled<AssetLease<T>>(cancellationToken);
             }
 
             AssetReference aref = AssetReference.Acquire(resourceManager, assetPath, typeof(T), priority);
-            var tcs = new TaskCompletionSource<AssetLease<T>>();
+            var completion = new OperationSource<AssetLease<T>>();
             CancellationTokenRegistration ctr = default;
 
             if (cancellationToken.CanBeCanceled && !aref.IsDone)
             {
                 ctr = cancellationToken.RegisterMainThreadCancellation(() =>
                 {
-                    if (tcs.Task.IsCompleted) return;
+                    if (completion.Operation.IsCompleted) return;
                     aref.Dispose();
-                    tcs.TrySetCanceled(cancellationToken);
+                    completion.TrySetCanceled(cancellationToken);
                 });
             }
 
@@ -255,7 +255,7 @@ namespace EjoyFramework.Core.Unity
                 if (cancellationToken.IsCancellationRequested || handle.Status == LoadAssetStatus.Cancelled)
                 {
                     aref.Dispose();
-                    tcs.TrySetCanceled(cancellationToken.IsCancellationRequested
+                    completion.TrySetCanceled(cancellationToken.IsCancellationRequested
                         ? cancellationToken
                         : new CancellationToken(true));
                     return;
@@ -267,7 +267,7 @@ namespace EjoyFramework.Core.Unity
                         ? ("Failed to load asset '" + assetPath + "' (" + handle.FailureStatus + ").")
                         : handle.ErrorMessage;
                     aref.Dispose();
-                    tcs.TrySetException(new FrameworkException(err));
+                    completion.TrySetException(new FrameworkException(err));
                     return;
                 }
 
@@ -276,26 +276,26 @@ namespace EjoyFramework.Core.Unity
                 {
                     string actualType = handle.Asset.GetType().FullName;
                     aref.Dispose();
-                    tcs.TrySetException(new FrameworkException(
+                    completion.TrySetException(new FrameworkException(
                         "Loaded asset '" + assetPath + "' is '" + actualType + "', expected '" + typeof(T).FullName + "'."));
                     return;
                 }
 
                 var lease = new AssetLease<T>(aref, typed);
-                if (!tcs.TrySetResult(lease))
+                if (!completion.TrySetResult(lease))
                 {
                     lease.Dispose();
                 }
             };
 
-            return tcs.Task;
+            return completion.Operation;
         }
 
         /// <summary>
         /// 异步加载 Prefab 并实例化 <see cref="GameObject"/>，同时自动挂载 <see cref="AutoReleaseAsset"/>：
         /// 当实例被 <c>Object.Destroy</c> 销毁时自动调用 <c>UnloadAsset</c>，无需手动追踪资源卸载。
         /// </summary>
-        public static async Task<GameObject> InstantiateAsync(
+        public static async GameOperation<GameObject> InstantiateAsync(
             this IResourceManager resourceManager,
             AssetRef<GameObject> prefabRef,
             Transform parent = null,
@@ -321,7 +321,7 @@ namespace EjoyFramework.Core.Unity
         /// <summary>
         /// 按路径异步加载 Prefab 并实例化 <see cref="GameObject"/>，销毁时由 <see cref="AutoReleaseAsset"/> 自动归还引用计数。
         /// </summary>
-        public static async Task<GameObject> InstantiateAsync(
+        public static async GameOperation<GameObject> InstantiateAsync(
             this IResourceManager resourceManager,
             string prefabPath,
             Transform parent = null,
@@ -346,7 +346,7 @@ namespace EjoyFramework.Core.Unity
         /// <summary>
         /// 异步加载并实例化带指定组件 <typeparamref name="TComponent"/> 的 Prefab（实例销毁时自动归还资产引用计数）。
         /// </summary>
-        public static async Task<TComponent> InstantiateAsync<TComponent>(
+        public static async GameOperation<TComponent> InstantiateAsync<TComponent>(
             this IResourceManager resourceManager,
             AssetRef<GameObject> prefabRef,
             Transform parent = null,
@@ -371,7 +371,7 @@ namespace EjoyFramework.Core.Unity
 
         // ===== ResourceComponent 便捷转发重载 =====
 
-        public static Task<AssetLease<T>> LoadAssetLeaseAsync<T>(
+        public static GameOperation<AssetLease<T>> LoadAssetLeaseAsync<T>(
             this ResourceComponent resourceComponent,
             AssetRef<T> assetRef,
             int priority = 0,
@@ -382,7 +382,7 @@ namespace EjoyFramework.Core.Unity
             return LoadAssetLeaseAsync(Framework.GetModule<IResourceManager>(), assetRef, priority, cancellationToken);
         }
 
-        public static Task<AssetLease<T>> LoadAssetLeaseAsync<T>(
+        public static GameOperation<AssetLease<T>> LoadAssetLeaseAsync<T>(
             this ResourceComponent resourceComponent,
             string assetPath,
             int priority = 0,
@@ -393,7 +393,7 @@ namespace EjoyFramework.Core.Unity
             return LoadAssetLeaseAsync<T>(Framework.GetModule<IResourceManager>(), assetPath, priority, cancellationToken);
         }
 
-        public static Task<GameObject> InstantiateAsync(
+        public static GameOperation<GameObject> InstantiateAsync(
             this ResourceComponent resourceComponent,
             AssetRef<GameObject> prefabRef,
             Transform parent = null,
@@ -406,7 +406,7 @@ namespace EjoyFramework.Core.Unity
                 Framework.GetModule<IResourceManager>(), prefabRef, parent, worldPositionStays, priority, cancellationToken);
         }
 
-        public static Task<TComponent> InstantiateAsync<TComponent>(
+        public static GameOperation<TComponent> InstantiateAsync<TComponent>(
             this ResourceComponent resourceComponent,
             AssetRef<GameObject> prefabRef,
             Transform parent = null,

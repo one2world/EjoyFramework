@@ -23,6 +23,7 @@
     <Compile Include="../../Tests/Editor/Core.Tests/TestSupport/*.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/SoundManagerTests.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/GmConsoleTests.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/GameOperationTests.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/InputManagerTests.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/InputRebindAndPersistenceTests.cs" />
     <Compile Include="../../Tests/Editor/GamePlay.Tests/Matchmaking/ServerQueryAndMatchmakerTests.cs" />

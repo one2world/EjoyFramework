@@ -5,7 +5,7 @@
 
 using System;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Http;
 using EjoyFramework.GamePlay.Matchmaking;
 using UnityEngine;
@@ -40,7 +40,7 @@ namespace EjoyFramework.GamePlay.Online
             m_BaseUrl = uri.AbsoluteUri.TrimEnd('/');
         }
 
-        public static async Task<OnlineResult<OnlineSession>> LoginAsync(IHttpClient http, string baseUrl,
+        public static async GameOperation<OnlineResult<OnlineSession>> LoginAsync(IHttpClient http, string baseUrl,
             string credential, string device, CancellationToken token = default)
         {
             if (string.IsNullOrWhiteSpace(device)) throw new ArgumentException(nameof(device));
@@ -66,7 +66,7 @@ namespace EjoyFramework.GamePlay.Online
         }
 
         /// <summary>Returns the JSON body. Inspect the domain error in the response after transport success.</summary>
-        public Task<OnlineResult<string>> PostAsync(OnlineEndpoint endpoint, object command,
+        public GameOperation<OnlineResult<string>> PostAsync(OnlineEndpoint endpoint, object command,
             CancellationToken token = default)
         {
             string route = endpoint switch
@@ -83,7 +83,7 @@ namespace EjoyFramework.GamePlay.Online
             return SendAsync(route, command, token);
         }
 
-        private async Task<OnlineResult<string>> SendAsync(string route, object command, CancellationToken token)
+        private async GameOperation<OnlineResult<string>> SendAsync(string route, object command, CancellationToken token)
         {
             if (IsDisposed) throw new ObjectDisposedException(nameof(OnlineSession));
             if (command == null) throw new ArgumentNullException(nameof(command));
@@ -91,17 +91,17 @@ namespace EjoyFramework.GamePlay.Online
                 .SetHeader("Authorization", "Bearer " + m_Token);
             request.DisableRedirects = true;
             request.TimeoutSeconds = 5;
-            var completion = new TaskCompletionSource<HttpResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var completion = new OperationSource<HttpResponse>(deferContinuations: true);
             using var lifetime = m_Lifetime.Token.Register(() => completion.TrySetResult(null));
             using var caller = token.Register(() => completion.TrySetResult(null));
             var operations = m_Http as IHttpOperations;
             long id = 0;
-            if (!completion.Task.IsCompleted)
+            if (!completion.Operation.IsCompleted)
             {
                 if (operations != null) id = operations.BeginSend(request, reply => completion.TrySetResult(reply), route);
                 else m_Http.Send(request, reply => completion.TrySetResult(reply));
             }
-            var response = await completion.Task;
+            var response = await completion.Operation;
             if (response == null && id != 0) operations.Cancel(id);
             if (IsDisposed || token.IsCancellationRequested || response?.IsCancelled == true) return new OnlineResult<string>(OnlineError.Cancelled);
             if (response?.IsSuccess == true) return new OnlineResult<string>(response.Text);
@@ -109,7 +109,7 @@ namespace EjoyFramework.GamePlay.Online
                 response?.StatusCode is 401 or 403 ? OnlineError.Forbidden : OnlineError.Unavailable);
         }
 
-        public async Task<OnlineError> LogoutAsync(bool allDevices = false, CancellationToken token = default)
+        public async GameOperation<OnlineError> LogoutAsync(bool allDevices = false, CancellationToken token = default)
         {
             try
             {

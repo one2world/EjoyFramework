@@ -114,13 +114,13 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
-        public void Rpc_CallAsync_SendThrows_FaultsTask_AndRemovesPending()
+        public void Rpc_CallAsync_SendThrows_FaultsOperation_AndRemovesPending()
         {
             var ch = new ThrowingChannel();
             var rpc = new RpcManager();
             var task = rpc.CallAsync<MockPacket>(ch, new MockPacket(100), 200);
             Assert.IsTrue(task.IsFaulted);
-            Assert.IsInstanceOf<FrameworkException>(task.Exception.InnerException);
+            Assert.Throws<FrameworkException>(() => task.GetAwaiter().GetResult());
             Assert.AreEqual(0, rpc.PendingCount);
         }
 

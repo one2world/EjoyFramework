@@ -166,7 +166,7 @@ public sealed class UIShopViewModel : BindableObject
         BuyCommand = new AsyncRelayCommand(BuyAsync, canExecute: () => !IsLoading);
     }
 
-    private async Task BuyAsync()
+    private async GameOperation BuyAsync()
     {
         IsLoading = true;
         try { /* call backend */ }
@@ -276,7 +276,9 @@ private void OnPickItem(int itemId) { … }
 
 `ButtonBinder.CommandParameter` ships the string parameter to the command; for non-string params bind via business code in `OnViewModelBound`.
 
-### 6.3 `AsyncRelayCommand` — Task-returning, auto-reentrancy guard
+### 6.3 `AsyncRelayCommand` — automatic reentrancy guard
+
+Import `EjoyFramework.Core.Scheduling` for [GameOperation](GameOperation.md).
 
 ```csharp
 public ICommand LoginCommand { get; }
@@ -286,14 +288,14 @@ public LoginVm()
     LoginCommand = new AsyncRelayCommand(LoginAsync, canExecute: () => !string.IsNullOrEmpty(Username));
 }
 
-private async Task LoginAsync()
+private async GameOperation LoginAsync()
 {
-    // While the Task is running, IsExecuting=true → CanExecute=false → Button greys out.
+    // While the operation is running, IsExecuting=true → CanExecute=false → Button greys out.
     await api.Login(Username, Password);
 }
 ```
 
-No need to manage "isExecuting" by hand. Exceptions inside the Task are caught and logged via `FrameworkLog.Error`.
+No need to manage "isExecuting" by hand. Exceptions inside the operation are caught and logged via `FrameworkLog.Error`.
 
 ---
 

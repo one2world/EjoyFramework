@@ -121,7 +121,8 @@ namespace EjoyFramework.Tests
             var b = region.LoadAsset("shared");
             m_Loader.CompleteNext();
             var closing = match.ReleaseAsync();
-            Assert.AreSame(closing, match.ReleaseAsync());
+            var repeated = match.ReleaseAsync();
+            Assert.AreEqual(closing, repeated);
             Assert.IsFalse(closing.IsCompleted);
             Assert.AreEqual(LoadAssetStatus.Cancelled, b.Status);
             var owners = new List<ResourceOwnerInfo>();
@@ -131,6 +132,8 @@ namespace EjoyFramework.Tests
             Assert.Throws<ObjectDisposedException>(() => region.LoadAsset("other"));
             m_Loader.CompleteNext();
             await closing;
+            Assert.IsTrue(repeated.IsCompleted);
+            await repeated;
             root.GetPendingReleases(owners);
             Assert.IsEmpty(owners);
             Assert.AreEqual(LoadAssetStatus.Done, a.Status);

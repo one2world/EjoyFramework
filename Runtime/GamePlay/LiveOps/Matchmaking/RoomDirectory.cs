@@ -6,7 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.GamePlay.Matchmaking
 {
@@ -135,11 +135,11 @@ namespace EjoyFramework.GamePlay.Matchmaking
     /// </summary>
     public interface IRoomDirectory
     {
-        Task<OnlineResult<RoomPage>> QueryAsync(RoomQuery query, CancellationToken cancellationToken);
-        Task<OnlineResult<Room>> CreateAsync(string name, int capacity, bool isPrivate,
+        GameOperation<OnlineResult<RoomPage>> QueryAsync(RoomQuery query, CancellationToken cancellationToken);
+        GameOperation<OnlineResult<Room>> CreateAsync(string name, int capacity, bool isPrivate,
             Guid requestId, CancellationToken cancellationToken);
-        Task<OnlineResult<Room>> JoinAsync(string roomId, Guid requestId, CancellationToken cancellationToken);
-        Task<OnlineResult<Room>> JoinByInviteAsync(InviteCredential credential, Guid requestId,
+        GameOperation<OnlineResult<Room>> JoinAsync(string roomId, Guid requestId, CancellationToken cancellationToken);
+        GameOperation<OnlineResult<Room>> JoinByInviteAsync(InviteCredential credential, Guid requestId,
             CancellationToken cancellationToken);
     }
 
