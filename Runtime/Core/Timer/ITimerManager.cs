@@ -4,6 +4,8 @@
 //------------------------------------------------------------
 
 using System;
+using System.Threading;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.Core.Timer
 {
@@ -51,6 +53,9 @@ namespace EjoyFramework.Core.Timer
         /// <param name="onComplete">到帧回调。</param>
         /// <returns>定时器句柄 id（&gt;0 有效；0 表示参数无效未派发）。</returns>
         int AddFrameTimer(int frames, Action onComplete);
+
+        /// <summary>等待至少一次 Timer 更新。取消在下一次更新时生效。仅可等待一次，多消费者请先 Preserve。</summary>
+        SingleUseOperation WaitFramesAsync(int frames = 1, CancellationToken token = default);
 
         /// <summary>
         /// 移除（取消）指定定时器；不存在或已结束返回 false。

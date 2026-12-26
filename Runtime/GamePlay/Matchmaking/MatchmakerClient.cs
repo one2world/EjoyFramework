@@ -369,7 +369,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         private static string Control(string action, Guid id) =>
             "{\"action\":\"" + action + "\",\"searchId\":\"" + id.ToString("N") + "\"}";
 
-        private async GameOperation<HttpResponse> PostAsync(string endpoint, string body, CancellationToken token)
+        private async SingleUseOperation<HttpResponse> PostAsync(string endpoint, string body, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var request = HttpRequest.PostJson(endpoint, body);
@@ -381,10 +381,19 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 request.DisableRedirects = true;
                 request.SetHeader("Authorization", "Bearer " + m_Token);
             }
-            var completion = new OperationSource<HttpResponse>(deferContinuations: true);
-            using var registration = token.Register(() => completion.TrySetCanceled());
-            m_Http.Send(request, response => completion.TrySetResult(response));
-            return await completion.Operation;
+            var completion = SingleUseSource<HttpResponse>.Rent(deferContinuations: true);
+            try
+            {
+                using var registration = token.Register(() => completion.TrySetCanceled(token));
+                if (!completion.Operation.IsCompleted)
+                    m_Http.Send(request, response => completion.TrySetResult(response));
+                return await completion.Operation;
+            }
+            catch
+            {
+                completion.TryAbandon();
+                throw;
+            }
         }
 
         private static string BuildJsonPayload(MatchmakingTicketRequest req)

@@ -4,6 +4,8 @@
 //------------------------------------------------------------
 
 using System;
+using System.Threading;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Timer;
 using UnityEngine;
 
@@ -60,6 +62,10 @@ namespace EjoyFramework.Core.Unity
         {
             return m_TimerManager.AddFrameTimer(frames, onComplete);
         }
+
+        /// <summary>等待指定次数的 Timer 更新。多个调用方共享结果时先调用 Preserve。</summary>
+        public SingleUseOperation WaitFramesAsync(int frames = 1, CancellationToken token = default)
+            => m_TimerManager.WaitFramesAsync(frames, token);
 
         /// <summary>
         /// 移除（取消）指定定时器；不存在或已结束返回 false。

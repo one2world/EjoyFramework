@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using EjoyFramework.Core.Scheduling;
+using EjoyFramework.Core.Timer;
 using NUnit.Framework;
 
 namespace EjoyFramework.Tests
@@ -141,6 +142,30 @@ namespace EjoyFramework.Tests
             Assert.That(source.Operation.Result, Is.InRange(0, 31));
         }
 
+        private sealed class ClosedContext : SynchronizationContext
+        {
+            public override void Post(SendOrPostCallback d, object state) =>
+                throw new ObjectDisposedException(nameof(ClosedContext));
+        }
+
+        [Test]
+        public void RejectedPostDoesNotSuppressOtherSubscribers()
+        {
+            var previous = SynchronizationContext.Current;
+            var source = new OperationSource<int>();
+            int value = 0;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(new ClosedContext());
+                source.Operation.GetAwaiter().OnCompleted(() => value = -1);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            source.Operation.ConfigureAwait(false).OnCompleted(() => value += 3);
+            source.SetResult(42);
+            Assert.AreEqual(3, value);
+            Assert.AreEqual(42, source.Operation.Result);
+        }
+
         private sealed class ExternalAwaiter : System.Runtime.CompilerServices.INotifyCompletion
         {
             public Action Resume;
@@ -208,6 +233,208 @@ namespace EjoyFramework.Tests
             context.Pending(context.Value);
             Assert.AreEqual(7, source.Operation.Result);
         }
+
+        private static async SingleUseOperation<int> Increment(SingleUseOperation<int> input) => await input + 1;
+
+        [Test]
+        public void PooledResultCannotBeTakenTwiceOrCompletedByALateProducer()
+        {
+            var old = SingleUseSource<int>.Rent();
+            var pending = old.Operation;
+            var answer = Increment(pending);
+            Assert.IsFalse(old.TryAbandon());
+            Assert.Throws<InvalidOperationException>(() => pending.GetAwaiter());
+            Assert.IsTrue(old.TrySetResult(41));
+            Assert.IsFalse(old.TrySetResult(99));
+            var reader = answer.GetAwaiter();
+            Assert.AreEqual(42, reader.GetResult());
+            var fresh = SingleUseSource<int>.Rent();
+            Assert.Throws<InvalidOperationException>(() => reader.GetResult());
+            Assert.Throws<InvalidOperationException>(() => answer.GetAwaiter());
+            Assert.IsFalse(old.TrySetCanceled());
+            Assert.IsFalse(old.TryAbandon());
+            Assert.IsFalse(fresh.Operation.IsCompleted);
+            Assert.IsTrue(fresh.TrySetResult(7));
+            Assert.AreEqual(7, fresh.Operation.GetAwaiter().GetResult());
+        }
+
+        [Test]
+        public void PreserveAllowsSharingAndUnpublishedSourcesCanBeAbandoned()
+        {
+            var unpublished = SingleUseSource<int>.Rent();
+            Assert.IsTrue(unpublished.TryAbandon());
+            Assert.IsFalse(unpublished.TryAbandon());
+            var producer = SingleUseSource<int>.Rent();
+            var shared = producer.Operation.Preserve();
+            Assert.IsFalse(unpublished.TrySetResult(0));
+            Assert.IsTrue(producer.TrySetResult(21));
+            Assert.AreEqual(42, Sum(shared, shared).Result);
+            Assert.AreEqual(21, shared.Result);
+        }
+
+        [Test]
+        public void SingleUseCancellationAndFailureRetireTheirSlots()
+        {
+            var canceled = SingleUseSource<int>.Rent();
+            var token = new CancellationToken(true);
+            var pending = Increment(canceled.Operation);
+            Assert.IsTrue(canceled.TrySetCanceled(token));
+            var error = Assert.Throws<OperationCanceledException>(() => pending.GetAwaiter().GetResult());
+            Assert.AreEqual(token, error.CancellationToken);
+            Assert.IsFalse(canceled.TrySetResult(3));
+            var failure = SingleUseSource<int>.Rent();
+            var exception = new FormatException("invalid");
+            var forwarded = Increment(failure.Operation);
+            failure.TrySetException(exception);
+            Assert.AreSame(exception, Assert.Throws<FormatException>(() => forwarded.GetAwaiter().GetResult()));
+            Assert.Throws<InvalidOperationException>(() => forwarded.GetAwaiter());
+        }
+
+        [Test]
+        public void QueuedConsumerOwnsResultUntilItActuallyResumes()
+        {
+            var context = new Mailbox();
+            var previous = SynchronizationContext.Current;
+            var producer = SingleUseSource<int>.Rent(true);
+            SingleUseOperation<int> result;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+                result = Increment(producer.Operation);
+                producer.TrySetResult(4);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            Assert.IsFalse(result.IsCompleted);
+            Assert.IsFalse(producer.TryAbandon());
+            Assert.IsFalse(producer.TrySetCanceled());
+            context.Pending(context.Value);
+            Assert.AreEqual(5, result.GetAwaiter().GetResult());
+        }
+
+        [Test]
+        public void SingleUseCompletionCompetesWithCancellationAndLateWriters()
+        {
+            for (int i = 0; i < 128; i++)
+            {
+                var source = SingleUseSource<int>.Rent();
+                var reader = source.Operation.GetAwaiter();
+                bool success = false, canceled = false;
+                Parallel.Invoke(() => success = source.TrySetResult(19), () => canceled = source.TrySetCanceled());
+                Assert.AreNotEqual(success, canceled);
+                if (success) Assert.AreEqual(19, reader.GetResult());
+                else Assert.Throws<OperationCanceledException>(() => reader.GetResult());
+                Assert.IsFalse(source.TrySetResult(20));
+            }
+        }
+
+        private static async SingleUseOperation<int> WaitTwice(ITimerManager timer)
+        {
+            await timer.WaitFramesAsync();
+            await timer.WaitFramesAsync(2);
+            return 42;
+        }
+
+        [Test]
+        public void FrameWaitResumesOnlyOnTheSelectedUpdate()
+        {
+            var timer = new TimerManager();
+            var pending = WaitTwice(timer);
+            timer.Update(0, 0);
+            Assert.IsFalse(pending.IsCompleted);
+            timer.Update(0, 0);
+            Assert.IsFalse(pending.IsCompleted);
+            timer.Update(0, 0);
+            Assert.AreEqual(42, pending.GetAwaiter().GetResult());
+            Assert.AreEqual(0, timer.ActiveTimerCount);
+        }
+
+        [Test]
+        public void FrameWaitCancellationAndShutdownLeaveNoLiveTimer()
+        {
+            var timer = new TimerManager();
+            using var stop = new CancellationTokenSource();
+            var pending = timer.WaitFramesAsync(100, stop.Token);
+            stop.Cancel();
+            Assert.IsFalse(pending.IsCompleted);
+            timer.Update(0, 0);
+            var error = Assert.Throws<OperationCanceledException>(() => pending.GetAwaiter().GetResult());
+            Assert.AreEqual(stop.Token, error.CancellationToken);
+            var other = timer.WaitFramesAsync();
+            timer.Shutdown();
+            Assert.Throws<OperationCanceledException>(() => other.GetAwaiter().GetResult());
+            Assert.AreEqual(0, timer.ActiveTimerCount);
+        }
+
+        [Test]
+        public void ClearingFromCallbackDoesNotReuseEntriesInTheSameSnapshot()
+        {
+            var timer = new TimerManager();
+            SingleUseOperation next = default;
+            timer.AddFrameTimer(1, () =>
+            {
+                timer.RemoveAllTimers();
+                next = timer.WaitFramesAsync();
+            });
+            var old = timer.WaitFramesAsync(2);
+            timer.Update(0, 0);
+            Assert.Throws<OperationCanceledException>(() => old.GetAwaiter().GetResult());
+            Assert.IsFalse(next.IsCompleted);
+            timer.Update(0, 0);
+            next.GetAwaiter().GetResult();
+            Assert.AreEqual(0, timer.ActiveTimerCount);
+        }
+
+#if NET8_0_OR_GREATER && !DEBUG
+        [Test]
+        public void WarmFrameWaitLoopDoesNotAllocate()
+        {
+            var timer = new TimerManager();
+            int Cycle()
+            {
+                var op = WaitTwice(timer);
+                for (int i = 0; i < 3; i++) timer.Update(0, 0);
+                return op.GetAwaiter().GetResult();
+            }
+            for (int i = 0; i < 128; i++) Cycle();
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            int sum = 0;
+            for (int i = 0; i < 10000; i++) sum += Cycle();
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.AreEqual(420000, sum);
+            Assert.AreEqual(0, bytes);
+        }
+#endif
+
+        private static int Transfer()
+        {
+            var source = SingleUseSource<int>.Rent();
+            var result = Increment(source.Operation);
+            source.TrySetResult(41);
+            return result.GetAwaiter().GetResult();
+        }
+
+#if NET8_0_OR_GREATER && !DEBUG
+        [Test]
+        public void WarmSingleConsumerSuspensionAndCompletedGroupDoNotAllocate()
+        {
+            var group = new[] { GameOperation.Completed, GameOperation.Completed };
+            for (int i = 0; i < 128; i++)
+            {
+                Transfer();
+                GameOperation.WhenAll(group).GetAwaiter().GetResult();
+            }
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            int total = 0;
+            for (int i = 0; i < 10000; i++)
+            {
+                total += Transfer();
+                GameOperation.WhenAll(group).GetAwaiter().GetResult();
+            }
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.AreEqual(420000, total);
+            Assert.AreEqual(0, bytes);
+        }
+#endif
 
 #if NET8_0_OR_GREATER
         [Test]

@@ -31,10 +31,18 @@ namespace EjoyFramework.Core.Scheduling
 
         internal void Invoke(bool defer)
         {
-            if (m_Context != null && (defer || m_Context != SynchronizationContext.Current))
-                m_Context.Post(s_Post, Callback);
-            else if (defer) ThreadPool.QueueUserWorkItem(s_Run, Callback);
-            else InvokeOnTarget(Callback);
+            try
+            {
+                if (m_Context != null && (defer || m_Context != SynchronizationContext.Current))
+                    m_Context.Post(s_Post, Callback);
+                else if (defer) ThreadPool.QueueUserWorkItem(s_Run, Callback);
+                else InvokeOnTarget(Callback);
+            }
+            catch (Exception error)
+            {
+                // A disposed dispatch target must not prevent other subscribers from being notified.
+                FrameworkLog.Error("Operation dispatch failed: {0}", error);
+            }
         }
 
         // Limit nested synchronous completions without switching threads or delaying a frame.

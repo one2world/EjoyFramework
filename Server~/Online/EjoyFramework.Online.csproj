@@ -19,7 +19,7 @@
     <Compile Include="$(LiveOps)/Chat/ChatMessage.cs" />
     <Compile Include="$(LiveOps)/Social/Guild*.cs;$(LiveOps)/Mail/*.cs;$(LiveOps)/Activities/*.cs" />
     <Compile Include="$(LiveOps)/CloudSave/CloudSaveData.cs;$(LiveOps)/Leaderboard/LeaderboardEntry.cs;$(LiveOps)/Leaderboard/Ranking.cs" />
-    <Compile Include="../../Runtime/Core/Scheduling/GameOperation*.cs;../../Runtime/Core/Scheduling/OperationSource.cs;../../Runtime/Core/ReferencePool/*.cs" />
+    <Compile Include="../../Runtime/Core/Scheduling/GameOperation*.cs;../../Runtime/Core/Scheduling/OperationSource.cs;../../Runtime/Core/Scheduling/SingleUseOperation.cs;../../Runtime/Core/Pooling/*.cs;../../Runtime/Core/ReferencePool/*.cs" />
     <Compile Include="../../Runtime/Core/FrameworkModule.cs;../../Runtime/Core/EventSubscribers.cs" />
   </ItemGroup>
 </Project>

@@ -10,6 +10,7 @@ using UnityEngine.TestTools;
 using EjoyFramework.Core.Coroutines;
 using EjoyFramework.Core.Event;
 using EjoyFramework.Core.Unity;
+using EjoyFramework.Core.Scheduling;
 
 using EjoyFramework.Core;
 namespace EjoyFramework.Tests.PlayMode
@@ -77,6 +78,28 @@ namespace EjoyFramework.Tests.PlayMode
             yield return WaitFrames(7);
 
             Assert.GreaterOrEqual(ticks, 5, "协程在 PlayMode 内应按帧推进");
+        }
+
+        private static async SingleUseOperation<int> ResumeAcrossFrames(TimerComponent timer)
+        {
+            await timer.WaitFramesAsync();
+            int start = Time.frameCount;
+            await timer.WaitFramesAsync(3);
+            return Time.frameCount - start;
+        }
+
+        [UnityTest]
+        public IEnumerator TimerComponent_ResumesOnTheRequestedPlayerLoopFrame()
+        {
+            var go = CreateGameObject("Framework");
+            go.AddComponent<BaseComponent>();
+            var timer = go.AddComponent<TimerComponent>();
+            yield return null;
+            var operation = ResumeAcrossFrames(timer);
+            for (int i = 0; i < 12 && !operation.IsCompleted; i++) yield return null;
+            Assert.IsTrue(operation.IsCompleted);
+            Assert.AreEqual(3, operation.GetAwaiter().GetResult());
+            Assert.AreEqual(0, timer.ActiveTimerCount);
         }
 
         private static IEnumerator CountTicks(System.Action onTick)

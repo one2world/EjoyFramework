@@ -39,13 +39,61 @@ static async GameOperation<T> LoadAsync<T>(ResourceScope scope, string name,
 ## 所有权与线程
 
 - 同步成功结果直接保存在结构体。default 表示已完成并返回默认值。要表达尚无操作，使用可空类型。避免把结构体转换为 object、接口或通过引用相等判断共享操作。
-- 首次挂起时创建共享结果。等待者各自通过 ReferencePool 租用状态机载体。恢复前先取出状态再归还载体，允许同步重入和接续挂起。共享结果不归池，支持多个等待者以及完成后重复读取。
+- 首次挂起时创建共享结果。框架内部等待者通过 ReferencePool 租用状态机载体。恢复前先取出状态再归还载体，允许同步重入和接续挂起。共享结果不归池，支持多个等待者以及完成后重复读取。
 - OperationSource 只完成一次。并发完成使用 TrySetResult、TrySetCanceled 或 TrySetException。等待者收到原始异常。读取未完成的 Result 会立即抛出 InvalidOperationException。取消保留令牌，正常取消在取结果时创建异常。
 - GameOperation 默认捕获当前 SynchronizationContext。ConfigureAwait(false) 允许在完成线程继续执行。没有上下文时不能假定回到 Unity 主线程。不要依赖 AsyncLocal 隐式传播业务身份。明确传递操作上下文和取消令牌。
 - 不需要等待的 void 边界可以调用 Forget()，它记录未处理的非取消异常。可靠释放、提交、退出流程应显式 await。
 - 游戏帧等待复用 UnityEngine.Awaitable.NextFrameAsync。游戏时间继续使用 ITimerManager。每帧逻辑优先使用预加载、同步借用、事件和预算调度器。
 
-## 复测
+## 单消费者与跨帧等待
+
+| 需求 | 选择 |
+| --- | --- |
+| 多人等待同一次加载、重复读取、共享释放 | `GameOperation<T>` / `OperationSource<T>` |
+| 只有一个等待者的内部请求 | `SingleUseOperation<T>` / `SingleUseSource<T>.Rent()` |
+| 等待一次或多次框架更新 | `ITimerManager.WaitFramesAsync` 或 `TimerComponent.WaitFramesAsync` |
+| Unity 原生下一帧或特定 PlayerLoop 阶段 | Unity Awaitable |
+
+```csharp
+using System.Threading;
+using EjoyFramework.Core.Scheduling;
+using EjoyFramework.Core.Timer;
+
+static async SingleUseOperation<int> ReadLater(
+    ITimerManager timers, SingleUseOperation<int> input, CancellationToken token)
+{
+    int value = await input;
+    await timers.WaitFramesAsync(2, token);
+    return value;
+}
+```
+
+- 每次租用都生成新的版本标识。将生产者结构体按值保存在回调中。迟到的 TrySetResult、TrySetException 或 TrySetCanceled 返回 false。不要在回调中读取已指向下一次请求的可变字段。
+- 一个操作只消费一次。GetAwaiter 会占用消费权，GetResult 在成功、失败和取消时都归还池槽。只查询状态时读取操作本身的 IsCompleted。不要丢弃单消费者操作。如果需要多个等待者，首次使用前调用一次 Preserve，之后共享返回的 GameOperation。
+- 创建回调或启动请求时若同步抛出异常，生产者在尚未交付操作时调用 TryAbandon 归还池槽。交付后应确保每条终止路径都完成操作。不要把池化操作用作长期缓存。
+- 帧等待至少经过一次 Timer 更新。帧内重入创建的等待从后续更新起计数。令牌取消由计时器的下一次更新处理，清空计时器和关闭模块也会取消未完成的等待。自定义 ITimerManager 实现需要增加此方法。
+- 框架内部的 awaiter 复用状态机载体。外部 awaiter 使用独立的一次性回调，防止重复通知误唤醒其他操作。同步嵌套调用达到 32 层时在当前线程排队，外层返回前继续派发。关闭调度上下文前应先取消并排空所属操作。上下文拒绝派发时记录错误，其他等待者继续收到通知。
+- 匹配和在线会话只在内部 HTTP 等待使用单消费者。公开结果继续支持共享。WhenAll 复用 BufferPool 保存已启动的操作，按有效长度读取，在完成后归还快照。
+
+## 单消费者性能探针
+
+在独立验证进程执行，探针会手动驱动计时器。
+
+```sh
+dotnet run --project Tools~/Core/EjoyFramework.Core.OperationProbe.csproj -c Release -- 10000000
+```
+
+Unity Development Player 将 [GameOperationProbe.cs](../Tools~/Core/GameOperationProbe.cs) 放入验证程序集，主线程调用 `GameOperationProbe.Run(100000, new EjoyFramework.Core.Unity.UnityAllocationProbe(), UnityEngine.Debug.Log)`。每轮传递一个异步值，依次等待 1 次和 2 次 Timer 更新，检查过期生产者，最后组合两个已完成操作。预热 256 轮。正向对照必须检出分配，计量阶段验证结果总和、时序、分配量和计时器归零。
+
+| 环境 | 计量轮数 | 对照 | 计量分配 |
+| --- | ---: | ---: | ---: |
+| .NET 8 Release，macOS ARM64 | 10,000,000 | 536 B | 0 B |
+| Unity 6000.6.5f1 macOS Mono Development Player | 100,000 | 1 次 | 0 次 |
+| Unity 6000.6.5f1 Android ARM64 IL2CPP，Xiaomi 2201123C，Android 15 | 100,000 | 1 次 | 0 次 |
+
+同一 Android 探针中，使用共享完成源加一次挂起恢复仍为 2 次分配。以上指标限预热后的单消费者成功路径和已完成组，不包含取消异常、网络 IO、第三方等待者、池增长或 Unity 整帧。实际 PlayerLoop 时序另由 `FrameworkBootstrapTests.TimerComponent_ResumesOnTheRequestedPlayerLoopFrame` 验证。
+
+## 共享操作复测
 
 ```sh
 dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj -c Release
@@ -71,4 +119,4 @@ Unity 6000.6.5f1 macOS Mono Development Player 使用 UnityAllocationProbe，每
 
 ## 合并前验证
 
-保留独立分支，待目标设备 IL2CPP 运行验证、跨线程与取消压力测试、长时间内存测试、下游接口迁移演练、最新 main 回归及发布评审完成后，再决定合并和处理 main 后续新增的 Task 调用。不要将实验分支用作常规功能开发基线。
+保留独立分支，待 iOS IL2CPP 真机验证、跨线程与取消压力测试、长时间内存测试、下游接口迁移演练、最新 main 回归及发布评审完成后，再决定合并和处理 main 后续新增的 Task 调用。不要将实验分支用作常规功能开发基线。

@@ -18,23 +18,42 @@ namespace EjoyFramework.Core.Scheduling
             if (operations == null) throw new ArgumentNullException(nameof(operations));
             if (operations.Count == 0) return Completed;
             if (operations.Count == 1) return operations[0];
-            var snapshot = new GameOperation[operations.Count];
-            for (int i = 0; i < snapshot.Length; i++) snapshot[i] = operations[i];
-            return Drain(snapshot);
+            int count = operations.Count;
+            var snapshot = BufferPool<GameOperation>.Rent(count);
+            try
+            {
+                for (int i = 0; i < count; i++) snapshot[i] = operations[i];
+            }
+            catch
+            {
+                BufferPool<GameOperation>.Return(snapshot, clearArray: true);
+                throw;
+            }
+            return Drain(snapshot, count, snapshot);
         }
 
-        internal static async GameOperation Drain(IReadOnlyList<GameOperation> operations)
+        internal static GameOperation Drain(IReadOnlyList<GameOperation> operations) =>
+            Drain(operations, operations.Count, null);
+
+        private static async GameOperation Drain(IReadOnlyList<GameOperation> operations, int count, GameOperation[] rented)
         {
-            Exception first = null;
-            for (int i = 0; i < operations.Count; i++)
+            try
             {
-                try { await operations[i]; }
-                catch (Exception error)
+                Exception first = null;
+                for (int i = 0; i < count; i++)
                 {
-                    if (first == null || first is OperationCanceledException) first = error;
+                    try { await operations[i]; }
+                    catch (Exception error)
+                    {
+                        if (first == null || first is OperationCanceledException) first = error;
+                    }
                 }
+                if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
             }
-            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+            finally
+            {
+                if (rented != null) BufferPool<GameOperation>.Return(rented, clearArray: true);
+            }
         }
 
         public static GameOperation Run(Action work, CancellationToken token = default)

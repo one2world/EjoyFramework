@@ -12,14 +12,14 @@ namespace EjoyFramework.Core.Scheduling
     // Only the suspended state is pooled. Shared results remain valid after every observer resumes.
     internal sealed class OperationRunner<TMachine> : IReference where TMachine : IAsyncStateMachine
     {
-        internal readonly Action ResumeAction;
+        private readonly Action ResumeAction;
         private TMachine m_Machine;
 
         private int m_ForeignState;
 
         public OperationRunner() => ResumeAction = Resume;
 
-        internal static OperationRunner<TMachine> Capture<TAwaiter>(ref TMachine machine)
+        private static OperationRunner<TMachine> Capture<TAwaiter>(ref TMachine machine)
         {
             // Foreign awaiters can retain a callback after throwing during registration.
             // Never expose a reusable runner to them.
@@ -28,6 +28,22 @@ namespace EjoyFramework.Core.Scheduling
                 : new OperationRunner<TMachine> { m_ForeignState = 1 };
             runner.m_Machine = machine;
             return runner;
+        }
+
+        internal static void Await<TAwaiter>(ref TAwaiter awaiter, ref TMachine machine)
+            where TAwaiter : INotifyCompletion
+        {
+            var runner = Capture<TAwaiter>(ref machine);
+            try { awaiter.OnCompleted(runner.ResumeAction); }
+            catch { runner.RegistrationFailed(); throw; }
+        }
+
+        internal static void AwaitUnsafe<TAwaiter>(ref TAwaiter awaiter, ref TMachine machine)
+            where TAwaiter : ICriticalNotifyCompletion
+        {
+            var runner = Capture<TAwaiter>(ref machine);
+            try { awaiter.UnsafeOnCompleted(runner.ResumeAction); }
+            catch { runner.RegistrationFailed(); throw; }
         }
 
         private void Resume()
@@ -41,7 +57,7 @@ namespace EjoyFramework.Core.Scheduling
             machine.MoveNext();
         }
 
-        internal void RegistrationFailed()
+        private void RegistrationFailed()
         {
             if (Interlocked.CompareExchange(ref m_ForeignState, 2, 1) == 1) Clear();
         }
@@ -72,27 +88,18 @@ namespace EjoyFramework.Core.Scheduling
 
         public void SetException(Exception error) => (m_Source ??= new OperationSource<T>()).SetException(error);
 
-        private OperationRunner<TMachine> Suspend<TAwaiter, TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine
-        {
-            // Install the shared result before copying the state machine, including its builder.
-            m_Source ??= new OperationSource<T>();
-            return OperationRunner<TMachine>.Capture<TAwaiter>(ref machine);
-        }
-
         public void AwaitOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
             where TAwaiter : INotifyCompletion where TMachine : IAsyncStateMachine
         {
-            var runner = Suspend<TAwaiter, TMachine>(ref machine);
-            try { awaiter.OnCompleted(runner.ResumeAction); }
-            catch { runner.RegistrationFailed(); throw; }
+            m_Source ??= new OperationSource<T>();
+            OperationRunner<TMachine>.Await(ref awaiter, ref machine);
         }
 
         public void AwaitUnsafeOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
             where TAwaiter : ICriticalNotifyCompletion where TMachine : IAsyncStateMachine
         {
-            var runner = Suspend<TAwaiter, TMachine>(ref machine);
-            try { awaiter.UnsafeOnCompleted(runner.ResumeAction); }
-            catch { runner.RegistrationFailed(); throw; }
+            m_Source ??= new OperationSource<T>();
+            OperationRunner<TMachine>.AwaitUnsafe(ref awaiter, ref machine);
         }
     }
 

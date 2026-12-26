@@ -91,17 +91,26 @@ namespace EjoyFramework.GamePlay.Online
                 .SetHeader("Authorization", "Bearer " + m_Token);
             request.DisableRedirects = true;
             request.TimeoutSeconds = 5;
-            var completion = new OperationSource<HttpResponse>(deferContinuations: true);
-            using var lifetime = m_Lifetime.Token.Register(() => completion.TrySetResult(null));
-            using var caller = token.Register(() => completion.TrySetResult(null));
             var operations = m_Http as IHttpOperations;
             long id = 0;
-            if (!completion.Operation.IsCompleted)
+            HttpResponse response;
+            var completion = SingleUseSource<HttpResponse>.Rent(deferContinuations: true);
+            try
             {
-                if (operations != null) id = operations.BeginSend(request, reply => completion.TrySetResult(reply), route);
-                else m_Http.Send(request, reply => completion.TrySetResult(reply));
+                using var lifetime = m_Lifetime.Token.Register(() => completion.TrySetResult(null));
+                using var caller = token.Register(() => completion.TrySetResult(null));
+                if (!completion.Operation.IsCompleted)
+                {
+                    if (operations != null) id = operations.BeginSend(request, reply => completion.TrySetResult(reply), route);
+                    else m_Http.Send(request, reply => completion.TrySetResult(reply));
+                }
+                response = await completion.Operation;
             }
-            var response = await completion.Operation;
+            catch
+            {
+                completion.TryAbandon();
+                throw;
+            }
             if (response == null && id != 0) operations.Cancel(id);
             if (IsDisposed || token.IsCancellationRequested || response?.IsCancelled == true) return new OnlineResult<string>(OnlineError.Cancelled);
             if (response?.IsSuccess == true) return new OnlineResult<string>(response.Text);
