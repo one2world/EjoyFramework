@@ -19,7 +19,7 @@ namespace EjoyFramework.Core.Timer
     /// 重入安全：定时器回调里可能新增/移除其它定时器（甚至自己），因此遍历时先把当前条目拷进可复用的快照列表，
     ///   再遍历快照，回调对 m_Timers 字典的增删不会破坏本帧迭代——镜像 NetworkManager/EntityManager 的快照模式。
     /// </summary>
-    internal sealed class TimerManager : FrameworkModule, ITimerManager
+    internal sealed class TimerManager : FrameworkModule, ITimerManager, IFrameWaitScheduler
     {
         private readonly Dictionary<int, TimerEntry> m_Timers = new Dictionary<int, TimerEntry>();
         // 复用的快照缓冲：Update 遍历快照而非字典本身，允许回调里增删定时器而不抛 InvalidOperationException。

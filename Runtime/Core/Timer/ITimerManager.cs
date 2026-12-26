@@ -54,9 +54,6 @@ namespace EjoyFramework.Core.Timer
         /// <returns>定时器句柄 id（&gt;0 有效；0 表示参数无效未派发）。</returns>
         int AddFrameTimer(int frames, Action onComplete);
 
-        /// <summary>等待至少一次 Timer 更新。取消在下一次更新时生效。仅可等待一次，多消费者请先 Preserve。</summary>
-        SingleUseOperation WaitFramesAsync(int frames = 1, CancellationToken token = default);
-
         /// <summary>
         /// 移除（取消）指定定时器；不存在或已结束返回 false。
         /// </summary>
@@ -81,5 +78,24 @@ namespace EjoyFramework.Core.Timer
         /// 移除所有定时器。
         /// </summary>
         void RemoveAllTimers();
+    }
+
+    /// <summary>Optional capability for timers that own both frame updates and shutdown.</summary>
+    public interface IFrameWaitScheduler
+    {
+        /// <summary>等待至少一次 Timer 更新。取消在下一次更新时生效。仅可等待一次，多消费者请先 Preserve。</summary>
+        SingleUseOperation WaitFramesAsync(int frames = 1, CancellationToken token = default);
+    }
+
+    public static class TimerManagerExtensions
+    {
+        /// <summary>Wait on this manager's update loop. A callback-only timer cannot signal shutdown.</summary>
+        public static SingleUseOperation WaitFramesAsync(this ITimerManager manager, int frames = 1,
+            CancellationToken token = default)
+        {
+            if (manager == null) throw new ArgumentNullException(nameof(manager));
+            if (manager is IFrameWaitScheduler scheduler) return scheduler.WaitFramesAsync(frames, token);
+            throw new NotSupportedException("Frame waits require a timer manager implementing IFrameWaitScheduler.");
+        }
     }
 }

@@ -367,6 +367,31 @@ namespace EjoyFramework.Tests
             Assert.AreEqual(2, outer.Operation.Result);
         }
 
+        // Compile the pre-migration callback contract without introducing new abstract members.
+        private sealed class CallbackTimer : ITimerManager
+        {
+            private readonly TimerManager m_Timer = new TimerManager();
+            public int ActiveTimerCount => m_Timer.ActiveTimerCount;
+            public int AddTimer(float delay, Action callback, bool unscaled) => m_Timer.AddTimer(delay, callback, unscaled);
+            public int AddRepeatingTimer(float interval, Action callback, int count, bool unscaled) =>
+                m_Timer.AddRepeatingTimer(interval, callback, count, unscaled);
+            public int AddFrameTimer(int frames, Action callback) => m_Timer.AddFrameTimer(frames, callback);
+            public bool RemoveTimer(int id) => m_Timer.RemoveTimer(id);
+            public void PauseTimer(int id) => m_Timer.PauseTimer(id);
+            public void ResumeTimer(int id) => m_Timer.ResumeTimer(id);
+            public bool IsTimerActive(int id) => m_Timer.IsTimerActive(id);
+            public void RemoveAllTimers() => m_Timer.RemoveAllTimers();
+        }
+
+        [Test]
+        public void CallbackOnlyTimerRetainsItsContractWithoutOrphaningFrameWaits()
+        {
+            ITimerManager timer = new CallbackTimer();
+            Assert.Throws<NotSupportedException>(() => timer.WaitFramesAsync());
+            Assert.AreEqual(0, timer.ActiveTimerCount);
+            Assert.IsTrue(timer.RemoveTimer(timer.AddFrameTimer(1, () => { })));
+        }
+
         private static async SingleUseOperation<int> WaitTwice(ITimerManager timer)
         {
             await timer.WaitFramesAsync();
