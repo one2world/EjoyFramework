@@ -1,6 +1,6 @@
-# 无 Task 运行时实验分支
+# 无 Task 运行时发布候选版
 
-`feature/task-free` 从 `main` 的 `90bc48802efc2543faa4a48b61f981732fc04183` 分出。该分支用于验证异步实现，后续常规功能在 `main` 开发。尚未发布或合并。依赖旧版签名、反射返回类型或预编译 DLL 的项目需要重新编译和适配。
+`feature/task-free` 从 `main` 的 `90bc48802efc2543faa4a48b61f981732fc04183` 分出。该分支用于验证异步实现，后续常规功能在 `main` 开发。尚未合入主线。依赖旧版签名、反射返回类型或预编译 DLL 的项目需要重新编译和适配。
 
 ## 适用范围
 
@@ -71,27 +71,50 @@ static async SingleUseOperation<int> ReadLater(
 - 每次租用都生成新的版本标识。将生产者结构体按值保存在回调中。迟到的 TrySetResult、TrySetException 或 TrySetCanceled 返回 false。不要在回调中读取已指向下一次请求的可变字段。
 - 一个操作只消费一次。GetAwaiter 会占用消费权，GetResult 在成功、失败和取消时都归还池槽。只查询状态时读取操作本身的 IsCompleted。不要丢弃单消费者操作。如果需要多个等待者，首次使用前调用一次 Preserve，之后共享返回的 GameOperation。
 - 创建回调或启动请求时若同步抛出异常，生产者在尚未交付操作时调用 TryAbandon 归还池槽。交付后应确保每条终止路径都完成操作。不要把池化操作用作长期缓存。
-- 帧等待至少经过一次 Timer 更新。帧内重入创建的等待从后续更新起计数。令牌取消由计时器的下一次更新处理，清空计时器和关闭模块也会取消未完成的等待。自定义 ITimerManager 实现需要增加此方法。
+- 帧等待至少经过一次 Timer 更新。帧内重入创建的等待从后续更新起计数。令牌取消由计时器的下一次更新处理，清空计时器和关闭模块也会取消未完成的等待。自定义 ITimerManager 可继续仅实现原有回调方法。需要帧等待时同时实现 IFrameWaitScheduler，保证移除和关闭时结束所有等待。只支持回调的实现调用扩展方法会立即抛出 NotSupportedException，不会遗留等待。
 - 框架内部的 awaiter 复用状态机载体。外部 awaiter 使用独立的一次性回调，防止重复通知误唤醒其他操作。同步嵌套调用达到 32 层时在当前线程排队，外层返回前继续派发。关闭调度上下文前应先取消并排空所属操作。上下文拒绝派发时记录错误，其他等待者继续收到通知。
 - 匹配和在线会话只在内部 HTTP 等待使用单消费者。公开结果继续支持共享。WhenAll 复用 BufferPool 保存已启动的操作，按有效长度读取，在完成后归还快照。
+
+## 资源与组合等待
+
+LoadAssetOnceAsync 沿用 ResourceScope 的加载、取消和释放逻辑。Once 表示只消费一次异步结果，资源使用权仍属于作用域。BundleLease 提供同名方法。要重复读取结果，请调用 LoadAssetAsync，或在首次等待前调用一次 Preserve。不要把同一个池化操作传给组合等待的两个参数。
+
+```csharp
+using EjoyFramework.Core.Resource;
+using EjoyFramework.Core.Scheduling;
+using EjoyFramework.Core.Timer;
+using System.Threading;
+
+static async SingleUseOperation Preload(ResourceScope scope, ITimerManager timer, CancellationToken token)
+{
+    await scope.LoadAssetOnceAsync<UnityEngine.GameObject>("Prefabs/Hero", token);
+    var first = timer.WaitFramesAsync(1, token);
+    var second = timer.WaitFramesAsync(2, token);
+    await SingleUseOperation.WhenAll(first, second);
+}
+```
+
+两个等待在调用 WhenAll 前已启动，合计等待两次更新。即使第一项失败或取消，组合操作仍会消费第二项，优先报告非取消异常。多项共享操作继续用 GameOperation.WhenAll。多个订阅者复用 ListPool，最后一个回调派发完毕后归还列表。共享结果可重复读取，完成源仍会分配。
+
+跨线程取消时只向主线程发送原加载句柄的取消回调。已归还的观察者可安全绑定其他请求。调用方仍须等待操作完成，并在资源不再使用时释放作用域。
 
 ## 单消费者性能探针
 
 在独立验证进程执行，探针会手动驱动计时器。
 
 ```sh
-dotnet run --project Tools~/Core/EjoyFramework.Core.OperationProbe.csproj -c Release -- 10000000
+dotnet run --project Tools~/Core/EjoyFramework.Core.OperationProbe.csproj -c Release -- 100000000 500000
 ```
 
-Unity Development Player 将 [GameOperationProbe.cs](../Tools~/Core/GameOperationProbe.cs) 放入验证程序集，主线程调用 `GameOperationProbe.Run(100000, new EjoyFramework.Core.Unity.UnityAllocationProbe(), UnityEngine.Debug.Log)`。每轮传递一个异步值，依次等待 1 次和 2 次 Timer 更新，检查过期生产者，最后组合两个已完成操作。预热 256 轮。正向对照必须检出分配，计量阶段验证结果总和、时序、分配量和计时器归零。
+Unity Development Player 将 [GameOperationProbe.cs](../Tools~/Core/GameOperationProbe.cs) 放入验证程序集，主线程调用 `GameOperationProbe.Run(100000, new EjoyFramework.Core.Unity.UnityAllocationProbe(), UnityEngine.Debug.Log)`。每轮传递一个异步值，依次等待 1 次和 2 次 Timer 更新，检查过期生产者，最后分别组合两个已完成的单消费者操作及两个共享操作。预热 256 轮。正向对照必须检出分配，计量阶段验证结果总和、时序、分配量和计时器归零。计量区间外比对 ReferencePool 各类型的在用数和新增数。第二个命令行参数启用独立的跨线程竞争测试，包含异常分配，不计入稳态结果。
 
 | 环境 | 计量轮数 | 对照 | 计量分配 |
 | --- | ---: | ---: | ---: |
-| .NET 8 Release，macOS ARM64 | 10,000,000 | 536 B | 0 B |
+| .NET 8 Release，macOS ARM64 | 100,000,000 | 536 B | 0 B |
 | Unity 6000.6.5f1 macOS Mono Development Player | 100,000 | 1 次 | 0 次 |
-| Unity 6000.6.5f1 Android ARM64 IL2CPP，Xiaomi 2201123C，Android 15 | 100,000 | 1 次 | 0 次 |
+| Unity 6000.6.5f1 iOS ARM64 IL2CPP Development Player，iPhone X，iOS 16.7.16 | 100,000 | 1 次 | 0 次 |
 
-同一 Android 探针中，使用共享完成源加一次挂起恢复仍为 2 次分配。以上指标限预热后的单消费者成功路径和已完成组，不包含取消异常、网络 IO、第三方等待者、池增长或 Unity 整帧。实际 PlayerLoop 时序另由 `FrameworkBootstrapTests.TimerComponent_ResumesOnTheRequestedPlayerLoopFrame` 验证。
+iOS 和 macOS 上，共享完成源加一次挂起恢复仍为 2 次分配。以上指标限预热后的单消费者成功路径和已完成组，不包含取消异常、网络 IO、第三方等待者、池增长或 Unity 整帧。实际 PlayerLoop 时序另由 `FrameworkBootstrapTests.TimerComponent_ResumesOnTheRequestedPlayerLoopFrame` 验证。
 
 ## 共享操作复测
 
@@ -104,19 +127,27 @@ pwsh -NoProfile -File Tools~/Repository/Test-TaskFreeRuntime.ps1 -ScriptAssembli
 
 macOS ARM64、.NET 8 Release，同一个手动完成的加载器，预热 64 次后重复 512 次。成功路径包含作用域创建、一次加载与释放。给结构体结果使用强类型消费，避免计量器本身装箱。下表单位是计量线程每次调用分配的字节。
 
-| 路径 | main 基线 | 实验分支 |
+| 路径 | main 基线 | 当前分支 |
 | --- | ---: | ---: |
 | 返回已有对象 | 72 | 0 |
 | 同步完成的外层 async | 72 | 0 |
 | 完成源加一次挂起恢复 | 208 | 144 |
 | 资源作用域加载 | 896 | 536 |
 | 资源作用域加载加外层 await | 1,008 | 608 |
-| 传入可取消令牌并正常完成 | 960 | 720 |
+| 传入可取消令牌并正常完成 | 960 | 536 |
 | 已取消，检查状态 | 216 | 72 |
 | 已取消，消费异常 | 768 | 616 |
 
-Unity 6000.6.5f1 macOS Mono Development Player 使用 UnityAllocationProbe，每次刻意分配的正向对照为 1 次。同步成功及同步 async 均为 0 次。完成源加一次挂起恢复为 2 次。资源作用域句柄、异步加载、加外层 await 分别为 7、8、9 次。Unity 指标是分配次数，不能换算成 .NET 字节。取消注册、共享结果、后台委托、计时器、异常和业务回调仍可能分配。
+单消费者 LoadAssetOnceAsync 使用同一装载器，带或不带可取消令牌均为 464 B，与直接使用作用域句柄相同。共享路径带令牌从此前的 720 B 降到 536 B。
 
-## 合并前验证
+Unity 6000.6.5f1 macOS Mono 与 iOS IL2CPP Development Player 使用 UnityAllocationProbe，每次刻意分配的正向对照为 1 次。同步成功及同步 async 均为 0 次。完成源加一次挂起恢复为 2 次。资源作用域句柄、异步加载、加外层 await 分别为 7、8、9 次。LoadAssetOnceAsync 为 7 次。传入可取消令牌后，单消费者和共享加载分别为 12、13 次。Unity 指标是分配次数，不能换算成 .NET 字节。取消注册、共享结果、后台委托、计时器、异常和业务回调仍可能分配。
 
-保留独立分支，待 iOS IL2CPP 真机验证、跨线程与取消压力测试、长时间内存测试、下游接口迁移演练、最新 main 回归及发布评审完成后，再决定合并和处理 main 后续新增的 Task 调用。不要将实验分支用作常规功能开发基线。
+## 验收记录
+
+- 默认 EditMode 3,806 通过，10 跳过。启用 EJOY_UNSAFE_STRING 后 3,812 通过，4 跳过。显式运行资源包、内容发布及本机回环测试共 10 项通过。按完整测试名称去重，只有 Windows 文件锁测试未在 macOS 覆盖。
+- PlayMode 44 项通过。独立 SQLite 服务与 Unity SDK 联调 1 项通过。六组 .NET 测试 997 项通过，服务端集成测试 45 项通过。12 个 Runtime 程序集的标准 Task 类型引用检查通过。
+- P0 版本预热后运行 5 亿轮，分配 0 B。最终版本另外运行 1 亿轮，分配 0 B，未增加池对象或占用计时器。最终 50 万轮跨线程测试完成 250,025 次，取消 249,975 次，没有重复完成或迟到写入成功。
+- 旧版 ITimerManager 通过回调实现编译和运行测试。资源作用域、组队、匹配与 SDK 的迁移通过框架内测试验证。下游项目没有切换依赖。
+- Android ARM64 IL2CPP 已重新构建。前一版的真机数据不计入本版验收。当前设备拒绝安装，保留真机复测门槛。
+
+常规开发仍使用 main。合并需另行评审当时的主线差异、消费项目兼容性与平台实测结果。
