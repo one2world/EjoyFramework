@@ -424,6 +424,70 @@ namespace EjoyFramework.Tests
             Assert.Throws<InvalidOperationException>(() => second.Operation.GetAwaiter());
         }
 
+        private sealed class OperationItem : IReference
+        {
+            public int Value;
+            public void Clear() => Value = 0;
+        }
+
+        [Test]
+        public void InlineRentalSharesStrictChecksCountersAndCapacityWithOverflow()
+        {
+            bool strict = ReferencePool.EnableStrictCheck;
+            int limit = ReferencePool.OperationCapacity;
+            try
+            {
+                ReferencePool.EnableStrictCheck = true;
+                ReferencePool.OperationCapacity = 3;
+                ReferencePool.TrimOperations();
+                var first = ReferencePool.Operations<OperationItem>.Rent(out var owner);
+                var second = ReferencePool.Operations<OperationItem>.Rent(out _);
+                first.Value = 42;
+                owner.Release(first);
+                owner.Release(second);
+                Assert.Throws<FrameworkException>(() => owner.Release(first));
+                Assert.AreEqual(0, owner.UsingReferenceCount);
+                Assert.AreEqual(2, owner.UnusedReferenceCount);
+                var reused = ReferencePool.Operations<OperationItem>.Rent(out _);
+                Assert.AreSame(first, reused);
+                Assert.AreEqual(0, reused.Value);
+                owner.Release(reused);
+                owner.Add<OperationItem>(5);
+                Assert.AreEqual(3, owner.UnusedReferenceCount);
+                ReferencePool.OperationCapacity = 1;
+                Assert.AreEqual(1, owner.UnusedReferenceCount);
+                owner.Remove(1);
+                Assert.AreEqual(0, owner.UnusedReferenceCount);
+                var item = ReferencePool.Operations<OperationItem>.Rent(out _);
+                owner.Release(item);
+                ReferencePool.TrimOperations();
+                Assert.AreEqual(0, owner.UnusedReferenceCount);
+                Assert.AreEqual(owner.AddReferenceCount, owner.RemoveReferenceCount);
+                Assert.AreEqual(owner.AcquireReferenceCount, owner.ReleaseReferenceCount);
+            }
+            finally
+            {
+                ReferencePool.OperationCapacity = limit;
+                ReferencePool.EnableStrictCheck = strict;
+            }
+        }
+
+        [Test]
+        public void SharedSuspensionReturnsRunnerBeforeNestedResumeAndDoesNotRetainResult()
+        {
+            var pending = new OperationSource<int>();
+            var outer = Sum(pending.Operation, GameOperation.FromResult(1));
+            GameOperation<int> nested = default;
+            var next = new OperationSource<int>();
+            outer.GetAwaiter().OnCompleted(() => nested = Sum(next.Operation, GameOperation.FromResult(2)));
+            pending.SetResult(10);
+            Assert.AreEqual(11, outer.Result);
+            Assert.IsFalse(nested.IsCompleted);
+            next.SetResult(20);
+            Assert.AreEqual(22, nested.Result);
+            Assert.AreEqual(11, outer.Result);
+        }
+
         [Test]
         public void AsyncPoolLimitDoesNotEvictActiveReaders()
         {

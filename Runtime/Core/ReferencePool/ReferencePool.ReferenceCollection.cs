@@ -37,6 +37,20 @@ namespace EjoyFramework.Core
             private readonly bool m_UseOperationGate;
             private OperationGate m_Gate;
 
+            // One suspension typically returns its runner before the next rent.
+            // Keep that entry inline under the same guard, limit and counters as the queue.
+            private IReference m_First;
+            private int IdleCount => m_References.Count + (m_First == null ? 0 : 1);
+
+            private IReference TakeIdle()
+            {
+                var item = m_First;
+                if (item != null) m_First = null;
+                else item = m_References.Dequeue();
+                m_StrictSet?.Remove(item);
+                return item;
+            }
+
             private readonly struct Guard : IDisposable
             {
                 private readonly ReferenceCollection m_Owner;
@@ -70,7 +84,7 @@ namespace EjoyFramework.Core
             {
                 get
                 {
-                    using (new Guard(this)) { return m_References.Count; }
+                    using (new Guard(this)) { return IdleCount; }
                 }
             }
 
@@ -111,14 +125,12 @@ namespace EjoyFramework.Core
                 {
                     m_UsingReferenceCount++;
                     m_AcquireReferenceCount++;
-                    if (m_References.Count == 0)
+                    if (IdleCount == 0)
                     {
                         Interlocked.Increment(ref m_AddReferenceCount);
                         return null;
                     }
-                    var item = m_References.Dequeue();
-                    m_StrictSet?.Remove(item);
-                    return item;
+                    return TakeIdle();
                 }
             }
 
@@ -140,21 +152,33 @@ namespace EjoyFramework.Core
 
             public void Release(IReference reference)
             {
-                bool clearOk = true;
                 try
                 {
                     reference.Clear();
                 }
                 catch (Exception ex)
                 {
-                    clearOk = false;
+                    using (new Guard(this))
+                    {
+                        m_ReleaseReferenceCount++;
+                        m_UsingReferenceCount--;
+                        Interlocked.Increment(ref m_RemoveReferenceCount);
+                    }
                     FrameworkLog.Error("Reference.Clear() threw on type '{0}': {1}", m_ReferenceType.FullName, ex);
+                    return;
                 }
 
+                ReturnCleared(reference);
+            }
+
+            // Internal runners can clear their typed state directly before returning.
+            // Keep strict checks, accounting and retirement identical for both paths.
+            internal void ReturnCleared(IReference reference)
+            {
                 using (new Guard(this))
                 {
                     int max = m_MaxCapacity;
-                    if (clearOk && EnableStrictCheck)
+                    if (EnableStrictCheck)
                     {
                         if (m_StrictSet == null) m_StrictSet = new HashSet<IReference>();
                         if (!m_StrictSet.Add(reference))
@@ -168,13 +192,14 @@ namespace EjoyFramework.Core
 
                     m_ReleaseReferenceCount++;
                     m_UsingReferenceCount--;
-                    if (!clearOk || Retired || (max > 0 && m_References.Count >= max))
+                    if (Retired || (max > 0 && IdleCount >= max))
                     {
                         m_StrictSet?.Remove(reference);
                         Interlocked.Increment(ref m_RemoveReferenceCount);
                         return;
                     }
-                    m_References.Enqueue(reference);
+                    if (m_UseOperationGate && m_First == null) m_First = reference;
+                    else m_References.Enqueue(reference);
                 }
             }
 
@@ -193,7 +218,7 @@ namespace EjoyFramework.Core
                     int actual = count;
                     if (max > 0)
                     {
-                        int room = max - m_References.Count;
+                        int room = max - IdleCount;
                         if (room <= 0) return;
                         if (actual > room) actual = room;
                     }
@@ -214,7 +239,7 @@ namespace EjoyFramework.Core
                     int actual = count;
                     if (max > 0)
                     {
-                        int room = max - m_References.Count;
+                        int room = max - IdleCount;
                         if (room <= 0) return;
                         if (actual > room) actual = room;
                     }
@@ -231,12 +256,11 @@ namespace EjoyFramework.Core
                 if (count <= 0) return;
                 using (new Guard(this))
                 {
-                    if (count > m_References.Count) count = m_References.Count;
+                    if (count > IdleCount) count = IdleCount;
                     Interlocked.Add(ref m_RemoveReferenceCount, count);
                     while (count-- > 0)
                     {
-                        IReference r = m_References.Dequeue();
-                        if (m_StrictSet != null) m_StrictSet.Remove(r);
+                        TakeIdle();
                         // 已经 Clear 过了
                     }
                 }
@@ -250,13 +274,17 @@ namespace EjoyFramework.Core
                 IReference[] toClear;
                 using (new Guard(this))
                 {
-                    int n = m_References.Count;
+                    int n = IdleCount;
                     toClear = new IReference[n];
                     Interlocked.Add(ref m_RemoveReferenceCount, n);
-                    for (int i = 0; i < n; i++)
+                    int offset = 0;
+                    if (m_First != null)
                     {
-                        toClear[i] = m_References.Dequeue();
+                        toClear[offset++] = m_First;
+                        m_First = null;
                     }
+                    m_References.CopyTo(toClear, offset);
+                    m_References.Clear();
                     if (m_StrictSet != null) m_StrictSet.Clear();
                     if (IsOperationPool)
                     {
@@ -281,10 +309,9 @@ namespace EjoyFramework.Core
                 if (max <= 0) return;
                 using (new Guard(this))
                 {
-                    while (m_References.Count > max)
+                    while (IdleCount > max)
                     {
-                        IReference r = m_References.Dequeue();
-                        if (m_StrictSet != null) m_StrictSet.Remove(r);
+                        TakeIdle();
                         Interlocked.Increment(ref m_RemoveReferenceCount);
                     }
                 }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Generic;
 #if EJOY_OPERATION_CANDIDATE
 using Op = EjoyFramework.Core.Scheduling.GameOperation<object>;
 using Ops = EjoyFramework.Core.Scheduling.GameOperation;
@@ -156,12 +157,27 @@ internal static class OperationCosts
         Array.Sort(times);
         Print($"COST {s_DisableGc} {key} med={times[15]:F1} p95={times[29]:F1} alloc={alloc} gc={gc}");
         if (key == "ctrl" && alloc <= 0) throw new InvalidOperationException("Missing allocation control.");
+        Validate(key);
+    }
+
+    internal static void Validate(string key)
+    {
         if (s_Result != s_Asset && key != "ctrl") throw new InvalidOperationException(key);
     }
     private static bool s_DisableGc = false;
 
+#if NET8_0_OR_GREATER
+    public static void Main(string[] args)
+    {
+        if (args.Length == 2 && args[0] == "--compare")
+        {
+            OperationComparison.Run(args[1]);
+            return;
+        }
+#else
     public static void Main()
     {
+#endif
         Run();
 #if UNITY_2023_1_OR_NEWER
         s_DisableGc = true;
@@ -172,26 +188,40 @@ internal static class OperationCosts
 
     private static void Run()
     {
+        foreach (var item in Cases()) Time(item.Name, item.Loop);
+    }
+
+    internal static IEnumerable<(string Name, Action Loop)> Cases()
+    {
         if (SynchronizationContext.Current == null) SynchronizationContext.SetSynchronizationContext(new Context());
+#if NET8_0_OR_GREATER
+        var scheduler = SynchronizationContext.Current;
+#endif
         var (resources, loader) = NewManager();
         using var cts = new CancellationTokenSource();
 
-        Time("ctrl", () => s_Result = new byte[64]);
+        yield return ("ctrl", () => s_Result = new byte[64]);
 
-        Time("baseline", () => s_Result = s_Asset);
+        yield return ("baseline", () => s_Result = s_Asset);
         Op done = Ops.FromResult(s_Asset);
 
-        Time("sync", () => s_Result = Chain(done).GetAwaiter().GetResult());
+        yield return ("sync", () => s_Result = Chain(done).GetAwaiter().GetResult());
 
-        Time("suspend", () =>
+        Action suspend = () =>
         {
             var s = new Source();
             var t = Chain(Read(s));
             s.SetResult(s_Asset);
             s_Result = t.GetAwaiter().GetResult();
-        });
+        };
+        yield return ("suspend", suspend);
+#if NET8_0_OR_GREATER
+        SynchronizationContext.SetSynchronizationContext(null);
+        try { yield return ("worker", suspend); }
+        finally { SynchronizationContext.SetSynchronizationContext(scheduler); }
+#endif
 
-        Time("fan4", () =>
+        yield return ("fan4", () =>
         {
             var s = new Source();
             var a = Chain(Read(s));
@@ -206,9 +236,9 @@ internal static class OperationCosts
         });
         var group = new[] { Completed, Completed };
 
-        Time("pair", () => Ops.WhenAll(group).GetAwaiter().GetResult());
+        yield return ("pair", () => Ops.WhenAll(group).GetAwaiter().GetResult());
 
-        Time("handle", () =>
+        yield return ("handle", () =>
         {
             using var s = resources.CreateScope("a");
             var h = s.LoadAsset("a", typeof(object));
@@ -216,7 +246,7 @@ internal static class OperationCosts
             s_Result = h.Asset;
         });
 
-        Time("load", () =>
+        yield return ("load", () =>
         {
             using var s = resources.CreateScope("a");
             var t = s.LoadAssetAsync<object>("a");
@@ -224,7 +254,7 @@ internal static class OperationCosts
             s_Result = t.GetAwaiter().GetResult();
         });
 
-        Time("loadToken", () =>
+        yield return ("loadToken", () =>
         {
             using var s = resources.CreateScope("a");
             var t = s.LoadAssetAsync<object>("a", cts.Token);
@@ -232,7 +262,7 @@ internal static class OperationCosts
             s_Result = t.GetAwaiter().GetResult();
         });
 
-        Time("loadChain", () =>
+        yield return ("loadChain", () =>
         {
             using var s = resources.CreateScope("a");
             var t = Chain(s.LoadAssetAsync<object>("a"));
@@ -241,7 +271,7 @@ internal static class OperationCosts
         });
 #if EJOY_OPERATION_CANDIDATE
 
-        Time("single", () =>
+        yield return ("single", () =>
         {
             var s = SingleUseSource<object>.Rent();
             var t = Single(s.Operation);
@@ -249,7 +279,7 @@ internal static class OperationCosts
             s_Result = t.GetAwaiter().GetResult();
         });
 
-        Time("once", () =>
+        yield return ("once", () =>
         {
             using var s = resources.CreateScope("a");
             var t = s.LoadAssetOnceAsync<object>("a");
@@ -257,7 +287,7 @@ internal static class OperationCosts
             s_Result = t.GetAwaiter().GetResult();
         });
 
-        Time("onceChain", () =>
+        yield return ("onceChain", () =>
         {
             using var s = resources.CreateScope("a");
             var t = Single(s.LoadAssetOnceAsync<object>("a"));
@@ -265,7 +295,7 @@ internal static class OperationCosts
             s_Result = t.GetAwaiter().GetResult();
         });
 
-        Time("onceToken", () =>
+        yield return ("onceToken", () =>
         {
             using var s = resources.CreateScope("a");
             var t = s.LoadAssetOnceAsync<object>("a", cts.Token);
@@ -280,7 +310,7 @@ internal static class OperationCosts
         s_Ambient.Value = s_Asset;
         try
         {
-            Time("ambient", () =>
+            yield return ("ambient", () =>
             {
                 var source = new Source();
                 var pending = ReadAmbient(Read(source));
@@ -288,7 +318,7 @@ internal static class OperationCosts
                 s_Result = pending.GetAwaiter().GetResult();
             });
 #if EJOY_OPERATION_CANDIDATE
-            Time("singleAmbient", () =>
+            yield return ("singleAmbient", () =>
             {
                 var source = SingleUseSource<object>.Rent();
                 var pending = ReadSingleAmbient(source.Operation);

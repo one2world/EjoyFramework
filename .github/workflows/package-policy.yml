@@ -81,8 +81,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      DOTNET_TieredCompilation: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -92,7 +90,7 @@ jobs:
           sparse-checkout: Runtime/Core
       - uses: actions/checkout@v4
         with:
-          ref: d401fd664681efbfb914d797fe13fe021a75374c
+          ref: 855f34b76b1d9b2af93a84a59daf835f10c60207
           path: operation-previous
           sparse-checkout: Runtime/Core
       - uses: actions/setup-dotnet@v4
@@ -100,23 +98,4 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Compare Task and operation costs on the same runner
         shell: pwsh
-        run: |
-          $project = 'Tools~/Core/OperationCosts/OperationCosts.csproj'
-          $baseline = (Resolve-Path operation-baseline).Path
-          $previous = (Resolve-Path operation-previous).Path
-          foreach ($revision in 'main', 'previous', 'candidate', 'candidate', 'previous', 'main') {
-            $options = @()
-            if ($revision -eq 'main') { $options = @('-p:TaskBaseline=true', "-p:FrameworkRoot=$baseline") }
-            if ($revision -eq 'previous') { $options = @("-p:FrameworkRoot=$previous") }
-            Write-Host "Measuring $revision"
-            $lines = dotnet run --project $project -c Release @options
-            $lines | Write-Host
-            if ($LASTEXITCODE -ne 0 -or $lines -notcontains 'COST end') { throw 'Benchmark did not complete' }
-            if ($revision -eq 'candidate') {
-              foreach ($case in 'single', 'singleAmbient') {
-                if (!($lines -match "^COST False $case .* alloc=0 gc=0$")) {
-                  throw "$case steady state allocated or triggered a collection"
-                }
-              }
-            }
-          }
+        run: ./Tools~/Core/OperationCosts/Compare.ps1 -Main operation-baseline -Previous operation-previous

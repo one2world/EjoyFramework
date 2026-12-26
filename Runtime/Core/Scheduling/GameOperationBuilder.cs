@@ -167,8 +167,7 @@ namespace EjoyFramework.Core.Scheduling
             var machine = m_Machine;
             var context = m_Context;
             // Do not touch this runner after release. MoveNext can immediately rent it again.
-            if (m_Pool != null) m_Pool.Release(this);
-            else Clear();
+            Recycle();
 #if UNITY_5_3_OR_NEWER
             if (context != null)
             {
@@ -190,14 +189,21 @@ namespace EjoyFramework.Core.Scheduling
         void IDispatchFailure.Reject(Exception error)
         {
             var result = m_Result;
-            m_Pool.Release(this);
+            Recycle();
             result.Reject(error);
         }
 
         private void RegistrationFailed()
         {
-            if (m_Pool != null) m_Pool.Release(this);
+            if (m_Pool != null) Recycle();
             else if (Interlocked.CompareExchange(ref m_ForeignState, 2, 1) == 1) Clear();
+        }
+
+        private void Recycle()
+        {
+            var pool = m_Pool;
+            Clear();
+            pool?.ReturnCleared(this);
         }
 
         public void Clear()
