@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Threading;
 using EjoyFramework.Core;
 using EjoyFramework.Core.Benchmarking;
 using EjoyFramework.Core.Scheduling;
@@ -46,6 +47,7 @@ internal static class GameOperationProbe
         }
 
         Loop(256);
+        var before = ReferencePool.GetAllReferencePoolInfos();
         meter.Begin();
         var control = new byte[512];
         long positive = meter.End();
@@ -56,6 +58,13 @@ internal static class GameOperationProbe
         long sum = Loop(iterations);
         long allocated = meter.End();
         double us = (Stopwatch.GetTimestamp() - start) * 1e6 / Stopwatch.Frequency / iterations;
+        foreach (var pool in ReferencePool.GetAllReferencePoolInfos())
+        {
+            int index = Array.FindIndex(before, previous => previous.Type == pool.Type);
+            if (index < 0 || before[index].UsingReferenceCount != pool.UsingReferenceCount ||
+                before[index].AddReferenceCount != pool.AddReferenceCount)
+                throw new InvalidOperationException($"Pool grew or retained a rental: {pool.Type}");
+        }
         report($"iterations={iterations} positive={positive} {meter.Unit}={allocated} meanUs={us:F3} active={timers.ActiveTimerCount}");
         if (sum != iterations * (iterations + 1L) / 2 || allocated != 0 || timers.ActiveTimerCount != 0)
             throw new InvalidOperationException("Operation probe failed.");
@@ -71,7 +80,53 @@ internal sealed class ThreadAllocationProbe : IAllocationProbe
     public void Begin() => m_Start = GC.GetAllocatedBytesForCurrentThread();
     public long End() => GC.GetAllocatedBytesForCurrentThread() - m_Start;
 
-    public static void Main(string[] args) =>
+    public static void Main(string[] args)
+    {
         GameOperationProbe.Run(args.Length == 0 ? 100000 : int.Parse(args[0]), new ThreadAllocationProbe(), Console.WriteLine);
+        if (args.Length > 1) Race(int.Parse(args[1]));
+    }
+
+    private static async SingleUseOperation<int> Increment(SingleUseOperation<int> input) => await input + 1;
+
+    private static void Race(int count)
+    {
+        if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count));
+        using var start = new AutoResetEvent(false);
+        using var finish = new AutoResetEvent(false);
+        SingleUseSource<int> source = default;
+        bool completed = false;
+        var worker = new Thread(() =>
+        {
+            for (int i = 0; i < count; i++)
+            {
+                start.WaitOne();
+                var producer = source;
+                completed = producer.TrySetResult(i);
+                if (producer.TrySetResult(-1)) throw new InvalidOperationException("Duplicate completion.");
+                finish.Set();
+            }
+        }) { IsBackground = true };
+        worker.Start();
+        int canceled = 0;
+        for (int i = 0; i < count; i++)
+        {
+            source = SingleUseSource<int>.Rent();
+            start.Set();
+            var result = Increment(source.Operation);
+            bool won = (i & 1) != 0 && source.TrySetCanceled();
+            if (!finish.WaitOne(5000) || completed == won)
+                throw new InvalidOperationException("Expected exactly one winner.");
+            if (!SpinWait.SpinUntil(() => result.IsCompleted, 5000)) throw new TimeoutException();
+            try
+            {
+                if (result.GetAwaiter().GetResult() != i + 1 || won)
+                    throw new InvalidOperationException("Unexpected result.");
+            }
+            catch (OperationCanceledException) when (won) { canceled++; }
+            if (source.TrySetCanceled()) throw new InvalidOperationException("Stale producer.");
+        }
+        worker.Join();
+        Console.WriteLine($"success={count - canceled} canceled={canceled} total={count}");
+    }
 }
 #endif
