@@ -113,8 +113,9 @@ Unity Development Player 将 [GameOperationProbe.cs](../Tools~/Core/GameOperatio
 | .NET 8 Release，macOS ARM64 | 100,000,000 | 536 B | 0 B |
 | Unity 6000.6.5f1 macOS Mono Development Player | 100,000 | 1 次 | 0 次 |
 | Unity 6000.6.5f1 iOS ARM64 IL2CPP Development Player，iPhone X，iOS 16.7.16 | 100,000 | 1 次 | 0 次 |
+| Unity 6000.6.5f1 Android ARM64 IL2CPP Development Player，Xiaomi 2201123C，Android 15 | 100,000 | 1 次 | 0 次 |
 
-iOS 和 macOS 上，共享完成源加一次挂起恢复仍为 2 次分配。以上指标限预热后的单消费者成功路径和已完成组，不包含取消异常、网络 IO、第三方等待者、池增长或 Unity 整帧。实际 PlayerLoop 时序另由 `FrameworkBootstrapTests.TimerComponent_ResumesOnTheRequestedPlayerLoopFrame` 验证。
+Android、iOS 和 macOS 上，共享完成源加一次挂起恢复仍为 2 次分配。以上指标限预热后的单消费者成功路径和已完成组，不包含取消异常、网络 IO、第三方等待者、池增长或 Unity 整帧。实际 PlayerLoop 时序另由 `FrameworkBootstrapTests.TimerComponent_ResumesOnTheRequestedPlayerLoopFrame` 验证。
 
 ## 共享操作复测
 
@@ -140,14 +141,14 @@ macOS ARM64、.NET 8 Release，同一个手动完成的加载器，预热 64 次
 
 单消费者 LoadAssetOnceAsync 使用同一装载器，带或不带可取消令牌均为 464 B，与直接使用作用域句柄相同。共享路径带令牌从此前的 720 B 降到 536 B。
 
-Unity 6000.6.5f1 macOS Mono 与 iOS IL2CPP Development Player 使用 UnityAllocationProbe，每次刻意分配的正向对照为 1 次。同步成功及同步 async 均为 0 次。完成源加一次挂起恢复为 2 次。资源作用域句柄、异步加载、加外层 await 分别为 7、8、9 次。LoadAssetOnceAsync 为 7 次。传入可取消令牌后，单消费者和共享加载分别为 12、13 次。Unity 指标是分配次数，不能换算成 .NET 字节。取消注册、共享结果、后台委托、计时器、异常和业务回调仍可能分配。
+Unity 6000.6.5f1 macOS Mono、Android 与 iOS IL2CPP Development Player 使用 UnityAllocationProbe，每次刻意分配的正向对照为 1 次。同步成功及同步 async 均为 0 次。完成源加一次挂起恢复为 2 次。资源作用域句柄、异步加载、加外层 await 分别为 7、8、9 次。LoadAssetOnceAsync 为 7 次。传入可取消令牌后，单消费者和共享加载分别为 12、13 次。Unity 指标是分配次数，不能换算成 .NET 字节。取消注册、共享结果、后台委托、计时器、异常和业务回调仍可能分配。
 
 ## 验收记录
 
 - 默认 EditMode 3,806 通过，10 跳过。启用 EJOY_UNSAFE_STRING 后 3,812 通过，4 跳过。显式运行资源包、内容发布及本机回环测试共 10 项通过。按完整测试名称去重，只有 Windows 文件锁测试未在 macOS 覆盖。
-- PlayMode 44 项通过。独立 SQLite 服务与 Unity SDK 联调 1 项通过。六组 .NET 测试 997 项通过，服务端集成测试 45 项通过。12 个 Runtime 程序集的标准 Task 类型引用检查通过。
+- PlayMode 44 项通过。独立 SQLite 服务与 Unity SDK 联调 1 项通过。六组 .NET 测试在 macOS 上共 1,050 项通过，跳过 1 项 Windows 文件锁用例，服务端集成测试 45 项通过。12 个 Runtime 程序集的标准 Task 类型引用检查通过。
 - P0 版本预热后运行 5 亿轮，分配 0 B。最终版本另外运行 1 亿轮，分配 0 B，未增加池对象或占用计时器。最终 50 万轮跨线程测试完成 250,025 次，取消 249,975 次，没有重复完成或迟到写入成功。
 - 旧版 ITimerManager 通过回调实现编译和运行测试。资源作用域、组队、匹配与 SDK 的迁移通过框架内测试验证。下游项目没有切换依赖。
-- Android ARM64 IL2CPP 已重新构建。前一版的真机数据不计入本版验收。当前设备拒绝安装，保留真机复测门槛。
+- Android 真机复测使用候选版最终 APK。每轮均值 16.527 微秒，结束时活动计时器为 0。启动阶段记录了 Play Asset Delivery 的 AssetPackManager 类缺失提示，探针未使用该模块。已核对正向对照、计量结果与末项 HTTP 桥接输出，测试后已卸载探针。
 
 常规开发仍使用 main。合并需另行评审当时的主线差异、消费项目兼容性与平台实测结果。
