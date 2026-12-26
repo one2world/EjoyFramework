@@ -302,6 +302,60 @@ namespace EjoyFramework.Tests
 
 #if !UNITY_5_3_OR_NEWER
         [Test]
+        public void SharedResultSurvivesDeferredAndMixedSuspensions()
+        {
+            var first = new OperationSource<int>(deferContinuations: true);
+            var middle = SingleUseSource<int>.Rent();
+            var last = new OperationSource<bool>();
+            var ready = new OperationSource<bool>();
+            var previous = SynchronizationContext.Current;
+            var local = new AsyncLocal<int> { Value = 3 };
+            async GameOperation<int> Combine()
+            {
+                local.Value = 5;
+                int value = await first.Operation.ConfigureAwait(false);
+                ready.SetResult(true);
+                value += await middle.Operation;
+                await ((GameOperation)last.Operation).ConfigureAwait(false);
+                return value + local.Value;
+            }
+
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+                var result = Combine();
+                first.SetResult(7);
+                Assert.IsTrue(SpinWait.SpinUntil(() => ready.Operation.IsCompleted, 5000));
+                Assert.IsTrue(middle.TrySetResult(11));
+                last.SetResult(true);
+                Assert.IsTrue(SpinWait.SpinUntil(() => result.IsCompleted, 5000));
+                Assert.AreEqual(23, result.Result);
+                Assert.AreEqual(23, result.Result);
+                Assert.AreEqual(3, local.Value);
+            }
+            finally
+            {
+                local.Value = 0;
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+        }
+
+        [Test]
+        public void SharedContinuationSurvivesOverflowAndMultipleObservers()
+        {
+            var first = new OperationSource<int>();
+            var tail = first.Operation;
+            for (int i = 0; i < 512; i++)
+                tail = Sum(tail, GameOperation.FromResult(1));
+            int observed = 0;
+            tail.GetAwaiter().OnCompleted(() => observed++);
+            var final = Sum(tail, tail);
+            first.SetResult(1);
+            Assert.AreEqual(1, observed);
+            Assert.AreEqual(1026, final.Result);
+        }
+
+        [Test]
         public void SuppressedCaptureDoesNotLeakContinuationChangesToProducer()
         {
             var local = new AsyncLocal<string> { Value = "caller" };
@@ -473,7 +527,7 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
-        public void SharedSuspensionReturnsRunnerBeforeNestedResumeAndDoesNotRetainResult()
+        public void NestedSharedSuspensionDoesNotOverwriteCompletedResult()
         {
             var pending = new OperationSource<int>();
             var outer = Sum(pending.Operation, GameOperation.FromResult(1));

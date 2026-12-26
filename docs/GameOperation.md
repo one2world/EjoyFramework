@@ -43,7 +43,7 @@ static async GameOperation<T> LoadAsync<T>(ResourceScope scope, string name,
 ## 所有权与线程
 
 - 同步成功结果直接保存在结构体。default 表示已完成并返回默认值。要表达尚无操作，使用可空类型。避免把结构体转换为 object、接口或通过引用相等判断共享操作。
-- 首次挂起时创建共享结果。框架内部等待者通过 ReferencePool 租用状态机载体。恢复前先取出状态再归还载体，允许同步重入和接续挂起。共享结果不归池，支持多个等待者以及完成后重复读取。
+- 首次挂起时创建共享结果。独立 .NET 首次等待共享操作时将挂起状态保存在结果对象内。Unity 和独占路径通过 ReferencePool 租用状态机载体。恢复前先取出状态并清空存储，允许同步重入和接续挂起。共享结果不归池，支持多个等待者以及完成后重复读取。
 - OperationSource 只完成一次。并发完成使用 TrySetResult、TrySetCanceled 或 TrySetException。等待者收到原始异常。读取未完成的 Result 会立即抛出 InvalidOperationException。取消保留令牌，正常取消在取结果时创建异常。
 - GameOperation 默认捕获当前 SynchronizationContext。ConfigureAwait(false) 允许在完成线程继续执行。没有上下文时不能假定回到 Unity 主线程。不要依赖 AsyncLocal 隐式传播业务身份。明确传递操作上下文和取消令牌。
 - 不需要等待的 void 边界可以调用 Forget()，它记录未处理的非取消异常。可靠释放、提交、退出流程应显式 await。
@@ -101,7 +101,7 @@ static async SingleUseOperation<int> ReadLater(
 - 一个操作只消费一次。GetAwaiter 会占用消费权，GetResult 在成功、失败和取消时都归还池槽。只查询状态时读取操作本身的 IsCompleted。不要丢弃单消费者操作。如果需要多个等待者，首次使用前调用一次 Preserve，之后共享返回的 GameOperation。
 - 创建回调或启动请求时若同步抛出异常，生产者在尚未交付操作时调用 TryAbandon 归还池槽。交付后应确保每条终止路径都完成操作。不要把池化操作用作长期缓存。
 - 帧等待至少经过一次 Timer 更新。帧内重入创建的等待从后续更新起计数。令牌取消由计时器的下一次更新处理，清空计时器和关闭模块也会取消未完成的等待。自定义 ITimerManager 可继续仅实现原有回调方法。需要帧等待时同时实现 IFrameWaitScheduler，保证移除和关闭时结束所有等待。只支持回调的实现调用扩展方法会立即抛出 NotSupportedException，不会遗留等待。
-- 框架内部的 awaiter 复用状态机载体。外部 awaiter 使用独立的一次性回调，防止重复通知误唤醒其他操作。同步嵌套调用达到 32 层时在当前线程排队，外层返回前继续派发。关闭调度上下文前应先取消并排空所属操作。上下文拒绝派发时记录错误，其他等待者继续收到通知。
+- 独占操作的框架内部 awaiter 复用状态机载体。外部 awaiter 使用独立的一次性回调，防止重复通知误唤醒其他操作。同步嵌套调用达到 32 层时在当前线程排队，外层返回前继续派发。关闭调度上下文前应先取消并排空所属操作。上下文拒绝派发时记录错误，其他等待者继续收到通知。
 - 匹配和在线会话只在内部 HTTP 等待使用单消费者。公开结果继续支持共享。WhenAll 复用 BufferPool 保存已启动的操作，按有效长度读取，在完成后归还快照。
 
 ## 资源与组合等待

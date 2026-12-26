@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reduced .NET state-machine entry and resume costs while preserving ambient state. Short internal completion and async pool transitions now share a contention-aware gate. Added cross-thread context and concurrent pool trimming tests, plus a three-revision benchmark with AsyncLocal coverage.
 
 - Cached the first idle asynchronous rental within its existing pool and added paired .NET performance checks against main for ten workloads.
+- Resume shared .NET operations directly through their result, while keeping Unity and single-consumer runners pooled.
 
 ## [Unreleased]
 

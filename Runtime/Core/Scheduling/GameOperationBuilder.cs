@@ -220,6 +220,59 @@ namespace EjoyFramework.Core.Scheduling
         internal static readonly bool Trusted = typeof(IOperationAwaiter).IsAssignableFrom(typeof(TAwaiter));
     }
 
+#if !UNITY_5_3_OR_NEWER
+    internal interface ISharedAwaiter
+    {
+        void Subscribe(ISharedContinuation next);
+    }
+
+    internal interface ISharedContinuation : IDispatchFailure
+    {
+        void Resume();
+    }
+
+    // A shared result already has a unique lifetime. Keep its suspended machine
+    // with that result, without a delegate allocation or another trip to the pool.
+    internal sealed class SharedOperation<T, TMachine> : OperationSource<T>, ISharedContinuation
+        where TMachine : IAsyncStateMachine
+    {
+        private static readonly ContextCallback s_Run = state => ((SharedOperation<T, TMachine>)state).Run();
+        private TMachine m_Machine;
+        private ExecutionContext m_Context;
+
+        internal void Suspend(ref TMachine machine)
+        {
+            m_Machine = machine;
+            m_Context = ExecutionContext.Capture();
+        }
+
+        public void Resume()
+        {
+            if (m_Context == null) Run();
+            else ExecutionContext.Run(m_Context, s_Run, this);
+        }
+
+        private void Run()
+        {
+            // Clear before MoveNext: a nested suspension can publish new state
+            // immediately, including from another completion thread.
+            var machine = m_Machine;
+            bool suppressed = m_Context == null;
+            m_Machine = default;
+            m_Context = null;
+            if (suppressed) OperationExecution<TMachine>.Start(ref machine);
+            else machine.MoveNext();
+        }
+
+        void IDispatchFailure.Reject(Exception error)
+        {
+            m_Machine = default;
+            m_Context = null;
+            TrySetException(error);
+        }
+    }
+#endif
+
     public struct GameOperationBuilder<T>
     {
         private OperationSource<T> m_Source;
@@ -248,6 +301,20 @@ namespace EjoyFramework.Core.Scheduling
         public void AwaitUnsafeOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
             where TAwaiter : ICriticalNotifyCompletion where TMachine : IAsyncStateMachine
         {
+#if !UNITY_5_3_OR_NEWER
+            if (awaiter is ISharedAwaiter)
+            {
+                if (m_Source == null) m_Source = new SharedOperation<T, TMachine>();
+                if (m_Source is SharedOperation<T, TMachine> source)
+                {
+                    source.Suspend(ref machine);
+                    // Keep the constrained value at the call site so the JIT can
+                    // eliminate boxing. Passing it through an interface local boxes it.
+                    ((ISharedAwaiter)(object)awaiter).Subscribe(source);
+                    return;
+                }
+            }
+#endif
             m_Source ??= new OperationSource<T>();
             OperationRunner<TMachine>.AwaitUnsafe(ref awaiter, ref machine, m_Source);
         }

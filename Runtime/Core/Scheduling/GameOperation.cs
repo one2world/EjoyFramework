@@ -27,6 +27,9 @@ namespace EjoyFramework.Core.Scheduling
         public Awaiter ConfigureAwait(bool captureContext) => new Awaiter(this, captureContext);
 
         public readonly struct Awaiter : IOperationAwaiter
+#if !UNITY_5_3_OR_NEWER
+            , ISharedAwaiter
+#endif
         {
             private readonly GameOperation<T> m_Operation;
             private readonly bool m_Capture;
@@ -40,6 +43,15 @@ namespace EjoyFramework.Core.Scheduling
             public Awaiter GetAwaiter() => this;
             public bool IsCompleted => m_Operation.IsCompleted;
             public T GetResult() => m_Operation.Result;
+#if !UNITY_5_3_OR_NEWER
+            void ISharedAwaiter.Subscribe(ISharedContinuation next) => Subscribe(next);
+            internal void Subscribe(ISharedContinuation next)
+            {
+                if (m_Operation.m_Source == null) { next.Resume(); return; }
+                var callback = new OperationContinuation(next, m_Capture);
+                if (!m_Operation.m_Source.TrySubscribe(callback)) callback.Invoke(true);
+            }
+#endif
             public void OnCompleted(Action continuation) => UnsafeOnCompleted(continuation);
             public void UnsafeOnCompleted(Action continuation)
             {
@@ -64,12 +76,18 @@ namespace EjoyFramework.Core.Scheduling
         public Awaiter ConfigureAwait(bool captureContext) => new Awaiter(m_Inner.ConfigureAwait(captureContext));
 
         public readonly struct Awaiter : IOperationAwaiter
+#if !UNITY_5_3_OR_NEWER
+            , ISharedAwaiter
+#endif
         {
             private readonly GameOperation<bool>.Awaiter m_Inner;
             internal Awaiter(GameOperation<bool>.Awaiter inner) => m_Inner = inner;
             public Awaiter GetAwaiter() => this;
             public bool IsCompleted => m_Inner.IsCompleted;
             public void GetResult() => m_Inner.GetResult();
+#if !UNITY_5_3_OR_NEWER
+            void ISharedAwaiter.Subscribe(ISharedContinuation next) => m_Inner.Subscribe(next);
+#endif
             public void OnCompleted(Action continuation) => m_Inner.OnCompleted(continuation);
             public void UnsafeOnCompleted(Action continuation) => m_Inner.UnsafeOnCompleted(continuation);
         }

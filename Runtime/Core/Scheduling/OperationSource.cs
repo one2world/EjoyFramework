@@ -7,6 +7,11 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
 using System.Threading;
+#if UNITY_5_3_OR_NEWER
+using ContinuationTarget = System.Action;
+#else
+using ContinuationTarget = System.Object;
+#endif
 
 namespace EjoyFramework.Core.Scheduling
 {
@@ -25,14 +30,21 @@ namespace EjoyFramework.Core.Scheduling
         private static readonly SendOrPostCallback s_Post = state => ((Posted)state).Deliver();
         private static readonly WaitCallback s_Run = InvokeOnTarget;
         [ThreadStatic] private static int s_Depth;
-        [ThreadStatic] private static Queue<Action> s_Overflow;
+        [ThreadStatic] private static Queue<ContinuationTarget> s_Overflow;
         private static readonly HashSet<Posted> s_Posted = new HashSet<Posted>();
         private static int s_Epoch;
         private readonly int m_Epoch;
         private readonly SynchronizationContext m_Context;
-        internal readonly Action Callback;
+        internal readonly ContinuationTarget Callback;
 
+#if !UNITY_5_3_OR_NEWER
+        internal OperationContinuation(Action callback, bool capture) : this((object)callback, capture) { }
+        internal OperationContinuation(ISharedContinuation callback, bool capture) : this((object)callback, capture) { }
+
+        private OperationContinuation(object callback, bool capture)
+#else
         internal OperationContinuation(Action callback, bool capture)
+#endif
         {
             Callback = callback ?? throw new ArgumentNullException(nameof(callback));
             m_Epoch = Volatile.Read(ref s_Epoch);
@@ -44,11 +56,11 @@ namespace EjoyFramework.Core.Scheduling
         // state machine, arbitrates delivery versus rejection.
         private sealed class Posted
         {
-            private Action m_Callback;
+            private ContinuationTarget m_Callback;
             private IRejectedRental m_Rental;
             private readonly long m_Version;
 
-            internal Posted(Action callback, IRejectedRental rental, long version)
+            internal Posted(ContinuationTarget callback, IRejectedRental rental, long version)
             {
                 m_Callback = callback;
                 m_Rental = rental;
@@ -89,9 +101,14 @@ namespace EjoyFramework.Core.Scheduling
             foreach (var item in pending) item.Reject(new OperationCanceledException("Framework shut down."));
         }
 
-        private static void RejectCallback(Action callback, IRejectedRental rental, long version, Exception error)
+        private static void RejectCallback(ContinuationTarget callback, IRejectedRental rental, long version, Exception error)
         {
-            if (callback.Target is IDispatchFailure runner)
+#if UNITY_5_3_OR_NEWER
+            var target = callback.Target;
+#else
+            var target = callback is Action action ? action.Target : callback;
+#endif
+            if (target is IDispatchFailure runner)
             {
                 rental?.Retire(version);
                 runner.Reject(error);
@@ -139,10 +156,10 @@ namespace EjoyFramework.Core.Scheduling
         // Limit nested synchronous completions without switching threads or delaying a frame.
         private static void InvokeOnTarget(object state)
         {
-            var callback = (Action)state;
+            var callback = (ContinuationTarget)state;
             if (s_Depth >= 32)
             {
-                (s_Overflow ??= new Queue<Action>()).Enqueue(callback);
+                (s_Overflow ??= new Queue<ContinuationTarget>()).Enqueue(callback);
                 return;
             }
 
@@ -156,9 +173,17 @@ namespace EjoyFramework.Core.Scheduling
             finally { s_Depth--; }
         }
 
-        private static void Run(Action callback)
+        private static void Run(ContinuationTarget callback)
         {
-            try { callback(); }
+            try
+            {
+#if UNITY_5_3_OR_NEWER
+                callback();
+#else
+                if (callback is Action action) action();
+                else ((ISharedContinuation)callback).Resume();
+#endif
+            }
             catch (Exception error) { FrameworkLog.Error("Operation continuation failed: {0}", error); }
         }
     }
