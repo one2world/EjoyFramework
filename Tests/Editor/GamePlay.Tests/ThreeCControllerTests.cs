@@ -6,6 +6,16 @@ namespace EjoyFramework.GamePlay.Tests
     public sealed class ThreeCControllerTests
     {
         [Test]
+        public void PausedMotor_PreservesVelocityWithoutDisplacement()
+        {
+            var motor = new ThirdPersonMotor();
+            var moving = motor.Step(default, default, 0, 0.1f);
+            var paused = motor.Step(default, default, 0, 0);
+            Assert.AreEqual(moving.Velocity, paused.Velocity);
+            Assert.AreEqual(0f, paused.Displacement.Y);
+        }
+
+        [Test]
         public void Motor_UsesCameraRelativeForward()
         {
             var motor = new ThirdPersonMotor(walkSpeed: 4f, acceleration: 100f);

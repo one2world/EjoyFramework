@@ -7,6 +7,22 @@ namespace EjoyFramework.GamePlay.Tests.Combat
     public sealed class BallisticProjectileTests
     {
         private static LinearProjectileState Grenade()=>new LinearProjectileState{Key=new ProjectileKey(1,1,1,2),Start=Vector3.UnitY,End=Vector3.UnitY+Vector3.UnitX*200,Position=Vector3.UnitY,Velocity=new Vector3(2,-10,0),Speed=10,Radius=.2f,ProximityRadius=.2f,Ballistic=true,Gravity=18,Restitution=.4f,BounceMask=8,Mask=~0u,MaxAgeSeconds=.1f,ImpactRetentionSeconds=1};
+        [Test]
+        public void GravityOnlyAdvance_ConfirmsPrediction()
+        {
+            var replicas = new ProjectileReplicaSet(1);
+            var changes = new ProjectileReplicaTransition[3];
+            replicas.Reset(1, changes);
+            var launch = Flight(Vector3.UnitX * 10);
+            launch.Gravity = 10;
+            replicas.Predict(1, in launch, out _);
+            var current = launch;
+            current.LastTick = 2;
+            current.Velocity -= Vector3.UnitY * launch.Gravity * ((2 - launch.LastTick) / 60f);
+            replicas.Reconcile(1, 2, new[] { current }, changes);
+            Assert.AreEqual(ProjectileReplicaChange.Confirmed, changes[0].Change);
+        }
+
         [Test] public void EnvironmentBouncesThenFuseEmitsOneImpactAndRetainsIt()
         {
             var history=new HistoricalHitWorld(64,4);history.Reset(1);var world=new LinearProjectileWorld();world.Reset(1);var grenade=Grenade();world.Spawn(in grenade);var events=new ProjectileImpact[128];var states=new LinearProjectileState[128];int impacts=0;bool bounced=false;

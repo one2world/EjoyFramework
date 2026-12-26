@@ -388,7 +388,7 @@ namespace EjoyFramework.Core.Unity
                             if (manifestRequired)
                             {
                                 error = "AssetBundle manifest missing at '" + chosen + "'. " +
-                                        "Run EjoyFramework.Core > Build > Build AssetBundles (or Build All) before starting a player build.";
+                                        "Build content via EjoyFramework > Core > Resource > AssetBundle Builder before starting a player build.";
                             }
                             return;
                         }
@@ -399,7 +399,7 @@ namespace EjoyFramework.Core.Unity
                         {
                             error = "AssetBundle manifest at '" + chosen + "' is EMPTY (0 bundles). " +
                                     "The shipped build either skipped the AB step or wrote an unserializable manifest. " +
-                                    "Run EjoyFramework.Core > Build > Build AssetBundles (or Build All), then rebuild the player.";
+                                    "Build content via EjoyFramework > Core > Resource > AssetBundle Builder, then rebuild the player.";
                         }
                     });
                 }

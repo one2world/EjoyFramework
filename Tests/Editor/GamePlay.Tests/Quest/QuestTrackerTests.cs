@@ -29,6 +29,20 @@ namespace EjoyFramework.GamePlay.Tests.Quest
         }
 
         [Test]
+        public void AutoActivate_PreservesClaimInsideAvailableCallback()
+        {
+            var tracker = new QuestTracker();
+            tracker.OnQuestAvailable += (sender, state) =>
+            {
+                sender.Activate("q");
+                sender.ReportProgress("kill", "goblin");
+                Assert.IsTrue(sender.Claim("q"));
+            };
+            var quest = tracker.Define(KillGoblins("q", 1, true));
+            Assert.AreEqual(QuestStatus.Claimed, quest.Status);
+        }
+
+        [Test]
         public void Define_NoPrerequisites_BecomesAvailable()
         {
             QuestTracker tracker = new QuestTracker();

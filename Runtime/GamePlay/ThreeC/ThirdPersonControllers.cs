@@ -52,7 +52,7 @@ namespace EjoyFramework.GamePlay.ThreeC
             float deltaSeconds)
         {
             if (deltaSeconds <= 0f)
-                return new CharacterMotorStep(in m_Velocity, in m_Velocity, m_FacingYaw);
+                return new CharacterMotorStep(in m_Velocity, default, m_FacingYaw);
 
             float inputX = control.MoveX;
             float inputY = control.MoveY;

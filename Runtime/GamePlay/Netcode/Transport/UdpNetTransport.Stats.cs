@@ -38,7 +38,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
         private sealed class PeerTelemetry
         {
-            private const int ProbeRingSize = 8;
+            private const int ProbeRingSize = 32;
             private const int BucketCount = 10;
             private const double BucketDurationSeconds = 0.1;
 
@@ -68,6 +68,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             private long m_TotalPacketsIn;
             private long m_TotalPacketsOut;
 
+            public bool HasSentPing => m_PingSequence != 0;
             public int RttSampleCount => m_RttSampleCount;
 
             public void Reset(double now)

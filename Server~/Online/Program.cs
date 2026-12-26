@@ -38,12 +38,13 @@ builder.Services.AddRateLimiter(options =>
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 256, Window = TimeSpan.FromSeconds(1) }));
 });
 var relay = new MatchRelay(store, identities);
-var datagrams = new DatagramRelay(relay, config);
-builder.Services.AddHostedService(_ => datagrams);
+builder.Services.AddSingleton(sp => new DatagramRelay(relay, config, sp.GetRequiredService<ILogger<DatagramRelay>>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DatagramRelay>());
 using var userLimits = PartitionedRateLimiter.Create<Identity, string>(identity =>
     RateLimitPartition.GetFixedWindowLimiter(identity.Id, _ =>
         new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromSeconds(1) }));
 var app = builder.Build();
+var datagrams = app.Services.GetRequiredService<DatagramRelay>();
 var metrics = new RequestMetrics();
 app.Use(metrics.Measure);
 app.UseRateLimiter();

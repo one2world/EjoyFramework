@@ -6,6 +6,7 @@
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEditor;
 using EjoyFramework.Core.Unity.Editor.AssetPipeline;
 
 namespace EjoyFramework.Tests
@@ -29,19 +30,27 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
-        public void RunAll_OnUiTextures_ProducesConsistentReport()
+        public void RunAll_ScansKnownAsset()
         {
-            var cfg = ScriptableObject.CreateInstance<AssetCheckConfig>();
-            cfg.IncludeDirectories = new List<string> { "Assets/GameMain/UI/Textures" };
-            cfg.DetectOrphans = false;          // 跳过全工程反向索引，保证测试快
-            cfg.DetectDuplicates = false;       // 跳过逐文件 hash，保证测试快
-
-            AssetCheckReport report = AssetChecker.RunAll(cfg);
-
-            Assert.IsNotNull(report);
-            Assert.GreaterOrEqual(report.ScannedAssetCount, 0);
-            // 计数一致性：三档之和 == 问题总数
-            Assert.AreEqual(report.Issues.Count, report.ErrorCount + report.WarningCount + report.InfoCount);
+            string folder = "AssetCheck_" + System.Guid.NewGuid().ToString("N");
+            string path = "Assets/" + folder;
+            var config = ScriptableObject.CreateInstance<AssetCheckConfig>();
+            AssetDatabase.CreateFolder("Assets", folder);
+            try
+            {
+                var texture = new Texture2D(4, 4);
+                AssetDatabase.CreateAsset(texture, path + "/Sample.asset");
+                config.IncludeDirectories = new List<string> { path };
+                config.DetectOrphans = config.DetectDuplicates = false;
+                var report = AssetChecker.RunAll(config);
+                Assert.Greater(report.ScannedAssetCount, 0);
+                Assert.AreEqual(report.Issues.Count, report.ErrorCount + report.WarningCount + report.InfoCount);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(path);
+                Object.DestroyImmediate(config);
+            }
         }
     }
 }

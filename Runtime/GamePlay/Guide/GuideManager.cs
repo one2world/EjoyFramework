@@ -335,7 +335,9 @@ namespace EjoyFramework.GamePlay.Guide
             GuideFlow flow = m_ActiveFlow;
             GuideStep completedStep = flow.Steps[m_ActiveStepIndex];
 
+            int index = m_ActiveStepIndex;
             OnStepCompleted?.Invoke(this, flow, completedStep);
+            if (m_ActiveFlow != flow || m_ActiveStepIndex != index) return;
 
             int nextIndex = m_ActiveStepIndex + 1;
             if (nextIndex < flow.Steps.Count)

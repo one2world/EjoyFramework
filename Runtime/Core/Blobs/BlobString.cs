@@ -75,6 +75,7 @@ namespace EjoyFramework.Core.Blobs
         /// <summary>
         /// UTF-8 原始字节的只读视图。适合直接做字节级比较或喂给已支持 UTF-8 的下游，完全零分配。
         /// </summary>
+        /// <remarks>Borrowed until the owner is released. Keep the owning blob alive through the last byte access.</remarks>
         public ReadOnlySpan<byte> Utf8Bytes
         {
             get
@@ -102,7 +103,9 @@ namespace EjoyFramework.Core.Blobs
                     return 0;
                 }
 
-                return Encoding.UTF8.GetCharCount(bytes);
+                var result = Encoding.UTF8.GetCharCount(bytes);
+                GC.KeepAlive(m_Blob);
+                return result;
             }
         }
 
@@ -125,7 +128,9 @@ namespace EjoyFramework.Core.Blobs
                 throw new FrameworkException(Utility.Text.Format("BlobStringHandle.GetChars：目标缓冲过小，需要 {0} 个 char，实际 {1}。", required, destination.Length));
             }
 
-            return Encoding.UTF8.GetChars(bytes, destination);
+            var result = Encoding.UTF8.GetChars(bytes, destination);
+            GC.KeepAlive(m_Blob);
+            return result;
         }
 
         /// <summary>
@@ -151,6 +156,13 @@ namespace EjoyFramework.Core.Blobs
                 return value.Length == 0;
             }
 
+            bool equal = ContentEquals(bytes, value);
+            GC.KeepAlive(m_Blob);
+            return equal;
+        }
+
+        private static bool ContentEquals(ReadOnlySpan<byte> bytes, string value)
+        {
             int byteIndex = 0;
             int charIndex = 0;
             while (byteIndex < bytes.Length)
@@ -256,7 +268,9 @@ namespace EjoyFramework.Core.Blobs
                 return string.Empty;
             }
 
-            return Encoding.UTF8.GetString(bytes);
+            var result = Encoding.UTF8.GetString(bytes);
+            GC.KeepAlive(m_Blob);
+            return result;
         }
 
         /// <summary>

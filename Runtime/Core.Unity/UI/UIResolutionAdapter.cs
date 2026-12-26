@@ -19,13 +19,14 @@ namespace EjoyFramework.Core.Unity
         private void Awake()
         {
             m_Manager = Framework.GetModule<IViewportManager>();
+            if (m_Manager.HasValue) return;
             m_Helper = new UnityViewportHelper();
             m_Manager.SetHelper(m_Helper);
         }
 
         public void Refresh()
         {
-            m_Helper.Invalidate();
+            m_Helper?.Invalidate();
             m_Manager.Refresh();
         }
     }

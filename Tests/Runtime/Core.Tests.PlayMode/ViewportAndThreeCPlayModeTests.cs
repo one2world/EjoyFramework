@@ -12,6 +12,41 @@ namespace EjoyFramework.Tests.PlayMode
 {
     public sealed class ViewportAndThreeCPlayModeTests
     {
+        [TearDown]
+        public void ReleaseViewport() => Framework.Shutdown();
+
+        [Test]
+        public void StationaryRider_ReportsOnlyInheritedPlatformMotion()
+        {
+            var go = new GameObject("StationaryRider", typeof(CharacterController));
+            try
+            {
+                var stepper = new CharacterControllerStepper(go.GetComponent<CharacterController>());
+                var step = stepper.MoveWithPlatform(Vector3.zero, Vector3.zero, Vector3.right, 0.1f);
+                Assert.That(step.PlatformDisplacement.x, Is.EqualTo(1f).Within(0.001f));
+                Assert.That(step.Velocity.sqrMagnitude, Is.LessThan(0.00001f));
+            }
+            finally { Object.DestroyImmediate(go); }
+        }
+
+        [Test]
+        public void DuplicateViewportAdapters_ShareConfiguredManager()
+        {
+            var first = new GameObject("Viewport A");
+            var second = new GameObject("Viewport B");
+            try
+            {
+                first.AddComponent<UIResolutionAdapter>();
+                second.AddComponent<UIResolutionAdapter>().Refresh();
+                Assert.IsTrue(Framework.GetModule<IViewportManager>().HasValue);
+            }
+            finally
+            {
+                Object.DestroyImmediate(first);
+                Object.DestroyImmediate(second);
+            }
+        }
+
         [Test]
         public void ViewportRegion_AppliesSyntheticAsymmetricSafeArea()
         {

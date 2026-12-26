@@ -1,74 +1,15 @@
-# Build Pipeline
+# Building and testing Framework
 
-End-to-end game build for projects using **EjoyFramework**. This document is the canonical reference; any project using the framework (ChentangGuard, future projects, …) follows the same flow.
+## Build content
 
-## Why a framework-level pipeline
-
-EjoyFramework's runtime asset system uses one of two backends:
-
-| Mode | Where it works | Requires |
-|---|---|---|
-| `EditorSimulation` (default) | Editor only | Nothing extra — reads via AssetDatabase |
-| `AssetBundle` | Editor & player builds | **`manifest.json` + bundle files** in `StreamingAssets/AssetBundles/<platform>/` |
-
-When you make a player build, `EditorSimulation` automatically falls back to `AssetBundle`. The runtime then fails immediately if the manifest is missing — that's the symptom:
-
-> `AssetBundle manifest missing at 'Assets/StreamingAssets/AssetBundles/StandaloneWindows64/manifest.json'. Run EjoyFramework > Build > Build AssetBundles (or Build All) before starting a player build.`
-
-The framework now provides a complete pipeline (`FrameworkBuildPipeline`) so every project using EjoyFramework gets a working build flow without writing its own build script.
-
-## One-time setup
-
-1. Run **`EjoyFramework > Build > Open Build Settings`** — this creates `Assets/Editor/EjoyBuildSettings.asset` on first run.
-2. In the Inspector for that asset, set:
-   - **AssetBundleConfig** — drag in an `AssetBundleBuildConfig` (Create → EjoyFramework → AssetBundle Build Config). The default config compresses with LZ4 and copies the output to StreamingAssets.
-   - **PlayerOutputDirectory** — defaults to `Build/`; subfolders per platform are added automatically.
-   - **PlayerOutputName** — supports `${productName}` and `${platform}` placeholders.
-   - **Scenes** — leave empty to fall back to File → Build Settings's enabled scenes; fill in explicit paths to override.
-
-Commit the `.asset` so teammates and CI share the same configuration.
-
-## Building
-
-| Menu | What it does |
-|---|---|
-| `EjoyFramework/Build/Build AssetBundles` | AB only for the current active build target. Manifest lands in `Assets/StreamingAssets/AssetBundles/<platform>/`. |
-| `EjoyFramework/Build/Build Player` | Player only. Errors out clearly if AB hasn't been built first (no silent fallback to a broken state). |
-| `EjoyFramework/Build/Build All` | AB → Player chained. The typical "ship it" button. |
-| `EjoyFramework/Build/Clean StreamingAssets Bundles` | Wipes the StreamingAssets bundle directory. Useful before switching platforms or to validate a clean build. |
-| `EjoyFramework/Build/Open Build Settings` | Selects the singleton config in the Inspector. |
-
-## CI / batch mode
-
-`FrameworkBuildPipeline.BuildAllCi()` is the entry point for command-line builds:
-
-```bash
-Unity \
-  -batchmode -quit -nographics \
-  -projectPath "$(pwd)" \
-  -buildTarget StandaloneWindows64 \
-  -executeMethod EjoyFramework.Core.Unity.Editor.Build.FrameworkBuildPipeline.BuildAllCi
-```
-
-It runs AB + Player, exits with non-zero on any failure, and logs result + output path on success.
-
-For finer control, call the typed API directly from your own build script:
-
-```csharp
-var settings = EjoyBuildSettings.GetOrCreate();
-FrameworkBuildPipeline.BuildAssetBundles(settings, BuildTarget.StandaloneWindows64);
-BuildReport report = FrameworkBuildPipeline.BuildPlayer(settings, BuildTarget.StandaloneWindows64);
-```
-
-Or override the player output path for a one-off (e.g. CI artifact upload location):
-
-```csharp
-FrameworkBuildPipeline.BuildAll(BuildTarget.StandaloneWindows64, "artifacts/win-x64/MyGame.exe");
-```
+1. Create an asset using **Create → EjoyFramework → Core → AssetBundle Build Config**. Set the application version, input folders, output directory and rules. Use a dedicated output directory because a clean build removes the platform subdirectory.
+2. Open **EjoyFramework → Core → Resource → AssetBundle Builder**. Choose the configuration and the same target as the player. Enable `CopyToStreamingAssets` to ship a baseline.
+3. In a project-owned Editor build entry point, call `EjoyFramework.Core.Unity.Editor.Resource.AssetBundleBuilder.BuildAll(config, target)` before Unity's `BuildPipeline.BuildPlayer`. Check the returned manifest and the player build report.
+4. Generate MVVM accessors and other project bindings after changing their inputs. The generated module registrations contain static construction paths. Verify dynamically loaded game types in a stripped player. The package root linker descriptor alone does not prove that a particular build preserved a type.
 
 ## Runtime expectations
 
-After a successful build, `Assets/StreamingAssets/AssetBundles/<platform>/` contains:
+With baseline copying enabled, `Assets/StreamingAssets/AssetBundles/<platform>/` contains:
 
 ```
 manifest.json                  ← runtime entry point (always loaded first)
@@ -81,7 +22,7 @@ At startup, `ResourceComponent.InitializeAsync` looks for the manifest in this o
 1. `persistentDataPath/AssetBundles/<platform>/manifest.json` — for hot updates (PatchManager writes here)
 2. `streamingAssetsPath/AssetBundles/<platform>/manifest.json` — shipped baseline
 
-If neither exists when the effective mode is `AssetBundle`, the framework fails fast with the message shown at the top of this document.
+If neither exists when the effective mode is `AssetBundle`, the framework fails fast during initialization.
 
 ## Choosing the right ResourceMode
 
@@ -91,29 +32,29 @@ If neither exists when the effective mode is `AssetBundle`, the framework fails 
 | `AssetBundle` | Set this when you want to test the actual shipping data path inside the Editor (after running Build AssetBundles). Forces the runtime to read from StreamingAssets exactly as the player will. |
 | `Resources` | Reserved and unsupported. `ResourceComponent` rejects it during Awake and reports failure through `InitializeAsync`; it never selects an AssetBundle fallback. Use one of the supported modes above. |
 
-Set the mode on the **Resource** sub-component of `EjoyFramework.prefab`.
+Set the mode on the **Resource** sub-component of `EjoyFramework.Core.prefab`.
 
-## Common pitfalls
+## Regression runs
 
-**"AssetBundle manifest missing" on player launch.**
-You skipped the AB build. Either use `Build All`, or run `Build AssetBundles` before `Build Player`.
+Run from the package root using a licensed Unity editor with the target modules installed. Set `UNITY_EDITOR` to its executable. The test host references the working tree, so use an isolated checkout for CI.
 
-**Bundles built but player still fails to load.**
-Check that `AssetBundleBuildConfig.CopyToStreamingAssets = true` (the default). Without this the bundles stay in the project's `AssetBundles/` folder and don't enter the player.
+```sh
+pwsh -NoProfile -File Tools~/Repository/Test-Package.ps1
+pwsh -NoProfile -File Tools~/Repository/Test-Unity.ps1
+```
 
-**Switched platforms and player crashes loading bundles.**
-Per-platform bundles live in `StreamingAssets/AssetBundles/<platform>/`. Run `Clean StreamingAssets Bundles` then `Build All` after the switch.
+The Unity script runs EditMode, PlayMode and a separate explicit integration selection. It rejects failed, empty or missing reports. Logs and XML are under `Tests~/Unity/TestResults`. The EditMode performance fixture writes the TSV files in `TestResults/Benchmarks`. Compare release configuration, hardware, sample count and allocation units before drawing conclusions from timing differences.
 
-**CI build hangs.**
-Forgot `-quit`. Or the player build is opening a dialog (e.g. license prompt) — use `-batchmode -nographics`.
+The GitHub workflow runs standalone tests, PostgreSQL and SQLite integrations, UDP simulations and platform checks. ConfigBlob tests also run on Windows to cover exclusive file locks. The additional Unity job runs only on trusted main pushes when the repository variable `EJOY_UNITY_CI` equals `true`. Provide an isolated licensed runner with labels `self-hosted` and `unity`, PowerShell 7 and the `UNITY_EDITOR` environment variable. A skipped job provides no Unity evidence.
 
-**`EjoyBuildSettings.AssetBundleConfig is not assigned`.**
-Create one via `Create > EjoyFramework > AssetBundle Build Config`, drag it into the `AssetBundleConfig` field of `EjoyBuildSettings`, commit both assets.
+For extended coverage run the EditMode suite again with `EJOY_UNSAFE_STRING` defined in an isolated test project. Run `DownloadResponseTests` with loopback HTTP enabled only in that disposable host. Neither setting is needed by a consuming game. Do not add counts across these overlapping runs.
 
-## What got fixed (v1)
+## Runtime contracts
 
-- `ResourceComponent` previously checked `m_ResourceMode` (the Inspector field) when deciding whether the manifest was required. In a player build with `EditorSimulation` selected, the runtime fell back to `AssetBundleLoader` but the manifest-loading code still thought we were in EditorSimulation → passed `null` to the loader → fatal error with no actionable message.
-
-  Now `ResourceComponent` tracks the *effective* mode (post-fallback) and requires the manifest accordingly. The error message points to the exact menu item to run.
-
-- The framework now ships `FrameworkBuildPipeline` so every business project gets the same battle-tested build flow without writing one from scratch.
+- During shutdown a module may use dependencies whose shutdown has not completed. Creation and registration are closed until teardown finishes. Avoid caching references across sessions.
+- An asset handle owns its completion independently of other loads of the same name. Bulk cancellation detaches the batch first. Cancelled streaming loads release their contents without overwriting saved state.
+- Keep a blob owner alive through the final access to borrowed UTF-8 bytes. Never explicitly release a blob while a view is in use.
+- For ballistic prediction pass the simulation tick rate to `new ProjectileReplicaSet(capacity, tickRate)` when it differs from the 60 Hz default. The comparison accounts for gravity up to the authoritative tick.
+- The TCP transport limits active server connections to 256. Inbound reservations and outbound frames each have a 64 MiB global budget. One payload may contain at most 16 MiB. A saturated reliable writer disconnects its peer. `Send` copies the caller buffer and queues the write. Successful return does not acknowledge remote delivery.
+- UDP broadcast attempts each connected peer independently. Use `TrySend` per connection when the application must observe backpressure. Chat profile changes consume the member's message rate budget.
+- Each datagram relay link requires its own UDP endpoint. Bind a distinct socket per player on a dedicated server. A probe for another link on an occupied endpoint is discarded. Reopen a route after a failed authorization check.

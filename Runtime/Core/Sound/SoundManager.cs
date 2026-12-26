@@ -329,16 +329,22 @@ namespace EjoyFramework.Core.Sound
         private void StopAllLoadedSoundsInternal(float fadeOutSeconds, bool isShutdown)
         {
             // 取消所有在加载的句柄
-            foreach (var kv in m_LoadingSounds)
+            if (m_LoadingSounds.Count != 0)
             {
-                if (kv.Value.LoadHandle != null && !kv.Value.LoadHandle.IsDone)
+                // Cancel may complete inline. Detach the whole batch before notifying any observer.
+                using (ListPool<LoadingSoundInfo>.Get(out var pending))
                 {
-                    try { kv.Value.LoadHandle.Cancel(); }
-                    catch (Exception ex) { FrameworkLog.Error("Sound LoadHandle.Cancel threw: {0}", ex); }
+                    pending.AddRange(m_LoadingSounds.Values);
+                    m_LoadingSounds.Clear();
+                    foreach (var info in pending)
+                    {
+                        var handle = info.LoadHandle;
+                        try { if (handle != null && !handle.IsDone) handle.Cancel(); }
+                        catch (Exception ex) { FrameworkLog.Error("Sound LoadHandle.Cancel threw: {0}", ex); }
+                        if (info.Params != null) ReferencePool.Release(info.Params);
+                    }
                 }
-                if (kv.Value.Params != null) ReferencePool.Release(kv.Value.Params);
             }
-            m_LoadingSounds.Clear();
 
             if (m_SoundHelper != null)
             {

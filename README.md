@@ -156,19 +156,19 @@ construct directly. The `Battle` folder hosts both the module-driven `SkillSyste
 Framework provides **one drop-in prefab** that carries the full Framework + UI stack.
 
 ```
-1. Editor menu: EjoyFramework/Framework/Export Framework Prefab
-   → Generates Assets/GameMain/Framework/Prefabs/EjoyFramework.prefab
+1. Editor menu: EjoyFramework/Core/Framework/Export Framework Prefab
+   → Generates Assets/GameMain/Framework/Prefabs/EjoyFramework.Core.prefab
 
-2. Drag EjoyFramework.prefab into your startup scene. Done — no manual wiring.
+2. Drag EjoyFramework.Core.prefab into your startup scene. Done — no manual wiring.
 ```
 
 That's it. Business code accesses any manager — core OR GamePlay — via
 `Framework.GetModule<IXxxManager>()`, or core Unity components via the typed
 `GameEntry.UI / .Event / .Resource / ...` accessors.
 
-### EjoyFramework.prefab structure
+### EjoyFramework.Core.prefab structure
 
-Single prefab brings up all 19 module components (on the `BaseComponent` root) AND the complete UI stack:
+The exported production prefab combines the selected components with the UI hierarchy. Regenerate it after changing the composition.
 
 ```
 [EjoyFramework]                  BaseComponent (drives Framework.Update, DontDestroyOnLoad=true)
@@ -215,7 +215,7 @@ no manual wiring code.
 1. Author UI prefab. Name widgets with the convention `B_<Property>_<Widget>`:
    - `B_Title_Text`, `B_Avatar_Image`, `B_Play_Button`, `B_Volume_Slider`, `B_Music_Toggle`,
      `B_NameInput_Input`, `B_Loading_Visibility`, `B_FriendsList_List` etc.
-2. Menu `EjoyFramework/UI/Scaffold Form from Selected Prefab` → generates:
+2. Menu `EjoyFramework/Core/UI/Scaffold or Sync Form from Selected Prefab` → generates:
    - `<Form>.cs` (view, `MvvmView<TVM>` subclass)
    - `<Form>ViewModel.cs` (VM template with one example `BindableProperty`)
    - Auto-wires every `B_*_<Widget>` child with the matching binder MonoBehaviour pointing to the
@@ -230,7 +230,7 @@ no manual wiring code.
   + `BeginBatch()` for bulk updates
 - `RelayCommand` / `RelayCommand<T>` / `AsyncRelayCommand` — ICommand impls; AsyncRelayCommand
   auto-blocks reentry while running
-- `PropertyAccessor` — Expression-compiled getter/setter cache (10× faster than reflection)
+- `PropertyAccessor` — run `EjoyFramework/Core/CodeGen/Generate Mvvm Accessors` before building players and after changing bound properties.
 - `BindingPath` — nested path resolution (e.g. `"User.Profile.Name"`)
 - `IValueConverter` — pluggable value transformation
 
@@ -264,32 +264,26 @@ Useful for master/detail panels, reusable sub-prefabs, and selection-driven view
 
 | Menu | Function |
 |---|---|
-| `EjoyFramework/Framework/Create Framework in Scene` | Builds Framework hierarchy in current scene (no prefab) |
-| `EjoyFramework/Framework/Export Framework Prefab` | Saves EjoyFramework.prefab — **the default workflow** |
-| `EjoyFramework/Framework/Export Framework + Standalone UIRoot` | Advanced: also saves a standalone UIRoot.prefab for UI-only scenes (do **not** drop both into the same scene) |
-| `EjoyFramework/UI/Create UI Root in Scene` | Builds UI-only hierarchy in current scene (no prefab) |
-| `EjoyFramework/UI/Export UI Root Prefab` | Saves standalone UIRoot.prefab — UI-only authoring |
-| `EjoyFramework/UI/Auto-Wire Bindings on Selected Prefab` | Auto-generates B_* GameObject binding code for UIForm prefabs |
-| `EjoyFramework/UI/Add SafeAreaFitter to Selection` | Attaches notch/round-corner safe-area handler to a RectTransform |
+| `EjoyFramework/Core/Framework/Create Framework in Scene (Full Production)` | Builds Framework hierarchy in current scene (no prefab) |
+| `EjoyFramework/Core/Framework/Export Framework Prefab` | Saves EjoyFramework.Core.prefab — **the default workflow** |
+| `EjoyFramework/Core/Framework/Export Framework + Standalone UIRoot` | Advanced: also saves a standalone UIRoot.prefab for UI-only scenes (do **not** drop both into the same scene) |
+| `EjoyFramework/Core/UI/Create UI Root in Scene` | Builds UI-only hierarchy in current scene (no prefab) |
+| `EjoyFramework/Core/UI/Export UI Root Prefab` | Saves standalone UIRoot.prefab — UI-only authoring |
+| `EjoyFramework/Core/UI/Auto-Wire Bindings on Selected Prefab` | Auto-generates B_* GameObject binding code for UIForm prefabs |
+| `EjoyFramework/Core/UI/Add Viewport Region to Selection` | Attaches notch/round-corner safe-area handler to a RectTransform |
 
-## Editor Tools
+## Editor tools
 
 | Menu | Function |
 |---|---|
-| `EjoyFramework/Resource/AssetBundle Builder` | Build bundles per rules (PerDirectory/PerFile/SizeLimit/SingleBundle) |
-| `EjoyFramework/Config/Export from CSV` | Excel/CSV → DataRow .cs + .txt data table |
-| `EjoyFramework/UI/Generate UIFormId` | Auto-generate UIFormId enum from prefabs |
+| `EjoyFramework/Core/Resource/AssetBundle Builder` | Build content for the selected platform |
+| `EjoyFramework/Core/Config/Export ConfigBlob` | Export binary configuration |
+| `EjoyFramework/Core/UI/Generate UIFormId` | Generate form identifiers |
+| `EjoyFramework/Core/CodeGen/Generate All` | Run generators and refresh assets once |
 
 ## Testing
 
-| Assembly | Location | Count | Attributes |
-|---|---|---|---|
-| `EjoyFramework.Tests` (core EditMode) | `Tests/Editor/Core.Tests/` | 549 | 536 `[Test]` + 13 `[TestCase]` |
-| `EjoyFramework.GamePlay.Tests` (EditMode) | `Tests/Editor/GamePlay.Tests/` | 1253 | 1230 `[Test]` + 23 `[TestCase]` |
-| `EjoyFramework.Tests.PlayMode` (PlayMode) | `Tests/Runtime/Core.Tests.PlayMode/` | 15 | 15 `[UnityTest]` |
-
-- **Total**: 1817 test methods / cases
-- Run via Unity Test Runner window or `[MenuItem] Tests/Run Framework Tests`
+Use the package test host at `Tests~/Unity` for EditMode and PlayMode. See [build and verification](docs/Build.md) for commands, CI requirements and artifact boundaries. The standalone .NET suites share some test sources with Unity and include additional scenarios. Report results separately by runner.
 
 ## License
 

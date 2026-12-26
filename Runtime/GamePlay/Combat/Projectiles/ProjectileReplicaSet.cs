@@ -24,7 +24,28 @@ namespace EjoyFramework.GamePlay.Combat
         public int Count=>m_Count;
         public int VisibleCount { get {int count=0;for(int i=0;i<m_Count;i++)if(m_Items[i].Visible)count++;return count;} }
         public int TransitionCapacity=>m_Items.Length*3;
-        public ProjectileReplicaSet(int capacity=128){if(capacity<1||capacity>4096)throw new ArgumentOutOfRangeException();m_Items=new Entry[capacity];}
+        private readonly int m_TickRate;
+        public ProjectileReplicaSet(int capacity = 128) : this(capacity, 60) { }
+
+        public ProjectileReplicaSet(int capacity, int tickRate)
+        {
+            if (capacity < 1 || capacity > 4096) throw new ArgumentOutOfRangeException(nameof(capacity));
+            if (tickRate < 1 || tickRate > 1000) throw new ArgumentOutOfRangeException(nameof(tickRate));
+            m_TickRate = tickRate;
+            m_Items = new Entry[capacity];
+        }
+
+        private bool MatchesTrajectory(in LinearProjectileState launch, in LinearProjectileState current)
+        {
+            if (launch.Ballistic != current.Ballistic) return false;
+            if (!launch.Ballistic) return true;
+            if (launch.Gravity != current.Gravity || current.LastTick < launch.LastTick ||
+                current.BounceTick != launch.BounceTick) return false;
+            float elapsed = (current.LastTick - launch.LastTick) / (float)m_TickRate;
+            var expected = launch.Velocity - Vector3.UnitY * (launch.Gravity * elapsed);
+            return Vector3.DistanceSquared(expected, current.Velocity) <= 1e-8f;
+        }
+
         private void EnsureOwnerThread(){if(Environment.CurrentManagedThreadId!=m_OwnerThreadId)throw new InvalidOperationException("Owner thread required.");}
         private void Output(Span<ProjectileReplicaTransition> output){if(output.Length<TransitionCapacity)throw new ArgumentException("Complete transition budget required.");}
         public int Reset(ulong session,Span<ProjectileReplicaTransition> output)
@@ -72,7 +93,7 @@ namespace EjoyFramework.GamePlay.Combat
                 ref var entry=ref m_Items[index];
                 if(entry.Predicted)
                 {bool matches=Vector3.Distance(entry.State.Start,state.Start)<=positionTolerance&&Vector3.Distance(entry.State.End,state.End)<=positionTolerance&&
-                        entry.State.Ballistic==state.Ballistic&&(!state.Ballistic||(entry.State.Velocity==state.Velocity&&entry.State.Gravity==state.Gravity));
+                        MatchesTrajectory(in entry.State, in state);
                     output[count++]=new ProjectileReplicaTransition(matches?ProjectileReplicaChange.Confirmed:ProjectileReplicaChange.Corrected,in state);}
                 else if(!entry.Visible)output[count++]=new ProjectileReplicaTransition(ProjectileReplicaChange.Appeared,in state);
                 entry.State=state;entry.Predicted=false;entry.Visible=true;entry.Seen=true;

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Lifecycle, transport and tooling
+
+- Preserve saved cells on cancelled loads and release pending audio and entity requests once. Track concurrent data loads by handle.
+- Keep live dependencies available during shutdown. Respect callback ownership during FSM destruction, scheduled task replacement, RPC timeouts, quest activation, guide steps and effect expiry.
+- Correct paused movement, platform motion, ballistic confirmation, healing overflow, stale combat events and long time advances.
+- Bound TCP admission and queue memory, move writes off the caller thread and isolate reconnect sessions. Skip saturated UDP peers during broadcast. Rate-limit profile updates and isolate relay probes.
+- Validate tracked metadata and project inputs. Remove obsolete directory metadata, declare Unity module dependencies and avoid repeated code generation. See [verification and migration](docs/Build.md).
+
 ### Online sessions
 
 - Fixed Android Player compilation of LanDiscovery by declaring the built-in Android JNI dependency in the Unity package.

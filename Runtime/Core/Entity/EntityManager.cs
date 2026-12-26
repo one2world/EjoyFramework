@@ -342,11 +342,21 @@ namespace EjoyFramework.Core.Entity
         public void HideAllLoadingEntities()
         {
             Framework.EnsureMainThread(nameof(HideAllLoadingEntities));
-            foreach (var kv in m_LoadingEntities)
+            if (m_LoadingEntities.Count != 0)
             {
-                if (kv.Value.LoadHandle != null && !kv.Value.LoadHandle.IsDone) kv.Value.LoadHandle.Cancel();
+                // Cancel may complete inline. Detach the whole batch before notifying any observer.
+                using (ListPool<LoadingEntityInfo>.Get(out var pending))
+                {
+                    pending.AddRange(m_LoadingEntities.Values);
+                    m_LoadingEntities.Clear();
+                    foreach (var info in pending)
+                    {
+                        var handle = info.LoadHandle;
+                        try { if (handle != null && !handle.IsDone) handle.Cancel(); }
+                        catch (Exception ex) { FrameworkLog.Error("Entity LoadHandle.Cancel threw: {0}", ex); }
+                    }
+                }
             }
-            m_LoadingEntities.Clear();
         }
 
         // ===== 资源加载回调（handle.Completed） =====

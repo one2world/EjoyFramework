@@ -14,6 +14,15 @@ namespace EjoyFramework.Tests
         // ===== SecureInt =====
 
         [Test]
+        public void ReplayWindow_DoesNotRetreatAtMaximum()
+        {
+            var detector = new MessageReplayDetector(16);
+            Assert.IsTrue(detector.Accept(long.MaxValue));
+            Assert.IsTrue(detector.Accept(long.MaxValue - 10));
+            Assert.IsFalse(detector.Accept(long.MaxValue - 16));
+        }
+
+        [Test]
         public void SecureInt_RoundTrip()
         {
             SecureInt v = 12345;

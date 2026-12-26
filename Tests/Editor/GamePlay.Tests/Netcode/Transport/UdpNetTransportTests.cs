@@ -33,6 +33,27 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
         }
 
         [Test]
+        public void BootstrapPing_AcknowledgesDelayedFirstProbe()
+        {
+            var type = typeof(UdpNetTransport).GetNestedType("PeerTelemetry", System.Reflection.BindingFlags.NonPublic);
+            var telemetry = Activator.CreateInstance(type, true);
+            var begin = type.GetMethod("BeginPing");
+            var first = begin.Invoke(telemetry, new object[] { 0d, 0.02d });
+            for (int i = 1; i <= 10; i++) begin.Invoke(telemetry, new object[] { i * 0.02, 0.02d });
+            type.GetMethod("AcknowledgePing").Invoke(telemetry, new object[] { first, 0.21d });
+            Assert.AreEqual(1, type.GetProperty("RttSampleCount").GetValue(telemetry));
+        }
+
+        [Test]
+        public void Broadcast_BackpressureDoesNotAbortFanout()
+        {
+            var packet = new ArraySegment<byte>(new byte[16]);
+            for (int i = 0; i < 128 && server.TrySend(peer, packet); i++) { }
+            Assert.IsFalse(server.TrySend(peer, packet));
+            Assert.DoesNotThrow(() => server.Broadcast(packet));
+        }
+
+        [Test]
         public void UnorderedDeduplicatesWithinWindowAndIsIndependentOfSnapshots()
         {
             var received = new System.Collections.Generic.List<byte>();

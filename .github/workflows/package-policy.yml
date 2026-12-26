@@ -61,3 +61,18 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Verify prediction and replay
         run: dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj --configuration Release --filter "FullyQualifiedName~PredictionGroup|FullyQualifiedName~TickPredictionCoordinator|FullyQualifiedName~PredictedEventLedger"
+      - name: Verify ConfigBlob under Windows file locking
+        if: runner.os == 'Windows'
+        run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --filter "FullyQualifiedName~ConfigBlobTests"
+
+  unity-regression:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EJOY_UNITY_CI == 'true'
+    runs-on: [self-hosted, unity]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run Unity regression and benchmarks
+        shell: pwsh
+        run: ./Tools~/Repository/Test-Unity.ps1

@@ -20,7 +20,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
     /// 帧格式：<b>4 字节大端长度前缀 + 负载</b>。服务器在后台线程接受连接，每个连接有独立接收线程；
     /// 客户端有独立接收线程。所有“连接 / 断开 / 数据”事件都进入线程安全队列，<b>仅在 <see cref="Poll"/></b>
     /// 中于调用线程触发——绝不从后台线程触发事件。<see cref="Send"/> / <see cref="Broadcast"/> 线程安全
-    /// （按连接对发送加锁）。
+    /// （每个连接一个有界队列，串行后台发送；预算耗尽时断开慢连接）。
     /// </para>
     /// <para>
     /// 关闭语义：<see cref="Shutdown"/> / <see cref="Disconnect"/> / <see cref="StopServer"/> 通过“运行标记 + 关闭套接字”
@@ -66,9 +66,18 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
             // 发送锁：保证同一连接上的写入串行化，避免帧交错。
             public readonly object SendLock = new object();
+            public readonly Queue<byte[]> Outbound = new Queue<byte[]>();
+            public bool Writing;
+            public bool Closed;
+            public int PendingBytes;
         }
 
         private const int LengthPrefixSize = 4;
+        private const int MaxConnections = 256;
+        private const int MaxFramesPerConnection = 1024;
+        private const int FrameCharge = 64; // Account for the envelope even for an empty payload.
+        private long m_OutboundBytes;
+        private TcpClient m_Connecting;
 
         // 单条消息允许的最大负载（防御异常长度前缀，避免一次性分配过大内存）。
         private const int MaxMessageLength = 16 * 1024 * 1024;
@@ -79,8 +88,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
         private readonly ConcurrentQueue<QueuedEvent> m_EventQueue = new ConcurrentQueue<QueuedEvent>();
 
-        // 当前已入队但尚未被 Poll 消费的 Data 负载字节总量（仅统计 Data 的 payload 长度）。
-        // 入队前 Interlocked 累加并校验，出队（Poll）时 Interlocked 递减，保证跨线程一致。
+        // Includes frames being read. Ownership transfers to Poll only on successful enqueue.
         private long m_QueuedBytes;
 
         // 服务器侧：connectionId -> 连接。客户端侧仅用 m_ClientConnection。
@@ -229,7 +237,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             m_LastDisconnectReason = NetDisconnectReason.None;
 
             // 不在调用线程上做阻塞 connect：起一个一次性后台线程完成连接（镜像 AcceptLoop 的线程模型）。
-            Thread connectThread = new Thread(() => ConnectLoop(host, port))
+            var pending = new TcpClient();
+            lock (m_ConnectionsLock) m_Connecting = pending;
+            Thread connectThread = new Thread(() => ConnectLoop(pending, host, port))
             {
                 IsBackground = true,
                 Name = "TcpNetTransport.Connect",
@@ -238,59 +248,41 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         }
 
         // 一次性后台连接线程：阻塞地完成 TCP 连接；成功则入队 Connected 并启动接收线程，失败则入队 Disconnected 并复位角色。
-        private void ConnectLoop(string host, int port)
+        private void ConnectLoop(TcpClient client, string host, int port)
         {
-            TcpClient client;
             try
             {
-                client = new TcpClient();
                 client.NoDelay = true;
                 client.Connect(host, port);
+                var conn = new Connection { Client = client, Stream = client.GetStream() };
+                lock (m_ConnectionsLock)
+                {
+                    if (m_Connecting != client) return;
+                    m_Connecting = null;
+                    m_ClientConnection = conn;
+                    m_ClientState = NetConnectionState.Connected;
+                    m_EventQueue.Enqueue(new QueuedEvent(EventKind.Connected, 0, null));
+                    conn.ReceiveThread = new Thread(() => ReceiveLoop(conn, false))
+                    {
+                        IsBackground = true, Name = "TcpNetTransport.ClientReceive"
+                    };
+                    conn.ReceiveThread.Start();
+                }
             }
             catch (Exception ex)
             {
-                // 连接失败：复位（含清除客户端角色），并入队一次断开事件（connId 用 0，与客户端本地 connId 约定一致）。
-                // 套接字层失败（拒绝 / 超时 / 不可达）按约定归为 ConnectTimeout（目标不可达）；其余（参数、解析等）为 TransportError。
-                NetDisconnectReason reason = ex is SocketException
-                    ? NetDisconnectReason.ConnectTimeout
-                    : NetDisconnectReason.TransportError;
-                m_Running = false;
-                m_IsClient = false;
-                m_ClientState = NetConnectionState.Disconnected;
-                m_LastDisconnectReason = reason;
-                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null, reason));
-                return;
-            }
-
-            // 连接发起期间若已被拆除（Disconnect/Shutdown），不再继续：关闭刚建立的套接字并入队一次断开。
-            if (!m_Running)
-            {
                 SafeCloseClient(client);
-                m_IsClient = false;
-                m_ClientState = NetConnectionState.Disconnected;
-                m_LastDisconnectReason = NetDisconnectReason.LocalRequest;
-                m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null, NetDisconnectReason.LocalRequest));
-                return;
+                lock (m_ConnectionsLock)
+                {
+                    if (m_Connecting != client) return;
+                    m_Connecting = null;
+                    m_Running = m_IsClient = false;
+                    m_ClientState = NetConnectionState.Disconnected;
+                    m_LastDisconnectReason = ex is SocketException
+                        ? NetDisconnectReason.ConnectTimeout : NetDisconnectReason.TransportError;
+                    m_EventQueue.Enqueue(new QueuedEvent(EventKind.Disconnected, 0, null, m_LastDisconnectReason));
+                }
             }
-
-            Connection conn = new Connection
-            {
-                Id = 0, // 客户端本地 connId 约定为 0。
-                Client = client,
-                Stream = client.GetStream(),
-            };
-            m_ClientConnection = conn;
-            m_ClientState = NetConnectionState.Connected;
-
-            // 入队“已连接(0)”，供 Poll 时触发。
-            m_EventQueue.Enqueue(new QueuedEvent(EventKind.Connected, 0, null));
-
-            conn.ReceiveThread = new Thread(() => ReceiveLoop(conn, isServerSide: false))
-            {
-                IsBackground = true,
-                Name = "TcpNetTransport.ClientReceive",
-            };
-            conn.ReceiveThread.Start();
         }
 
         /// <inheritdoc />
@@ -305,8 +297,17 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             m_ClientState = NetConnectionState.Disconnected;
             m_LastDisconnectReason = NetDisconnectReason.LocalRequest;
 
-            Connection conn = m_ClientConnection;
-            m_ClientConnection = null;
+            TcpClient pending;
+            Connection conn;
+            lock (m_ConnectionsLock)
+            {
+                pending = m_Connecting;
+                m_Connecting = null;
+                conn = m_ClientConnection;
+                m_ClientConnection = null;
+                m_ClientState = NetConnectionState.Disconnected;
+            }
+            if (pending != null) SafeCloseClient(pending);
 
             if (conn != null)
             {
@@ -408,7 +409,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 // 出队 Data 时递减全局已入队字节量（与 ReceiveLoop 入队前的累加对称）。
                 if (evt.Kind == EventKind.Data && evt.Payload != null)
                 {
-                    Interlocked.Add(ref m_QueuedBytes, -evt.Payload.Length);
+                    Interlocked.Add(ref m_QueuedBytes, -(evt.Payload.Length + FrameCharge));
                 }
 
                 Dispatch(evt);
@@ -432,11 +433,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             m_ClientState = NetConnectionState.Disconnected;
 
             // 清空残留事件队列，并复位已入队字节量计数。
-            while (m_EventQueue.TryDequeue(out _))
-            {
-            }
-
-            Interlocked.Exchange(ref m_QueuedBytes, 0L);
+            while (m_EventQueue.TryDequeue(out var evt))
+                if (evt.Kind == EventKind.Data) Interlocked.Add(ref m_QueuedBytes, -(evt.Payload.Length + FrameCharge));
         }
 
         // ---------------- 后台线程逻辑 ----------------
@@ -475,6 +473,11 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
 
                 lock (m_ConnectionsLock)
                 {
+                    if (!m_Running || m_Connections.Count >= MaxConnections || m_EventQueue.Count >= 65536)
+                    {
+                        SafeCloseClient(client);
+                        continue;
+                    }
                     m_Connections[id] = conn;
                 }
 
@@ -511,25 +514,24 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                         break;
                     }
 
-                    byte[] payload = length == 0 ? Array.Empty<byte>() : new byte[length];
-                    if (length > 0 && !ReadExact(conn.Stream, payload, 0, length))
+                    int charge = length + FrameCharge;
+                    if (Interlocked.Add(ref m_QueuedBytes, charge) > MaxQueuedBytes)
                     {
+                        Interlocked.Add(ref m_QueuedBytes, -charge);
+                        conn.CloseReason = NetDisconnectReason.TransportError;
                         break;
                     }
-
-                    // DoS 防御：入队前先原子累加并校验全局已入队字节量；越限则丢弃该连接而非继续入队。
-                    long queued = Interlocked.Add(ref m_QueuedBytes, length);
-                    if (queued > MaxQueuedBytes)
+                    try
                     {
-                        // 回滚本次累加（该 payload 不会入队），断开该连接以泄压。
-                        Interlocked.Add(ref m_QueuedBytes, -length);
-                        FrameworkLog.Error(
-                            "TcpNetTransport 事件队列超过上限 {0} 字节，丢弃连接 connId={1} 以防御 DoS。",
-                            MaxQueuedBytes, conn.Id);
-                        break;
+                        byte[] payload = length == 0 ? Array.Empty<byte>() : new byte[length];
+                        if (length > 0 && !ReadExact(conn.Stream, payload, 0, length)) break;
+                        m_EventQueue.Enqueue(new QueuedEvent(EventKind.Data, conn.Id, payload));
+                        charge = 0;
                     }
-
-                    m_EventQueue.Enqueue(new QueuedEvent(EventKind.Data, conn.Id, payload));
+                    finally
+                    {
+                        if (charge != 0) Interlocked.Add(ref m_QueuedBytes, -charge);
+                    }
                 }
             }
             catch (Exception)
@@ -576,32 +578,67 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         // 带长度前缀的发送（线程安全：按连接的 SendLock 串行化）。失败时关闭该连接。
         private void SendFramed(Connection conn, ArraySegment<byte> data)
         {
-            int count = data.Count;
-            byte[] frame = new byte[LengthPrefixSize + count];
-            frame[0] = (byte)((count >> 24) & 0xFF);
-            frame[1] = (byte)((count >> 16) & 0xFF);
-            frame[2] = (byte)((count >> 8) & 0xFF);
-            frame[3] = (byte)(count & 0xFF);
-
-            if (count > 0)
+            if (data.Count > MaxMessageLength) throw new ArgumentOutOfRangeException(nameof(data));
+            int size = LengthPrefixSize + data.Count;
+            lock (conn.SendLock)
             {
-                Buffer.BlockCopy(data.Array, data.Offset, frame, LengthPrefixSize, count);
+                if (conn.Closed) return;
+                if (conn.Outbound.Count < MaxFramesPerConnection && conn.PendingBytes + size <= MaxMessageLength + LengthPrefixSize)
+                {
+                    if (Interlocked.Add(ref m_OutboundBytes, size) <= MaxQueuedBytes)
+                    {
+                        var frame = new byte[size];
+                        int length = data.Count;
+                        frame[0] = (byte)(length >> 24);
+                        frame[1] = (byte)(length >> 16);
+                        frame[2] = (byte)(length >> 8);
+                        frame[3] = (byte)length;
+                        if (length != 0) Buffer.BlockCopy(data.Array, data.Offset, frame, LengthPrefixSize, length);
+                        conn.Outbound.Enqueue(frame);
+                        conn.PendingBytes += size;
+                        if (!conn.Writing)
+                        {
+                            conn.Writing = true;
+                            ThreadPool.QueueUserWorkItem(WritePending, conn);
+                        }
+                        return;
+                    }
+                    Interlocked.Add(ref m_OutboundBytes, -size);
+                }
             }
+            // Reliable delivery cannot skip a frame. Close only the saturated peer.
+            conn.CloseReason = NetDisconnectReason.TransportError;
+            CloseConnectionSocket(conn);
+        }
 
+        private void WritePending(object state)
+        {
+            var conn = (Connection)state;
             try
             {
-                lock (conn.SendLock)
+                conn.Stream.WriteTimeout = 5000;
+                while (true)
                 {
-                    NetworkStream stream = conn.Stream;
-                    if (stream != null)
+                    byte[] frame;
+                    lock (conn.SendLock)
                     {
-                        stream.Write(frame, 0, frame.Length);
+                        if (conn.Outbound.Count == 0)
+                        {
+                            conn.Writing = false;
+                            return;
+                        }
+                        frame = conn.Outbound.Dequeue();
+                    }
+                    try { conn.Stream.Write(frame, 0, frame.Length); }
+                    finally
+                    {
+                        lock (conn.SendLock) conn.PendingBytes -= frame.Length;
+                        Interlocked.Add(ref m_OutboundBytes, -frame.Length);
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (ex is IOException || ex is SocketException || ex is ObjectDisposedException)
             {
-                // 写失败：关闭套接字，由接收线程的断开流程上报断开事件。
                 CloseConnectionSocket(conn);
             }
         }
@@ -724,11 +761,23 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
         }
 
-        private static void CloseConnectionSocket(Connection conn)
+        private void CloseConnectionSocket(Connection conn)
         {
             if (conn == null)
             {
                 return;
+            }
+
+            lock (conn.SendLock)
+            {
+                if (conn.Closed) return;
+                conn.Closed = true;
+                while (conn.Outbound.Count != 0)
+                {
+                    int size = conn.Outbound.Dequeue().Length;
+                    conn.PendingBytes -= size;
+                    Interlocked.Add(ref m_OutboundBytes, -size);
+                }
             }
 
             try

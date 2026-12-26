@@ -33,6 +33,22 @@ namespace EjoyFramework.GamePlay.Tests.Abilities
         }
 
         [Test]
+        public void Expiration_RemovingAnotherExpiringEffectEndsItOnce()
+        {
+            var system = MakeSystem(MakeAttributes());
+            var first = system.ApplyEffect(GameplayEffectDefinition.Create("a").ForDuration(1f).Build());
+            var second = system.ApplyEffect(GameplayEffectDefinition.Create("b").ForDuration(1f).Build());
+            int count = 0;
+            system.OnEffectExpired += (_, effect) =>
+            {
+                count++;
+                if (effect == first) system.RemoveEffect(second);
+            };
+            system.Tick(1f);
+            Assert.AreEqual(2, count);
+        }
+
+        [Test]
         public void Grant_Has_Remove_Ability()
         {
             AbilitySystem system = MakeSystem(MakeAttributes());

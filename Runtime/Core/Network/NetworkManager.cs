@@ -383,7 +383,7 @@ namespace EjoyFramework.Core.Network
 
             private void DispatchOrEnqueue(PendingNotification notification)
             {
-                if (Thread.CurrentThread.ManagedThreadId == m_OwnerThreadId)
+                if (Thread.CurrentThread.ManagedThreadId == m_OwnerThreadId && m_PendingNotifications.IsEmpty)
                 {
                     Dispatch(notification);
                 }

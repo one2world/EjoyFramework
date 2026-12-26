@@ -8,7 +8,7 @@ namespace EjoyFramework.Online;
 internal record DatagramRequest(string Action, string MatchId, string PlayerId, string Proof = null);
 
 /// <summary>Optional rendezvous for two authenticated match participants. Payloads require game transport protection.</summary>
-internal sealed class DatagramRelay(MatchRelay access, IConfiguration config) : BackgroundService
+internal sealed class DatagramRelay(MatchRelay access, IConfiguration config, ILogger<DatagramRelay> log) : BackgroundService
 {
     private sealed class Peer(string credential)
     {
@@ -77,16 +77,26 @@ internal sealed class DatagramRelay(MatchRelay access, IConfiguration config) : 
         {
             while (!validator.IsCompleted)
             {
-                var incoming = await socket.ReceiveAsync(lifetime.Token);
+                UdpReceiveResult incoming;
+                try { incoming = await socket.ReceiveAsync(lifetime.Token); }
+                catch (SocketException ex)
+                {
+                    log.LogWarning("UDP receive delayed ({Code})", ex.SocketErrorCode);
+                    await Task.Delay(100, lifetime.Token);
+                    continue;
+                }
                 if (incoming.Buffer.Length is < 1 or > 1200) continue;
                 byte[] data = incoming.Buffer;
                 IPEndPoint target;
                 lock (m_Gate)
                 {
                     var source = incoming.RemoteEndPoint;
-                    if (!m_Routes.TryGetValue(source, out var route))
+                    // A rendezvous probe must never become payload on an existing link.
+                    var key = data.Length == 32 ? Convert.ToHexString(data) : null;
+                    if (key != null && m_Pending.TryGetValue(key, out var route))
                     {
-                        if (data.Length != 32 || !m_Pending.Remove(Convert.ToHexString(data), out route)) continue;
+                        if (m_Routes.ContainsKey(source)) continue;
+                        m_Pending.Remove(key);
                         var pending = m_Peers[route];
                         pending.Endpoint = source;
                         m_Routes[source] = route;
@@ -95,7 +105,9 @@ internal sealed class DatagramRelay(MatchRelay access, IConfiguration config) : 
                     }
                     else
                     {
+                        if (!m_Routes.TryGetValue(source, out route)) continue;
                         var peer = m_Peers[route];
+                        if (key != null && data.AsSpan().SequenceEqual(peer.Probe)) continue;
                         if (route.Link.Spectator && !route.Server) continue;
                         if (!peer.Confirmed || peer.Until <= DateTimeOffset.UtcNow ||
                             !m_Peers.TryGetValue(new(route.Link, !route.Server), out var other) ||
@@ -103,7 +115,8 @@ internal sealed class DatagramRelay(MatchRelay access, IConfiguration config) : 
                         target = other.Endpoint;
                     }
                 }
-                await socket.SendAsync(data, target, lifetime.Token);
+                try { await socket.SendAsync(data, target, lifetime.Token); }
+                catch (SocketException ex) { log.LogDebug("UDP delivery failed ({Code})", ex.SocketErrorCode); }
             }
         }
         finally { lifetime.Cancel(); await validator; }
@@ -120,7 +133,15 @@ internal sealed class DatagramRelay(MatchRelay access, IConfiguration config) : 
             {
                 bool live;
                 lock (m_Gate) live = peer.Until > DateTimeOffset.UtcNow;
-                if (live && await access.Resolve(route.Link, peer.Credential, token) != null) continue;
+                if (live)
+                {
+                    try { if (await access.Resolve(route.Link, peer.Credential, token) != null) continue; }
+                    catch (System.Data.Common.DbException ex)
+                    {
+                        // Revoke only this unverified lease. Never extend authorization on a failed lookup.
+                        log.LogWarning("Relay authorization unavailable ({Code})", ex.ErrorCode);
+                    }
+                }
                 lock (m_Gate)
                     if (m_Peers.GetValueOrDefault(route) == peer) Remove(route);
             }

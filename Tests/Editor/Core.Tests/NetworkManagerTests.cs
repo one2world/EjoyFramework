@@ -65,6 +65,79 @@ namespace EjoyFramework.Tests
             ((FrameworkModule)nm).Update(seconds, seconds);
         }
 
+#if UNITY_EDITOR
+        private sealed class SocketHelper : EjoyFramework.Core.Unity.TcpNetworkChannelHelper
+        {
+            public override Packet CreateHeartBeatPacket() => new TestPacket(0);
+            protected override byte[] SerializeBody(Packet packet) => System.Array.Empty<byte>();
+            protected override Packet CreatePacket(int packetId, byte[] body) => new TestPacket(packetId);
+        }
+
+        [Test]
+        public void MainThreadClose_FollowsQueuedConnection()
+        {
+            var manager = NewManager();
+            var channel = manager.CreateNetworkChannel("main", new FakeHelper());
+            var worker = new Thread(() => channel.NotifyConnected(null));
+            worker.Start();
+            worker.Join();
+            channel.NotifyClosed();
+            TickUpdate(manager, 0);
+            Assert.IsFalse(channel.Connected);
+        }
+
+        [Test]
+        [Explicit("Requires a local TCP socket.")]
+        public void SocketHelper_ReconnectDiscardsOldNotificationsAndSendsFramedPacket()
+        {
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+                using (var helper = new SocketHelper())
+                {
+                    var manager = NewManager();
+                    var channel = manager.CreateNetworkChannel("socket", helper);
+                    int callbacks = 0;
+                    object received = null;
+                    manager.NetworkConnected += (s, e) => { callbacks++; received = e.UserData; };
+                    helper.Connect("127.0.0.1", port, "old");
+                    Assert.IsTrue(SpinWait.SpinUntil(listener.Pending, 3000));
+                    using (var old = listener.AcceptTcpClient())
+                    {
+                        helper.Connect("127.0.0.1", port, "new");
+                        Assert.IsTrue(SpinWait.SpinUntil(listener.Pending, 3000));
+                        using (var peer = listener.AcceptTcpClient())
+                        {
+                            Assert.IsTrue(SpinWait.SpinUntil(() => { helper.Update(0, 0); return channel.Connected; }, 3000));
+                            Assert.AreEqual(1, callbacks);
+                            Assert.AreEqual("new", received);
+                            Assert.IsTrue(helper.Send(new TestPacket(42)));
+                            peer.ReceiveTimeout = 3000;
+                            using (var reader = new System.IO.BinaryReader(peer.GetStream()))
+                            {
+                                Assert.AreEqual(0, reader.ReadInt32());
+                                Assert.AreEqual(42, reader.ReadInt32());
+                            }
+                        }
+                    }
+                }
+            }
+            finally { listener.Stop(); }
+        }
+
+        [Test]
+        public void SocketHelper_ClosedSessionCannotAcceptFrames()
+        {
+            using (var helper = new SocketHelper())
+            {
+                helper.Close();
+                Assert.IsFalse(helper.Send(new TestPacket(1)));
+            }
+        }
+#endif
+
         [Test]
         public void Create_Connect_FiresConnectedAndSetsState()
         {

@@ -102,6 +102,16 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void HideAllLoadingEntities_DetachesBeforeSynchronousCancellation()
+        {
+            m_Res.Async = true;
+            m_EM.ShowEntity(5, "Entities/Hero.prefab", "Default", 0, null);
+            m_EM.HideAllLoadingEntities();
+            m_Res.FlushAllPending();
+            Assert.IsFalse(m_EM.HasEntity(5));
+        }
+
+        [Test]
         public void ShowEntity_SyncSuccess_FiresEventWithFilledArgs()
         {
             int capturedId = -1;

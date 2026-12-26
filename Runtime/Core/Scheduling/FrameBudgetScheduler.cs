@@ -194,6 +194,7 @@ namespace EjoyFramework.Core.Scheduling
         private void StepOne(int id)
         {
             IBudgetedTask task = m_Slots[id].Task;
+            int version = m_Slots[id].Version;
             bool done;
             try
             {
@@ -202,13 +203,14 @@ namespace EjoyFramework.Core.Scheduling
             catch (Exception ex)
             {
                 FrameworkLog.Error("FrameBudgetScheduler：任务 Step 抛出异常，任务已移除：{0}", ex);
+                if (m_Slots[id].Version != version || m_Slots[id].Status != ScheduledTaskStatus.Pending) return;
                 m_FailedCount++;
                 Finish(id, ScheduledTaskStatus.Failed);
                 return;
             }
 
             // Step 内部可能取消了自己或别的任务：只有仍在 Pending 的才按完成处理。
-            if (done && m_Slots[id].Status == ScheduledTaskStatus.Pending)
+            if (done && m_Slots[id].Version == version && m_Slots[id].Status == ScheduledTaskStatus.Pending)
             {
                 m_CompletedCount++;
                 Finish(id, ScheduledTaskStatus.Completed);

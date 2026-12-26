@@ -56,6 +56,28 @@ namespace EjoyFramework.Tests
             protected internal override void OnEnter(IFsm<FakeOwner> fsm) { ChangeState<LoopStateA>(fsm); }
         }
 
+        private sealed class DestroyOnLeave : FsmState<FakeOwner>
+        {
+            internal FsmManager Manager;
+            internal void Move(IFsm<FakeOwner> fsm) => ChangeState<StateB>(fsm);
+            protected internal override void OnLeave(IFsm<FakeOwner> fsm, bool isShutdown)
+            {
+                if (!isShutdown) Manager.DestroyFsm(fsm);
+            }
+        }
+
+        [Test]
+        public void DestroyDuringLeave_DoesNotEnterDestination()
+        {
+            var manager = new FsmManager();
+            var source = new DestroyOnLeave { Manager = manager };
+            var destination = new StateB();
+            var fsm = manager.CreateFsm(new FakeOwner(), source, destination);
+            fsm.Start<DestroyOnLeave>();
+            source.Move(fsm);
+            Assert.IsFalse(destination.Entered);
+        }
+
         [Test]
         public void Start_TransitionsToInitialState()
         {

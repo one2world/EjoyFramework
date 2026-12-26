@@ -60,9 +60,7 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             if (GUILayout.Button("Generate All", EditorStyles.toolbarButton, GUILayout.Width(100f)))
             {
-                CodeGenResult all = CodeGenHub.RunAll();
-                // 拆分回各生成器无意义，这里只刷新各自单独运行的展示——直接逐个重跑代价低且确定
-                RefreshAllResults();
+                CodeGenResult all = CodeGenHub.RunAll(m_LastResults);
                 m_LastResults["__all__"] = all;
             }
             if (GUILayout.Button("Rescan", EditorStyles.toolbarButton, GUILayout.Width(70f)))
@@ -72,15 +70,6 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
             }
             GUILayout.FlexibleSpace();
             EditorGUILayout.EndHorizontal();
-        }
-
-        private void RefreshAllResults()
-        {
-            foreach (ICodeGenerator g in CodeGenHub.Generators)
-            {
-                m_LastResults[g.Id] = g.Run();
-            }
-            AssetDatabase.Refresh();
         }
 
         private void DrawGenerator(ICodeGenerator generator)

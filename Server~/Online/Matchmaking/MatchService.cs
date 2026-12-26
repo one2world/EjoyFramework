@@ -131,9 +131,10 @@ internal sealed partial class MatchService(OnlineState state)
                 .Select(g => new { id = g.Key, available = g.Sum(s => s.Capacity - Reserved(s.Id)) }).ToArray() };
         var attributes = command.GroupAttributes;
         string requested = command.SearchId ?? attributes?.GetValueOrDefault("searchId");
+        string fallback = attributes?.GetValueOrDefault("fallbackRegion") ?? command.FallbackRegion;
         command = command with { Lan = command.Lan || attributes?.GetValueOrDefault("hosting") == "Lan",
             Region = attributes?.GetValueOrDefault("region") ?? command.Region,
-            FallbackRegion = attributes?.GetValueOrDefault("fallbackRegion") ?? command.FallbackRegion };
+            FallbackRegion = string.IsNullOrEmpty(fallback) ? null : fallback };
         string partyId = command.PartyId ?? attributes?.GetValueOrDefault("partyId");
         long revision = command.PartyRevision;
         if (revision < 0 && long.TryParse(attributes?.GetValueOrDefault("partyRevision"), out long parsed)) revision = parsed;

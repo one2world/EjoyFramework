@@ -191,7 +191,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         public void Broadcast(ArraySegment<byte> data, NetDeliveryMethod method = NetDeliveryMethod.ReliableOrdered)
         {
             EnsureOwnerThread(); if (!IsServer) throw new InvalidOperationException("Server role required.");
-            foreach (var peer in m_Peers.Values) if (peer.Connected) Send(peer.Id, data, method);
+            // Each peer owns a separate delivery budget. A full queue must not starve later peers.
+            foreach (var peer in m_Peers.Values)
+                if (peer.Connected) TrySend(peer.Id, data, method);
         }
         public void Kick(int connectionId) { EnsureOwnerThread(); if (IsServer && m_Peers.TryGetValue(connectionId, out var peer)) Drop(peer, true, NetDisconnectReason.LocalRequest); }
         public void Disconnect()
@@ -288,7 +290,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                         Drop(peer, true, peer.Connected ? NetDisconnectReason.KeepAliveTimeout : NetDisconnectReason.ConnectTimeout);
                         continue;
                     }
-                    double pingIntervalSeconds = peer.Telemetry.RttSampleCount == 0 ? Math.Min(0.02, m_RetryIntervalSeconds) : Math.Min(0.25, m_TimeoutSeconds / 4);
+                    double pingIntervalSeconds = Math.Min(m_TimeoutSeconds / 4,
+                        !peer.Telemetry.HasSentPing ? 0.02 : peer.Telemetry.RttSampleCount == 0 ? 0.1 : 0.25);
                     if (now - peer.ControlSent >= (peer.Connected ? pingIntervalSeconds : m_RetryIntervalSeconds))
                     {
                         if (peer.Connected) SendPing(peer, now);

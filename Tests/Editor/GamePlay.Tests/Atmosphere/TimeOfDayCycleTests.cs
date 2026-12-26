@@ -14,6 +14,15 @@ namespace EjoyFramework.GamePlay.Tests.Atmosphere
         private const float Delta = 1e-3f;
 
         [Test]
+        public void Tick_LargeAdvancePreservesFractionalDay()
+        {
+            var cycle = new TimeOfDayCycle(1f, 0.25f);
+            cycle.Tick(8388608f);
+            Assert.AreEqual(8388608, cycle.DayCount);
+            Assert.AreEqual(0.25f, cycle.Normalized);
+        }
+
+        [Test]
         public void Constructor_DefaultStart_IsDawnBoundary_06h()
         {
             // 默认 startNormalized=0.25 => 06:00，落在白昼之前的黎明之后？0.25 ∈ [0.21,0.29) => Dawn。

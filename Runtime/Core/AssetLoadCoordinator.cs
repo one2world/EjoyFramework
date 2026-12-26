@@ -31,7 +31,7 @@ namespace EjoyFramework.Core
         /// </summary>
         public delegate bool ParseHandler(string assetName, object asset, object userData);
 
-        private readonly Dictionary<string, Entry> m_Loading = new Dictionary<string, Entry>(StringComparer.Ordinal);
+        private readonly Dictionary<IAssetLoadHandle, Entry> m_Loading = new Dictionary<IAssetLoadHandle, Entry>();
         private readonly Action<string, float, object> m_OnSuccess;   // assetName, durationSeconds, userData
         private readonly Action<string, string, object> m_OnFailure;  // assetName, error, userData
         private readonly Action<object> m_ReleaseAsset;               // asset
@@ -61,7 +61,17 @@ namespace EjoyFramework.Core
         /// <summary>清空在飞加载跟踪（模块 Shutdown 时调用）。</summary>
         public void Clear()
         {
-            m_Loading.Clear();
+            if (m_Loading.Count == 0) return;
+            using (ListPool<IAssetLoadHandle>.Get(out var handles))
+            {
+                handles.AddRange(m_Loading.Keys);
+                m_Loading.Clear();
+                foreach (var handle in handles)
+                {
+                    handle.Completed -= OnLoadCompleted;
+                    handle.Cancel();
+                }
+            }
         }
 
         /// <summary>
@@ -75,9 +85,9 @@ namespace EjoyFramework.Core
                 UserData = userData,
                 StartTime = Utility.Timestamp.SecondsF,
                 Parse = parse,
-                LoadHandle = handle
+                AssetName = assetName
             };
-            m_Loading[assetName] = entry;
+            m_Loading.Add(handle, entry);
             // 先把含 LoadHandle 的 entry 放进字典，再订阅 Completed：handle 已 IsDone 时 += 会同步回调
             // OnLoadCompleted，此时它能从字典取到完整 entry。
             handle.Completed += OnLoadCompleted;
@@ -85,10 +95,9 @@ namespace EjoyFramework.Core
 
         private void OnLoadCompleted(IAssetLoadHandle handle)
         {
-            string assetName = (string)handle.UserData;
-            // 幂等 / 可重入保护：首次进入即从 m_Loading 摘除；重复回调（或同步同帧回调）找不到条目直接返回。
-            if (!m_Loading.TryGetValue(assetName, out var entry)) return;
-            m_Loading.Remove(assetName);
+            if (!m_Loading.TryGetValue(handle, out var entry)) return;
+            m_Loading.Remove(handle);
+            string assetName = entry.AssetName;
 
             if (handle.Status == LoadAssetStatus.Cancelled) return;
             if (handle.Status == LoadAssetStatus.Failed)
@@ -123,7 +132,7 @@ namespace EjoyFramework.Core
             public object UserData;
             public float StartTime;
             public ParseHandler Parse;
-            public IAssetLoadHandle LoadHandle;
+            public string AssetName;
         }
     }
 }

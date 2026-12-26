@@ -236,6 +236,11 @@ namespace EjoyFramework.GamePlay.Chat
             {
                 if (!SessionChatCodec.TryReadRegisterProfile(packet, out string requestedName, out int preferredTeam))
                     return false;
+                if (!ConsumeRateToken(sender, nowSeconds))
+                {
+                    SendReject(connectionId, SessionChatRejectReason.RateLimited);
+                    return true;
+                }
                 int newTeam = m_AllowClientTeamSelection ? preferredTeam : sender.TeamId;
                 RegisterOrUpdateMember(connectionId, sender.PlayerId, requestedName, newTeam, sender.PingMs, nowSeconds);
                 FlushRosterIfDirty();

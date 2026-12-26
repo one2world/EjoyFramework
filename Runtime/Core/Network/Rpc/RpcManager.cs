@@ -30,33 +30,33 @@ namespace EjoyFramework.Core.Network.Rpc
         private readonly object m_Lock = new object();
         private readonly Dictionary<int, PendingRpc> m_Pending = new Dictionary<int, PendingRpc>();
         private uint m_NextSequence;
-        // 复用的超时收集缓冲（仅持锁内填充）。
-        private readonly List<PendingRpc> m_TimeoutScratch = new List<PendingRpc>();
 
         /// <summary>每帧调一次，处理超时。回调在锁外触发。</summary>
         public void Update(float deltaSeconds)
         {
+            List<PendingRpc> expired = null;
             lock (m_Lock)
             {
-                if (m_Pending.Count == 0) return;
-                m_TimeoutScratch.Clear();
-                foreach (var kv in m_Pending)
+                foreach (var pending in m_Pending.Values)
                 {
-                    kv.Value.ElapsedSeconds += deltaSeconds;
-                    if (kv.Value.ElapsedSeconds >= kv.Value.TimeoutSeconds)
-                        m_TimeoutScratch.Add(kv.Value);
+                    pending.ElapsedSeconds += deltaSeconds;
+                    if (pending.ElapsedSeconds >= pending.TimeoutSeconds)
+                        (expired ??= ListPool<PendingRpc>.Get()).Add(pending);
                 }
-                for (int i = 0; i < m_TimeoutScratch.Count; i++)
-                    m_Pending.Remove(m_TimeoutScratch[i].Sequence);
+                if (expired == null) return;
+                foreach (var pending in expired) m_Pending.Remove(pending.Sequence);
             }
 
-            // 锁外触发超时回调（可能再次 Call）。
-            for (int i = 0; i < m_TimeoutScratch.Count; i++)
+            // Nested updates own a separate batch, and no callback runs under the lock.
+            try
             {
-                try { m_TimeoutScratch[i].OnTimeout?.Invoke(); }
-                catch (Exception ex) { FrameworkLog.Error("Rpc timeout cb threw: {0}", ex); }
+                foreach (var pending in expired)
+                {
+                    try { pending.OnTimeout?.Invoke(); }
+                    catch (Exception ex) { FrameworkLog.Error("Rpc timeout cb threw: {0}", ex); }
+                }
             }
-            m_TimeoutScratch.Clear();
+            finally { ListPool<PendingRpc>.Release(expired); }
         }
 
         /// <summary>

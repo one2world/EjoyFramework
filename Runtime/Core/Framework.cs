@@ -35,7 +35,8 @@ namespace EjoyFramework.Core
 
         // 每个 ModuleCache<T> 首次写入时登记一个清空委托；Shutdown / ResetForEnterPlayMode 时统一调用，
         // 避免"关闭 Domain Reload"下第二次 Play 从 GetModule<T> 拿到上一次已 Shutdown 的陈旧模块实例。
-        private static readonly List<Action> s_CacheClearers = new List<Action>();
+        private static readonly List<Action<FrameworkModule>> s_CacheClearers = new List<Action<FrameworkModule>>();
+        private static bool s_ShuttingDown;
 
         // 接口类型 → 模块工厂委托。由生成代码 (FrameworkModuleRegistrations.RegisterAll) 在启动时填充。
         // 使 GetModule<T> 走静态 new（IL2CPP 可见、构造函数不被裁剪、零反射）。仅当无对应工厂时才回退反射查找。
@@ -101,6 +102,7 @@ namespace EjoyFramework.Core
             lock (s_Lock)
             {
                 Type t = module.GetType();
+                if (s_ShuttingDown) throw new FrameworkException("Cannot create or register modules during shutdown.");
                 LinkedListNode<FrameworkModule> existing = s_Modules.First;
                 while (existing != null)
                 {
@@ -331,6 +333,8 @@ namespace EjoyFramework.Core
             FrameworkModule[] toShutdown;
             lock (s_Lock)
             {
+                if (s_ShuttingDown) return;
+                s_ShuttingDown = true;
                 toShutdown = new FrameworkModule[s_Modules.Count];
                 int idx = toShutdown.Length - 1;
                 for (LinkedListNode<FrameworkModule> n = s_Modules.First; n != null; n = n.Next)
@@ -342,20 +346,20 @@ namespace EjoyFramework.Core
                 s_SnapshotVersion = -1;
                 s_Session++;
                 s_UpdateSnapshot = Array.Empty<FrameworkModule>();
-                // 清空 per-T 静态缓存：Shutdown 后再 GetModule<T> 应惰性重建新实例，而非返回已关闭的旧实例。
-                ClearModuleCachesLocked();
             }
 
-            for (int i = 0; i < toShutdown.Length; i++)
+            try
             {
-                try
+                foreach (var module in toShutdown)
                 {
-                    toShutdown[i].Shutdown();
+                    try { module.Shutdown(); }
+                    catch (Exception ex) { FrameworkLog.Error("Module '{0}' Shutdown threw: {1}", module.GetType().FullName, ex); }
+                    finally { lock (s_Lock) ClearModuleCachesLocked(module); }
                 }
-                catch (Exception ex)
-                {
-                    FrameworkLog.Error("Module '{0}' Shutdown threw: {1}", toShutdown[i].GetType().FullName, ex);
-                }
+            }
+            finally
+            {
+                lock (s_Lock) s_ShuttingDown = false;
             }
 
             try { ReferencePool.ClearAll(); } catch (Exception ex) { FrameworkLog.Error("ReferencePool.ClearAll: {0}", ex); }
@@ -384,6 +388,7 @@ namespace EjoyFramework.Core
                 cached = ModuleCache<T>.Instance;
                 if (cached != null) return cached;
 
+                if (s_ShuttingDown) throw new FrameworkException("Cannot create or register modules during shutdown.");
                 if (!s_CreatingModules.Add(interfaceType))
                 {
                     throw CreateCircularModuleDependencyException(interfaceType);
@@ -425,7 +430,7 @@ namespace EjoyFramework.Core
                     if (!ModuleCache<T>.ClearerRegistered)
                     {
                         ModuleCache<T>.ClearerRegistered = true;
-                        s_CacheClearers.Add(static () => ModuleCache<T>.Instance = null);
+                        s_CacheClearers.Add(ModuleCache<T>.Clear);
                     }
                 }
                 finally
@@ -475,6 +480,7 @@ namespace EjoyFramework.Core
             lock (s_Lock)
             {
                 bool present = false;
+                if (s_ShuttingDown) throw new FrameworkException("Cannot create or register modules during shutdown.");
                 for (LinkedListNode<FrameworkModule> n = s_Modules.First; n != null; n = n.Next)
                 {
                     if (ReferenceEquals(n.Value, fm)) { present = true; break; }
@@ -489,7 +495,7 @@ namespace EjoyFramework.Core
                 if (!ModuleCache<TInterface>.ClearerRegistered)
                 {
                     ModuleCache<TInterface>.ClearerRegistered = true;
-                    s_CacheClearers.Add(static () => ModuleCache<TInterface>.Instance = null);
+                    s_CacheClearers.Add(ModuleCache<TInterface>.Clear);
                 }
             }
         }
@@ -535,16 +541,20 @@ namespace EjoyFramework.Core
         private static class ModuleCache<T> where T : class
         {
             internal static T Instance;
+            internal static void Clear(FrameworkModule owner)
+            {
+                if (owner == null || ReferenceEquals(owner, Instance)) Instance = null;
+            }
             // 该 T 的清空委托是否已登记到 s_CacheClearers（每类型仅登记一次）。
             internal static bool ClearerRegistered;
         }
 
         // 调用所有已登记的缓存清空委托。必须在 s_Lock 内调用。
-        private static void ClearModuleCachesLocked()
+        private static void ClearModuleCachesLocked(FrameworkModule owner = null)
         {
             for (int i = 0; i < s_CacheClearers.Count; i++)
             {
-                try { s_CacheClearers[i](); }
+                try { s_CacheClearers[i](owner); }
                 catch (Exception ex) { FrameworkLog.Error("ModuleCache clear threw: {0}", ex); }
             }
         }

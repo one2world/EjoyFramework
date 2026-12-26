@@ -17,6 +17,20 @@ namespace EjoyFramework.Tests
         // ===== PacketRegistry =====
 
         [Test]
+        public void Rpc_ReentrantUpdateDoesNotLoseTimeouts()
+        {
+            var rpc = new RpcManager();
+            var channel = new FakeChannel();
+            int count = 0;
+            for (int i = 0; i < 2; i++)
+                rpc.Call<MockPacket>(channel, new MockPacket(100), 200, _ => { },
+                    onTimeout: () => { count++; rpc.Update(0); }, timeoutSeconds: 1);
+            rpc.Call<MockPacket>(channel, new MockPacket(100), 200, _ => { }, timeoutSeconds: 10);
+            rpc.Update(2);
+            Assert.AreEqual(2, count);
+        }
+
+        [Test]
         public void PacketRegistry_DispatchesToCorrectHandler()
         {
             var reg = new PacketRegistry();

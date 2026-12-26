@@ -16,11 +16,13 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="NUnit" Version="3.14.0" />
     <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
-    <Compile Include="../../Runtime/Core/**/*.cs" Exclude="../../Runtime/Core/Blobs/**/*.cs" />
+    <Compile Include="../../Runtime/Core/**/*.cs" />
     <Compile Include="../../Runtime/GamePlay/Matchmaking/*.cs" />
     <Compile Include="../../Runtime/GamePlay/Chat/*.cs" />
     <Compile Include="../../Runtime/GamePlay/ThreeC/*.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/TestSupport/*.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/TestTempPaths.cs" />
+    <Compile Include="../../Tests/Editor/Core.Tests/ConfigBlobTests.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/SoundManagerTests.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/GmConsoleTests.cs" />
     <Compile Include="../../Tests/Editor/Core.Tests/InputManagerTests.cs" />

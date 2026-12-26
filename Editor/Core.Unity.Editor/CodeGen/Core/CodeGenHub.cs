@@ -70,7 +70,9 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
         }
 
         /// <summary>运行全部生成器；聚合统计，最后统一刷新一次。</summary>
-        public static CodeGenResult RunAll()
+        public static CodeGenResult RunAll() => RunAll(null);
+
+        internal static CodeGenResult RunAll(IDictionary<string, CodeGenResult> results)
         {
             int written = 0, unchanged = 0, skipped = 0;
             var messages = new List<string>();
@@ -78,6 +80,7 @@ namespace EjoyFramework.Core.Unity.Editor.CodeGen
             foreach (ICodeGenerator g in Generators)
             {
                 CodeGenResult r = SafeRun(g);
+                if (results != null) results[g.Id] = r;
                 written += r.Written;
                 unchanged += r.Unchanged;
                 skipped += r.Skipped;

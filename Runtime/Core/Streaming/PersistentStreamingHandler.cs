@@ -4,6 +4,7 @@
 //------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 using EjoyFramework.Core.Serialization;
 
 namespace EjoyFramework.Core.Streaming
@@ -61,6 +62,8 @@ namespace EjoyFramework.Core.Streaming
             set { m_Inner = value; }
         }
 
+        private readonly HashSet<int> m_LiveCells = new HashSet<int>();
+
         public WorldStateStore Store { get { return m_Store; } }
         public long CaptureCount { get { return m_CaptureCount; } }
         public long RestoreCount { get { return m_RestoreCount; } }
@@ -70,7 +73,7 @@ namespace EjoyFramework.Core.Streaming
         public void BeginLoad(int cellId, int layer, int cx, int cz, int contentKey, int lod)
         {
             if (m_Inner != null) m_Inner.BeginLoad(cellId, layer, cx, cz, contentKey, lod);
-            else m_Downstream.NotifyLoaded(cellId, true);
+            else NotifyLoaded(cellId, true);
         }
 
         public void CancelLoad(int cellId)
@@ -80,7 +83,7 @@ namespace EjoyFramework.Core.Streaming
 
         public void BeginUnload(int cellId, int layer, int cx, int cz, int contentKey)
         {
-            Capture(cellId, layer, cx, cz, contentKey);
+            if (m_LiveCells.Remove(cellId)) Capture(cellId, layer, cx, cz, contentKey);
             if (m_Inner != null) m_Inner.BeginUnload(cellId, layer, cx, cz, contentKey);
             else m_Downstream.NotifyUnloaded(cellId);
         }
@@ -94,7 +97,11 @@ namespace EjoyFramework.Core.Streaming
 
         public void NotifyLoaded(int cellId, bool success)
         {
-            if (success) Restore(cellId);
+            if (success && m_Manager.TryGetCell(cellId, out var info) && info.State == StreamingCellState.Loading)
+            {
+                Restore(cellId, info);
+                m_LiveCells.Add(cellId);
+            }
             m_Downstream.NotifyLoaded(cellId, success);
         }
 
@@ -124,11 +131,8 @@ namespace EjoyFramework.Core.Streaming
             }
         }
 
-        private void Restore(int cellId)
+        private void Restore(int cellId, StreamingCellInfo info)
         {
-            StreamingCellInfo info;
-            if (!m_Manager.TryGetCell(cellId, out info)) return;   // 已注销的迟到结果：没有可恢复的对象
-            if (info.State != StreamingCellState.Loading) return;   // Cancelling：内容马上会被卸载，不做恢复
             ByteBuffer buffer = ByteBuffer.Acquire();
             try
             {

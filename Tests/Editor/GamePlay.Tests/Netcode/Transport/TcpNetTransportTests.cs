@@ -45,6 +45,29 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Transport
         }
 
         [Test]
+        [Explicit("Requires a local TCP socket.")]
+        public void Send_RejectsOversizeBeforeFraming()
+        {
+            int port = FindFreePort();
+            var server = new TcpNetTransport();
+            var client = new TcpNetTransport();
+            var events = new Recorder(server);
+            try
+            {
+                server.StartServer(port);
+                client.Connect("127.0.0.1", port);
+                Assert.IsTrue(SpinUntil(server, client, () => events.Connected.Count == 1));
+                Assert.Throws<ArgumentOutOfRangeException>(() =>
+                    server.Send(events.Connected[0], new ArraySegment<byte>(new byte[16 * 1024 * 1024 + 1])));
+            }
+            finally
+            {
+                client.Shutdown();
+                server.Shutdown();
+            }
+        }
+
+        [Test]
         [Explicit("涉及真实套接字与后台线程，时序非确定；按需手动运行。确定性覆盖见 LoopbackTransportTests。")]
         public void LocalhostRoundTrip_ClientAndServerExchangeBytes()
         {
@@ -70,9 +93,12 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Transport
                 // 客户端 -> 服务器。
                 byte[] up = { 10, 20, 30, 40 };
                 client.Send(0, new ArraySegment<byte>(up));
-                bool gotUp = SpinUntil(server, client, () => serverRec.Data.Count >= 1);
+                up[0] = 0; // Caller may reuse its buffer as soon as Send returns.
+                client.Send(0, new ArraySegment<byte>(up));
+                bool gotUp = SpinUntil(server, client, () => serverRec.Data.Count >= 2);
                 Assert.IsTrue(gotUp, "服务器应收到客户端数据");
-                CollectionAssert.AreEqual(up, serverRec.Data[0].data);
+                CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40 }, serverRec.Data[0].data);
+                CollectionAssert.AreEqual(up, serverRec.Data[1].data);
                 Assert.AreEqual(connId, serverRec.Data[0].connId);
 
                 // 服务器 -> 客户端。

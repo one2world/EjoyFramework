@@ -200,6 +200,9 @@ namespace EjoyFramework.Tests
             Assert.AreEqual(StreamingCellState.Cancelling, mgr.GetCellState(id));
             persistence.NotifyLoaded(id, true);   // 迟到结果
             Assert.AreEqual(0, persistence.RestoreCount, "取消后的迟到结果不应恢复状态。");
+            Assert.IsTrue(store.TryGetCell(0, 0, 0, out var bytes, out int size));
+            Assert.AreEqual(2, size);
+            CollectionAssert.AreEqual(new byte[] { 1, 2 }, new[] { bytes[0], bytes[1] });
             mgr.Shutdown();
         }
 

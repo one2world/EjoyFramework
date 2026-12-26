@@ -50,7 +50,7 @@ namespace EjoyFramework.GamePlay.Unity.ThreeC
             flags |= m_Controller.Move(localDisplacement);
             Vector3 finalPos = m_Controller.transform.position;
             Vector3 relativeVelocity = (finalPos - afterPlatform) / deltaSeconds;
-            return new CharacterControllerStep(finalPos, relativeVelocity, flags, finalPos - afterPlatform == Vector3.zero ? Vector3.zero : (afterPlatform - start));
+            return new CharacterControllerStep(finalPos, relativeVelocity, flags, afterPlatform - start);
         }
 
         /// <summary>

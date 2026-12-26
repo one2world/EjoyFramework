@@ -70,6 +70,17 @@ namespace EjoyFramework.Tests
             }
         }
 
+        [Test]
+        public void NativeString_RemainsReadableAcrossCollection()
+        {
+            var handle = m_Blob.ReadString(m_Monsters.FindRowOffset(1001) + 12);
+            var bytes = handle.Utf8Bytes;
+            System.GC.Collect();
+            Assert.AreEqual(9, bytes.Length);
+            Assert.AreEqual("icon_fire", handle.ToString());
+            System.GC.KeepAlive(handle);
+        }
+
         /// <summary>
         /// 阳性对照：探测器必须能看见一次明确的托管分配。它失败说明 AllocatingGCMemory
         /// 在当前环境根本不工作——那样的话下面所有"零分配"绿灯都是假的。

@@ -25,6 +25,7 @@ namespace EjoyFramework.Core.Fsm
         private bool m_IsDestroyed;
         // OnLeave/OnEnter 中的链式 ChangeState 会入队，在当前切换完成后顺序执行。
         private bool m_IsChangingState;
+        private int m_CallbackDepth;
 
         /// <summary>
         /// 初始化有限状态机的新实例。
@@ -280,22 +281,20 @@ namespace EjoyFramework.Core.Fsm
 
             m_CurrentStateTime = 0f;
             m_CurrentState = state;
-            m_IsChangingState = true;
+            m_CallbackDepth++;
             try
             {
-                m_CurrentState.OnEnter(this);
+                m_IsChangingState = true;
+                try { m_CurrentState.OnEnter(this); }
+                finally { m_IsChangingState = false; }
+                DrainPendingStateChanges();
             }
             catch
             {
                 m_PendingStateChanges.Clear();
                 throw;
             }
-            finally
-            {
-                m_IsChangingState = false;
-            }
-
-            DrainPendingStateChanges();
+            finally { ExitCallback(); }
         }
 
         /// <summary>
@@ -477,7 +476,9 @@ namespace EjoyFramework.Core.Fsm
             }
 
             m_CurrentStateTime += deltaTime;
-            m_CurrentState.OnUpdate(this, deltaTime, unscaledDeltaTime);
+            m_CallbackDepth++;
+            try { m_CurrentState.OnUpdate(this, deltaTime, unscaledDeltaTime); }
+            finally { ExitCallback(); }
         }
 
         /// <summary>
@@ -485,7 +486,14 @@ namespace EjoyFramework.Core.Fsm
         /// </summary>
         internal override void Shutdown()
         {
-            ReferencePool.Release(this);
+            m_IsDestroyed = true;
+            if (m_CallbackDepth == 0) ReferencePool.Release(this);
+        }
+
+        // A nested callback can destroy the FSM and create a replacement immediately.
+        private void ExitCallback()
+        {
+            if (--m_CallbackDepth == 0 && m_IsDestroyed) ReferencePool.Release(this);
         }
 
         /// <summary>
@@ -518,8 +526,13 @@ namespace EjoyFramework.Core.Fsm
                 return;
             }
 
-            ChangeStateImmediately(state);
-            DrainPendingStateChanges();
+            m_CallbackDepth++;
+            try
+            {
+                ChangeStateImmediately(state);
+                DrainPendingStateChanges();
+            }
+            finally { ExitCallback(); }
         }
 
         private void ChangeStateImmediately(FsmState<T> state)
@@ -537,6 +550,11 @@ namespace EjoyFramework.Core.Fsm
                     FrameworkLog.Error("FSM '{0}' OnLeave threw: {1}", FullName, ex);
                 }
 
+                if (m_IsDestroyed)
+                {
+                    m_CurrentState = null; // OnLeave already ran.
+                    return;
+                }
                 m_CurrentStateTime = 0f;
                 m_CurrentState = state;
 
@@ -558,7 +576,7 @@ namespace EjoyFramework.Core.Fsm
         private void DrainPendingStateChanges()
         {
             int transitionCount = 0;
-            while (m_PendingStateChanges.Count > 0)
+            while (!m_IsDestroyed && m_PendingStateChanges.Count > 0)
             {
                 if (++transitionCount > MaxDeferredStateChangesPerDrain)
                 {

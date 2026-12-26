@@ -40,6 +40,17 @@ namespace EjoyFramework.Tests
         public void Setup() { Framework.MarkMainThread(); }
 
         [Test]
+        public void SetData_SameInstanceRetainsOwnership()
+        {
+            var manager = NewManager();
+            var value = IntVar(17);
+            manager.Root.SetData(value);
+            manager.Root.SetData(value);
+            Assert.AreEqual(17, value.Value);
+            manager.Root.SetData<VarInt32>(null);
+        }
+
+        [Test]
         public void Root_ExistsAndNamedRoot()
         {
             var m = NewManager();

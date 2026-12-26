@@ -442,9 +442,8 @@ namespace EjoyFramework.GamePlay.Abilities
                 if (index >= 0)
                 {
                     m_ActiveEffects.RemoveAt(index);
+                    EndEffect(expired);
                 }
-
-                EndEffect(expired);
             }
 
             m_ExpiredBuffer.Clear();

@@ -86,6 +86,16 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void StopAllLoadedSounds_CancelsPendingLoads()
+        {
+            m_Res.Async = true;
+            m_SM.PlaySound("Audio/bgm.wav", "Music", 0, null, null);
+            m_SM.StopAllLoadedSounds(0f);
+            m_Res.FlushAllPending();
+            Assert.IsEmpty(m_Helper.Playing);
+        }
+
+        [Test]
         public void AddSoundGroup_RegistersWithHelper()
         {
             Assert.IsTrue(m_Helper.Groups.Contains("Music"));

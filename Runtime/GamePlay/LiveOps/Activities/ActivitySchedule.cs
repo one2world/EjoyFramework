@@ -42,6 +42,7 @@ namespace EjoyFramework.GamePlay.Activities
 
         // 注册顺序，用于稳定枚举（ActiveActivityIds 与 Refresh 遍历）。
         private readonly List<string> m_Order;
+        private string[] m_RefreshOrder;
 
         // 上一次对外报告过的状态，供 Refresh 做差分以触发 OnStatusChanged。
         private readonly Dictionary<string, ActivityStatus> m_LastStatus;
@@ -97,6 +98,7 @@ namespace EjoyFramework.GamePlay.Activities
 
             m_Definitions.Add(def.Id, def);
             m_Order.Add(def.Id);
+            m_RefreshOrder = null;
             // 以当前时刻初始化“上次状态”，使后续 Refresh 仅在状态真正变化时触发回调。
             m_LastStatus[def.Id] = ComputeStatus(def, Now());
         }
@@ -114,6 +116,7 @@ namespace EjoyFramework.GamePlay.Activities
             }
 
             m_Order.Remove(id);
+            m_RefreshOrder = null;
             m_LastStatus.Remove(id);
             return true;
         }
@@ -231,7 +234,7 @@ namespace EjoyFramework.GamePlay.Activities
             long now = Now();
 
             // 先快照 Id，避免回调内 Define/Remove 改动集合导致枚举失效。
-            string[] ids = m_Order.ToArray();
+            var ids = m_RefreshOrder ??= m_Order.ToArray();
             for (int i = 0; i < ids.Length; i++)
             {
                 string id = ids[i];
@@ -289,6 +292,7 @@ namespace EjoyFramework.GamePlay.Activities
         {
             m_Definitions.Clear();
             m_Order.Clear();
+            m_RefreshOrder = null;
             m_LastStatus.Clear();
             OnStatusChanged = null;
         }

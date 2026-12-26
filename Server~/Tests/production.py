@@ -124,7 +124,8 @@ class ProductionTests(unittest.TestCase):
         with self.host() as a:
             a("east", "Register", "server", host="localhost", port=7777, capacity=2)
             def queue(player):
-                return a(player,"Start","match", searchId=str(uuid4()), teamSize=2, requireAcceptance=True)
+                return a(player,"Start","match", searchId=str(uuid4()), teamSize=2, requireAcceptance=True,
+                         **({"fallbackRegion": ""} if player == "owner" else {}))
             for action in ["Decline","Accept"]:
                 queue("owner")
                 result = queue("one")
@@ -212,6 +213,10 @@ class ProductionTests(unittest.TestCase):
             self.assertIsNotNone(reply["candidate"])
             client.send(b"first connection")
             self.assertEqual(server.recv(64),b"first connection")
+            # A dedicated server must use a distinct endpoint for each link.
+            other = a("two","Start","match",searchId=str(uuid4()))
+            probe = a("east","Open","datagram",matchId=other["matchId"],playerId="two")
+            server.send(bytes.fromhex(probe["probe"]))
             server.send(b"reply")
             self.assertEqual(client.recv(64),b"reply")
             self.assertTrue(a("one","Close","datagram",**options)["closed"])

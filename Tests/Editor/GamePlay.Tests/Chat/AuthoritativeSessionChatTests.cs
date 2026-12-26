@@ -14,6 +14,23 @@ namespace EjoyFramework.GamePlay.Tests.Chat
     public sealed class AuthoritativeSessionChatTests
     {
         [Test]
+        public void ProfileUpdates_ShareMemberRateBudget()
+        {
+            var router = new AuthoritativeChatRouter((id, segment) => { }, maxBurstMessages: 1, refillMessagesPerSecond: 1);
+            router.RegisterOrUpdateMember(1, 101, "Original", 1, 0, 0);
+            double now = 0;
+            var client = new SessionChatClient(packet => router.HandleClientPacket(1, packet.AsSpan(), now));
+            client.RegisterProfile("First");
+            client.RegisterProfile("Second");
+            Assert.IsTrue(router.TryGetRosterEntry(101, out var entry));
+            Assert.AreEqual("First", entry.PlayerName);
+            now++;
+            client.RegisterProfile("Second");
+            Assert.IsTrue(router.TryGetRosterEntry(101, out entry));
+            Assert.AreEqual("Second", entry.PlayerName);
+        }
+
+        [Test]
         public void MultiChannelRouting_DeduplicatesNames_SyncsRoster_SupportsWhisperReply_AndRateLimits()
         {
             var clients = new Dictionary<int, SessionChatClient>();

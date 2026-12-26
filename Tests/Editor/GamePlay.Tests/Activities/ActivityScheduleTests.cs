@@ -7,6 +7,8 @@ using System;
 using System.Collections.Generic;
 using EjoyFramework.GamePlay.Activities;
 using NUnit.Framework;
+using UnityEngine.TestTools.Constraints;
+using Is = NUnit.Framework.Is;
 
 namespace EjoyFramework.GamePlay.Tests.Activities
 {
@@ -43,6 +45,18 @@ namespace EjoyFramework.GamePlay.Tests.Activities
         private ActivitySchedule NewSchedule()
         {
             return new ActivitySchedule(() => m_Now);
+        }
+
+        [Test]
+        public void Refresh_StableScheduleDoesNotAllocate()
+        {
+            var schedule = NewSchedule();
+            schedule.Define(ActivityDefinition.Once("a", 1000, 2000));
+            for (int i = 0; i < 32; i++) schedule.Refresh();
+            Assert.That(() =>
+            {
+                for (int i = 0; i < 100; i++) schedule.Refresh();
+            }, UnityEngine.TestTools.Constraints.Is.Not.AllocatingGCMemory());
         }
 
         [Test]

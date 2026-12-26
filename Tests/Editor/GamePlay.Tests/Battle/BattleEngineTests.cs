@@ -29,6 +29,26 @@ namespace EjoyFramework.GamePlay.Tests.Battle
         // ---- 伤害减免与生命值钳制 ----
 
         [Test]
+        public void Heal_SaturatesBeforeIntegerOverflow()
+        {
+            var engine = MakeEngine(out var state);
+            var unit = MakeUnit("a", "A", 100, 10, 1, 1);
+            state.AddUnit(unit);
+            engine.Heal("a", "a", int.MaxValue);
+            Assert.AreEqual(100, unit.Stats.Hp);
+        }
+
+        [Test]
+        public void PerformAttack_InvalidTargetDoesNotReplayPreviousEvents()
+        {
+            var engine = MakeEngine(out var state);
+            state.AddUnit(MakeUnit("a", "A", 100, 10, 1, 1));
+            state.AddUnit(MakeUnit("b", "B", 100, 10, 1, 1));
+            Assert.IsNotEmpty(engine.PerformAttack("a", "b"));
+            Assert.IsEmpty(engine.PerformAttack("a", "absent"));
+        }
+
+        [Test]
         public void DealDamage_AppliesMitigation_MaxOneFloor()
         {
             BattleState state;

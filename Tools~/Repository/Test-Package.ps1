@@ -10,6 +10,16 @@ foreach ($required in @('Runtime', 'Editor', 'Tests', 'Samples~', 'Tools~', 'Ser
     if (-not (Test-Path -LiteralPath (Join-Path $root $required) -PathType Container)) { throw "Missing $required" }
 }
 $guids = @{}
+# Empty folders survive local moves but are absent in a fresh Git package.
+$entries = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($file in $files) {
+    $entry = $file
+    while ($entries.Add($entry) -and $entry.Contains('/')) {
+        $entry = $entry.Substring(0, $entry.LastIndexOf('/'))
+    }
+}
+$orphans = @($files | Where-Object { $_.EndsWith('.meta') -and -not $entries.Contains($_.Substring(0, $_.Length - 5)) })
+if ($orphans.Count) { throw "Orphan metadata: $($orphans -join ', ')" }
 foreach ($file in $files) {
     $path = Join-Path $root $file
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing tracked input: $file" }
@@ -33,17 +43,25 @@ foreach ($file in $files) {
         $guids[$guid] = $file
     }
 }
-foreach ($project in Get-ChildItem -LiteralPath (Join-Path $root 'Tools~/Ecs') -Filter '*.csproj') {
+foreach ($file in $files | Where-Object { $_ -match '^(Tools~|Server~)/.+\.csproj$' }) {
+    $project = Get-Item -LiteralPath (Join-Path $root $file)
     [xml]$xml = Get-Content -LiteralPath $project.FullName
-    foreach ($include in @($xml.Project.ItemGroup.Compile.Include) + @($xml.Project.ItemGroup.ProjectReference.Include)) {
-        if (-not $include) { continue }
-        $path = Join-Path $project.DirectoryName $include
-        if ($include -match '\*\*') {
-            $prefix = $include.Substring(0, $include.IndexOf('**')).TrimEnd('/')
-            $directory = Join-Path $project.DirectoryName $prefix
-            if (-not (Test-Path -LiteralPath $directory -PathType Container)) { throw "Missing source tree: $include" }
-            if (-not (Get-ChildItem -LiteralPath $directory -Filter '*.cs' -Recurse)) { throw "Empty source tree: $include" }
-        } elseif (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing project input: $include" }
+    foreach ($item in $xml.SelectNodes('//Compile[@Include] | //ProjectReference[@Include]')) {
+        foreach ($include in $item.Include.Split(';')) {
+            $expanded = [regex]::Replace($include, '\$\((\w+)\)', {
+                param($match)
+                $key = $match.Groups[1].Value
+                $value = $xml.SelectSingleNode("/Project/PropertyGroup/$key")
+                if (!$value) { throw "Unknown project property $key in $file" }
+                $value.InnerText
+            })
+            $path = Join-Path $project.DirectoryName $expanded
+            if ($expanded.Contains('**/')) {
+                $prefix, $filter = $expanded -split '\*\*/', 2
+                $directory = Join-Path $project.DirectoryName $prefix
+                if (!(Get-ChildItem -LiteralPath $directory -Filter $filter -File -Recurse)) { throw "Empty source tree in $file - $include" }
+            } elseif (!(Test-Path -Path $path -PathType Leaf)) { throw "Missing input in $file - $include" }
+        }
     }
 }
 $hostManifest = Get-Content -LiteralPath (Join-Path $root 'Tests~/Unity/Packages/manifest.json') -Raw | ConvertFrom-Json

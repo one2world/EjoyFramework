@@ -58,7 +58,6 @@ namespace EjoyFramework.Core.Unity
         private FrameGraphGraphic m_Graph;
         private RectTransform m_PanelRect;
         private OverlayTextBuffer m_Buffer;
-        private float[] m_Deltas;
         private float m_SinceRefresh;
         private bool m_Visible;
 

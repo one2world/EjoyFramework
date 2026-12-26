@@ -35,6 +35,19 @@ namespace EjoyFramework.GamePlay.Tests.Guide
         }
 
         [Test]
+        public void SkipDuringCompletion_DoesNotReenterOldGuide()
+        {
+            var manager = new GuideManager();
+            manager.Register(ThreeStepFlow());
+            int entered = 0;
+            manager.OnStepEntered += (m, f, s) => entered++;
+            manager.OnStepCompleted += (m, f, s) => m.SkipActiveFlow();
+            manager.ReportTrigger("click", "startButton");
+            Assert.AreEqual(0, entered);
+            Assert.IsNull(manager.ActiveFlow);
+        }
+
+        [Test]
         public void Register_AutoStart_RunsAtStepZeroAndFiresStartedAndEntered()
         {
             GuideManager manager = new GuideManager();

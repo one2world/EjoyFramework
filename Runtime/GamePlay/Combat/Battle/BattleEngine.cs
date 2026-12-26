@@ -167,7 +167,7 @@ namespace EjoyFramework.GamePlay.Battle
             }
 
             int hpBefore = target.Stats.Hp;
-            target.Stats.Hp = hpBefore + amount; // setter 自动钳制到 MaxHp
+            target.Stats.Hp = hpBefore + Math.Min(amount, target.Stats.MaxHp - hpBefore);
             int healed = target.Stats.Hp - hpBefore;
             if (healed <= 0)
             {
@@ -203,6 +203,7 @@ namespace EjoyFramework.GamePlay.Battle
             }
 
             // 顶层调用：DealDamage 排空整条效果链；其间收集的事件即本次攻击（含连锁）的完整结果。
+            m_EmittedThisCall.Clear();
             DealDamage(sourceId, targetId, source.Stats.Attack);
             return new List<BattleEvent>(m_EmittedThisCall);
         }

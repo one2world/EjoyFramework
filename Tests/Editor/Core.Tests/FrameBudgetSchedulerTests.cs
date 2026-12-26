@@ -33,6 +33,21 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void Step_CannotCompleteReplacementInRecycledSlot()
+        {
+            ScheduledTask original = default;
+            ScheduledTask replacement = default;
+            original = m_Scheduler.Schedule(new SelfCancellingTask(() =>
+            {
+                m_Scheduler.Cancel(original);
+                replacement = m_Scheduler.Schedule(new CountingTask(2));
+            }));
+            m_Scheduler.BudgetMilliseconds = 0;
+            m_Scheduler.Update(0, 0);
+            Assert.AreEqual(ScheduledTaskStatus.Pending, m_Scheduler.GetStatus(replacement));
+        }
+
+        [Test]
         public void Schedule_ProgressesAcrossFrames_AndCompletes()
         {
             var task = new CountingTask(steps: 5);

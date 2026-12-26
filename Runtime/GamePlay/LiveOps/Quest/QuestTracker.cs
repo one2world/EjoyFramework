@@ -262,7 +262,7 @@ namespace EjoyFramework.GamePlay.Quest
             state.Status = QuestStatus.Available;
             OnQuestAvailable?.Invoke(this, state);
 
-            if (state.Definition.AutoActivate)
+            if (state.Status == QuestStatus.Available && state.Definition.AutoActivate)
             {
                 state.Status = QuestStatus.Active;
             }

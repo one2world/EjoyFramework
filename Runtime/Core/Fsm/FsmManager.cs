@@ -192,8 +192,9 @@ namespace EjoyFramework.Core.Fsm
             FsmBase fsm = null;
             if (m_Fsms.TryGetValue(typeNamePair, out fsm))
             {
+                m_Fsms.Remove(typeNamePair);
                 fsm.Shutdown();
-                return m_Fsms.Remove(typeNamePair);
+                return true;
             }
 
             return false;

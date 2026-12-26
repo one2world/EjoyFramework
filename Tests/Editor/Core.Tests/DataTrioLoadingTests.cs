@@ -40,6 +40,25 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void SameName_OutOfOrderLoadsReleaseBothAssets()
+        {
+            int released = 0;
+            var coordinator = new EjoyFramework.Core.AssetLoadCoordinator((n, t, u) => { }, (n, e, u) => { },
+                asset => released++, "", "");
+            var first = new MockAssetLoadHandle { UserData = "asset" };
+            var second = new MockAssetLoadHandle { UserData = "asset" };
+            coordinator.BeginLoad("asset", first, "first", (n, asset, user) => asset == user);
+            coordinator.BeginLoad("asset", second, "second", (n, asset, user) => asset == user);
+            second.FireSuccess("second");
+            first.FireSuccess("first");
+            Assert.AreEqual(2, released);
+            var pending = new MockAssetLoadHandle { UserData = "asset" };
+            coordinator.BeginLoad("asset", pending, null, null);
+            coordinator.Clear();
+            Assert.IsTrue(pending.IsDone);
+        }
+
+        [Test]
         public void Config_LoadAsset_PopulatesAndFiresSuccess()
         {
             var res = new MockResourceManager { AssetFactory = _ => "Title\thello\ttrue\t42\t3.14" };

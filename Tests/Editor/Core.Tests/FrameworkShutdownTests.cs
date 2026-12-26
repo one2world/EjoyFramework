@@ -149,6 +149,26 @@ namespace EjoyFramework.Tests
             public override void Shutdown() { }
         }
 
+        private sealed class ShutdownObserver : FrameworkModule
+        {
+            public P_Ten Dependency;
+            public override int Priority => -10;
+            public override void Update(float dt, float unscaled) { }
+            public override void Shutdown() => Dependency = Framework.GetModule<P_Ten>();
+        }
+
+        [Test]
+        public void Shutdown_ExistingDependencyRemainsAvailableUntilReleased()
+        {
+            var dependency = new P_Ten();
+            var observer = new ShutdownObserver();
+            Framework.RegisterModule<P_Ten>(dependency);
+            Framework.RegisterModule(observer);
+            Framework.Shutdown();
+            Assert.AreSame(dependency, observer.Dependency);
+            Assert.IsFalse(Framework.HasModule<P_Ten>());
+        }
+
         [Test]
         public void Shutdown_LowPriorityFirst_HighPriorityLast()
         {

@@ -211,16 +211,18 @@ namespace EjoyFramework.GamePlay.Atmosphere
 
             DayPhase oldPhase = m_Phase;
 
-            m_Normalized += deltaSeconds / m_DayLengthSeconds;
-
-            // 单帧可能跨过多天，逐天结算以保证每天都触发一次 OnNewDay。
-            while (m_Normalized >= 1f)
+            double total = m_Normalized + (double)deltaSeconds / m_DayLengthSeconds;
+            if (double.IsNaN(total) || total >= (double)int.MaxValue - m_DayCount + 1)
+                throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
+            int days = (int)total;
+            m_Normalized = (float)(total - days);
+            if (OnNewDay == null) m_DayCount += days;
+            else
             {
-                m_Normalized -= 1f;
-                m_DayCount++;
-                if (OnNewDay != null)
+                for (int i = 0; i < days; i++)
                 {
-                    OnNewDay(this, m_DayCount);
+                    m_DayCount++;
+                    OnNewDay?.Invoke(this, m_DayCount);
                 }
             }
 

@@ -30,6 +30,29 @@ namespace EjoyFramework.Tests
             ReferencePool.RemoveAll<ThrowingRef>();
         }
 
+        private sealed class EqualReference : IReference
+        {
+            public void Clear() { }
+            public override bool Equals(object obj) => obj is EqualReference;
+            public override int GetHashCode() => 1;
+        }
+
+        [Test]
+        public void StrictCheck_DistinguishesEqualInstances()
+        {
+            bool previous = ReferencePool.EnableStrictCheck;
+            try
+            {
+                ReferencePool.EnableStrictCheck = true;
+                var a = ReferencePool.Acquire<EqualReference>();
+                var b = ReferencePool.Acquire<EqualReference>();
+                ReferencePool.Release(a);
+                ReferencePool.Release(b);
+                Assert.Throws<FrameworkException>(() => ReferencePool.Release(a));
+            }
+            finally { ReferencePool.EnableStrictCheck = previous; }
+        }
+
         [Test]
         public void Acquire_ReusesReleasedInstance()
         {

@@ -88,6 +88,7 @@ namespace EjoyFramework.Core.DataNode
             public T GetData<T>() where T : Variable { return (T)m_Data; }
             public void SetData<T>(T data) where T : Variable
             {
+                if (ReferenceEquals(m_Data, data)) return;
                 if (m_Data != null) ReferencePool.Release(m_Data);
                 m_Data = data;
             }

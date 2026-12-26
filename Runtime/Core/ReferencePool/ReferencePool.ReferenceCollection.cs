@@ -11,6 +11,13 @@ namespace EjoyFramework.Core
 {
     public static partial class ReferencePool
     {
+        private sealed class IdentityComparer : IEqualityComparer<IReference>
+        {
+            internal static readonly IdentityComparer Instance = new IdentityComparer();
+            public bool Equals(IReference x, IReference y) => ReferenceEquals(x, y);
+            public int GetHashCode(IReference value) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
+        }
+
         /// <summary>
         /// 引用集合：每类型一个。
         /// 修复：
@@ -162,7 +169,7 @@ namespace EjoyFramework.Core
                 {
                     if (m_StrictCheckEnabled())
                     {
-                        if (m_StrictSet == null) m_StrictSet = new HashSet<IReference>();
+                        if (m_StrictSet == null) m_StrictSet = new HashSet<IReference>(IdentityComparer.Instance);
                         if (!m_StrictSet.Add(reference))
                         {
                             // 重复释放：该对象上一次 Release 已经把 UsingReferenceCount 减过一次了，
