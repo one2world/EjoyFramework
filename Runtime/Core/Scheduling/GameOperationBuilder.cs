@@ -5,33 +5,53 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace EjoyFramework.Core.Scheduling
 {
     // Only the suspended state is pooled. Shared results remain valid after every observer resumes.
     internal sealed class OperationRunner<TMachine> : IReference where TMachine : IAsyncStateMachine
     {
-        private readonly Action m_Resume;
+        internal readonly Action ResumeAction;
         private TMachine m_Machine;
 
-        public OperationRunner() => m_Resume = Resume;
+        private int m_ForeignState;
 
-        internal static Action Capture(ref TMachine machine)
+        public OperationRunner() => ResumeAction = Resume;
+
+        internal static OperationRunner<TMachine> Capture<TAwaiter>(ref TMachine machine)
         {
-            var runner = ReferencePool.Acquire<OperationRunner<TMachine>>();
+            // Foreign awaiters can retain a callback after throwing during registration.
+            // Never expose a reusable runner to them.
+            var runner = AwaiterTraits<TAwaiter>.Trusted
+                ? ReferencePool.Acquire<OperationRunner<TMachine>>()
+                : new OperationRunner<TMachine> { m_ForeignState = 1 };
             runner.m_Machine = machine;
-            return runner.m_Resume;
+            return runner;
         }
 
         private void Resume()
         {
             // Copy before returning the runner. MoveNext may synchronously suspend or reenter.
+            bool pooled = m_ForeignState == 0;
+            if (!pooled && Interlocked.Exchange(ref m_ForeignState, 2) != 1) return;
             var machine = m_Machine;
-            ReferencePool.Release(this);
+            if (pooled) ReferencePool.Release(this);
+            else Clear();
             machine.MoveNext();
         }
 
+        internal void RegistrationFailed()
+        {
+            if (Interlocked.CompareExchange(ref m_ForeignState, 2, 1) == 1) Clear();
+        }
+
         public void Clear() => m_Machine = default;
+    }
+
+    internal static class AwaiterTraits<TAwaiter>
+    {
+        internal static readonly bool Trusted = typeof(IOperationAwaiter).IsAssignableFrom(typeof(TAwaiter));
     }
 
     public struct GameOperationBuilder<T>
@@ -52,20 +72,28 @@ namespace EjoyFramework.Core.Scheduling
 
         public void SetException(Exception error) => (m_Source ??= new OperationSource<T>()).SetException(error);
 
-        private Action Suspend<TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine
+        private OperationRunner<TMachine> Suspend<TAwaiter, TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine
         {
             // Install the shared result before copying the state machine, including its builder.
             m_Source ??= new OperationSource<T>();
-            return OperationRunner<TMachine>.Capture(ref machine);
+            return OperationRunner<TMachine>.Capture<TAwaiter>(ref machine);
         }
 
         public void AwaitOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
-            where TAwaiter : INotifyCompletion where TMachine : IAsyncStateMachine =>
-            awaiter.OnCompleted(Suspend(ref machine));
+            where TAwaiter : INotifyCompletion where TMachine : IAsyncStateMachine
+        {
+            var runner = Suspend<TAwaiter, TMachine>(ref machine);
+            try { awaiter.OnCompleted(runner.ResumeAction); }
+            catch { runner.RegistrationFailed(); throw; }
+        }
 
         public void AwaitUnsafeOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
-            where TAwaiter : ICriticalNotifyCompletion where TMachine : IAsyncStateMachine =>
-            awaiter.UnsafeOnCompleted(Suspend(ref machine));
+            where TAwaiter : ICriticalNotifyCompletion where TMachine : IAsyncStateMachine
+        {
+            var runner = Suspend<TAwaiter, TMachine>(ref machine);
+            try { awaiter.UnsafeOnCompleted(runner.ResumeAction); }
+            catch { runner.RegistrationFailed(); throw; }
+        }
     }
 
     public struct GameOperationBuilder

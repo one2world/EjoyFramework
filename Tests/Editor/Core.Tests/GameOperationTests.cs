@@ -141,6 +141,74 @@ namespace EjoyFramework.Tests
             Assert.That(source.Operation.Result, Is.InRange(0, 31));
         }
 
+        private sealed class ExternalAwaiter : System.Runtime.CompilerServices.INotifyCompletion
+        {
+            public Action Resume;
+            public bool Fail;
+            public bool IsCompleted => false;
+            public ExternalAwaiter GetAwaiter() => this;
+            public void GetResult() { }
+            public void OnCompleted(Action continuation)
+            {
+                Resume = continuation;
+                if (Fail) throw new InvalidOperationException("registration");
+            }
+        }
+
+        private static async GameOperation AwaitExternal(ExternalAwaiter gate, Action onResume)
+        {
+            await gate;
+            onResume();
+        }
+
+        [Test]
+        public void ForeignCallbackCannotWakeAnotherOperationOrResumeAfterRegistrationFailure()
+        {
+            int calls = 0;
+            var broken = new ExternalAwaiter { Fail = true };
+            var failed = AwaitExternal(broken, () => calls++);
+            Assert.IsTrue(failed.IsFaulted);
+            broken.Resume();
+            Assert.AreEqual(0, calls);
+            var first = new ExternalAwaiter();
+            var second = new ExternalAwaiter();
+            var left = AwaitExternal(first, () => calls++);
+            first.Resume();
+            var right = AwaitExternal(second, () => calls++);
+            first.Resume();
+            Assert.IsTrue(left.IsCompleted);
+            Assert.IsFalse(right.IsCompleted);
+            second.Resume();
+            Assert.AreEqual(2, calls);
+        }
+
+        [Test]
+        public void LongSynchronousChainDrainsOnOwnerWithoutRecursionOverflow()
+        {
+            var source = new OperationSource<int>();
+            var last = source.Operation;
+            for (int i = 0; i < 10000; i++) last = Sum(last, GameOperation.FromResult(1));
+            source.SetResult(0);
+            Assert.AreEqual(10000, last.Result);
+        }
+
+        [Test]
+        public void PostedObserverFailureCannotEscapeTheDispatcher()
+        {
+            var context = new Mailbox();
+            var previous = SynchronizationContext.Current;
+            var source = new OperationSource<int>(deferContinuations: true);
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+                source.Operation.GetAwaiter().OnCompleted(() => throw new FormatException("observer"));
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            source.SetResult(7);
+            context.Pending(context.Value);
+            Assert.AreEqual(7, source.Operation.Result);
+        }
+
 #if NET8_0_OR_GREATER
         [Test]
         public void SynchronousAsyncChainDoesNotAllocateInRelease()

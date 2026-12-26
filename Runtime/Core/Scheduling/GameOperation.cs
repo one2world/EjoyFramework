@@ -26,7 +26,7 @@ namespace EjoyFramework.Core.Scheduling
         public Awaiter GetAwaiter() => new Awaiter(this, true);
         public Awaiter ConfigureAwait(bool captureContext) => new Awaiter(this, captureContext);
 
-        public readonly struct Awaiter : ICriticalNotifyCompletion
+        public readonly struct Awaiter : IOperationAwaiter
         {
             private readonly GameOperation<T> m_Operation;
             private readonly bool m_Capture;
@@ -63,7 +63,7 @@ namespace EjoyFramework.Core.Scheduling
         public Awaiter GetAwaiter() => new Awaiter(m_Inner.GetAwaiter());
         public Awaiter ConfigureAwait(bool captureContext) => new Awaiter(m_Inner.ConfigureAwait(captureContext));
 
-        public readonly struct Awaiter : ICriticalNotifyCompletion
+        public readonly struct Awaiter : IOperationAwaiter
         {
             private readonly GameOperation<bool>.Awaiter m_Inner;
             internal Awaiter(GameOperation<bool>.Awaiter inner) => m_Inner = inner;

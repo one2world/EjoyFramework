@@ -10,6 +10,60 @@ using System.Threading;
 
 namespace EjoyFramework.Core.Scheduling
 {
+    // Pooled runners are safe only with framework awaiters that guarantee exactly one invocation.
+    internal interface IOperationAwaiter : System.Runtime.CompilerServices.ICriticalNotifyCompletion { }
+
+    internal readonly struct OperationContinuation
+    {
+        private static readonly SendOrPostCallback s_Post = InvokeOnTarget;
+        private static readonly WaitCallback s_Run = InvokeOnTarget;
+        [ThreadStatic] private static int s_Depth;
+        [ThreadStatic] private static Queue<Action> s_Overflow;
+        private readonly SynchronizationContext m_Context;
+        internal readonly Action Callback;
+
+        internal OperationContinuation(Action callback, bool capture)
+        {
+            Callback = callback ?? throw new ArgumentNullException(nameof(callback));
+            var context = capture ? SynchronizationContext.Current : null;
+            m_Context = context?.GetType() == typeof(SynchronizationContext) ? null : context;
+        }
+
+        internal void Invoke(bool defer)
+        {
+            if (m_Context != null && (defer || m_Context != SynchronizationContext.Current))
+                m_Context.Post(s_Post, Callback);
+            else if (defer) ThreadPool.QueueUserWorkItem(s_Run, Callback);
+            else InvokeOnTarget(Callback);
+        }
+
+        // Limit nested synchronous completions without switching threads or delaying a frame.
+        private static void InvokeOnTarget(object state)
+        {
+            var callback = (Action)state;
+            if (s_Depth >= 32)
+            {
+                (s_Overflow ??= new Queue<Action>()).Enqueue(callback);
+                return;
+            }
+
+            s_Depth++;
+            try
+            {
+                Run(callback);
+                if (s_Depth == 1 && s_Overflow != null)
+                    while (s_Overflow.Count != 0) Run(s_Overflow.Dequeue());
+            }
+            finally { s_Depth--; }
+        }
+
+        private static void Run(Action callback)
+        {
+            try { callback(); }
+            catch (Exception error) { FrameworkLog.Error("Operation continuation failed: {0}", error); }
+        }
+    }
+
     /// <summary>First completion wins. All observers can read the same terminal result.</summary>
     public class OperationSource<T>
     {
@@ -19,8 +73,8 @@ namespace EjoyFramework.Core.Scheduling
         private CancellationToken m_Cancellation;
         private T m_Result;
         private ExceptionDispatchInfo m_Error;
-        private Continuation m_First;
-        private List<Continuation> m_Others;
+        private OperationContinuation m_First;
+        private List<OperationContinuation> m_Others;
 
         public OperationSource(bool deferContinuations = false) => m_Defer = deferContinuations;
         public GameOperation<T> Operation => new GameOperation<T>(this);
@@ -36,46 +90,15 @@ namespace EjoyFramework.Core.Scheduling
             return m_Result;
         }
 
-        private readonly struct Continuation
-        {
-            private static readonly SendOrPostCallback s_Post = state => ((Action)state)();
-            private static readonly WaitCallback s_Run = state => ((Action)state)();
-            private readonly SynchronizationContext m_Context;
-            internal readonly Action Callback;
-
-            internal Continuation(Action callback, bool capture)
-            {
-                Callback = callback;
-                var context = capture ? SynchronizationContext.Current : null;
-                m_Context = context?.GetType() == typeof(SynchronizationContext) ? null : context;
-            }
-
-            internal void Invoke(bool defer)
-            {
-                try
-                {
-                    if (m_Context != null && (defer || m_Context != SynchronizationContext.Current))
-                        m_Context.Post(s_Post, Callback);
-                    else if (defer) ThreadPool.QueueUserWorkItem(s_Run, Callback);
-                    else Callback();
-                }
-                catch (Exception error)
-                {
-                    // A manually registered observer must not suppress the remaining observers.
-                    FrameworkLog.Error("Operation continuation failed: {0}", error);
-                }
-            }
-        }
-
         internal void Subscribe(Action callback, bool capture)
         {
-            var next = new Continuation(callback, capture);
+            var next = new OperationContinuation(callback, capture);
             lock (this)
             {
                 if (!IsCompleted)
                 {
                     if (m_First.Callback == null) m_First = next;
-                    else (m_Others ??= new List<Continuation>()).Add(next);
+                    else (m_Others ??= new List<OperationContinuation>()).Add(next);
                     return;
                 }
             }
@@ -105,8 +128,8 @@ namespace EjoyFramework.Core.Scheduling
 
         private bool Complete(Status status, T result, ExceptionDispatchInfo error = null, CancellationToken cancellation = default)
         {
-            Continuation first;
-            List<Continuation> others;
+            OperationContinuation first;
+            List<OperationContinuation> others;
             lock (this)
             {
                 if (IsCompleted) return false;
