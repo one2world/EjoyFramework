@@ -61,3 +61,15 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Verify prediction and replay
         run: dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj --configuration Release --filter "FullyQualifiedName~PredictionGroup|FullyQualifiedName~TickPredictionCoordinator|FullyQualifiedName~PredictedEventLedger"
+      - name: Verify exclusive file lock and mapping fallback
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $case = 'ConfigBlobFile_OpenFile_MmapAndFallbackBothFail_ReportsBothReasons'
+          $results = Join-Path $env:RUNNER_TEMP 'config-blob'
+          dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --filter "FullyQualifiedName=EjoyFramework.Tests.ConfigBlobTests.$case" --results-directory $results --logger "trx;LogFileName=lock.trx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content (Join-Path $results 'lock.trx') -Raw
+          $passed = @($report.TestRun.Results.UnitTestResult | Where-Object { $_.testName -eq $case -and $_.outcome -eq 'Passed' })
+          if ($passed.Count -ne 1) { throw "Expected exactly one passing result for $case" }
+          Write-Host "Passed $case on Windows"
