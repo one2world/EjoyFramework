@@ -358,6 +358,7 @@ namespace EjoyFramework.Core
                 }
             }
 
+            Scheduling.OperationContinuation.EndSession();
             try { ReferencePool.ClearAll(); } catch (Exception ex) { FrameworkLog.Error("ReferencePool.ClearAll: {0}", ex); }
             FrameworkLog.SetLogHelper(null);
         }

@@ -35,6 +35,8 @@ jobs:
         run: dotnet test Tools~/Core/EjoyFramework.Core.Lifecycle.Tests.csproj --configuration Release
       - name: Test engine-agnostic requirement suites (input, console, chat, matchmaking, 3C)
         run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release
+      - name: Check operation allocation, cancellation race and retained pool size
+        run: dotnet run --project Tools~/Core/EjoyFramework.Core.OperationProbe.csproj -c Release -- 100000 10000
       - name: Test bounded tick codecs and sessions
         run: |
           dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Codec.Tests.csproj --configuration Release
@@ -73,3 +75,37 @@ jobs:
           $passed = @($report.TestRun.Results.UnitTestResult | Where-Object { $_.testName -eq $case -and $_.outcome -eq 'Passed' })
           if ($passed.Count -ne 1) { throw "Expected exactly one passing result for $case" }
           Write-Host "Passed $case on Windows"
+  operation-costs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      DOTNET_TieredCompilation: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 90bc48802efc2543faa4a48b61f981732fc04183
+          path: operation-baseline
+          sparse-checkout: Runtime/Core
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Compare Task and operation costs on the same runner
+        shell: pwsh
+        run: |
+          $project = 'Tools~/Core/OperationCosts/OperationCosts.csproj'
+          $baseline = (Resolve-Path operation-baseline).Path
+          foreach ($revision in 'main', 'candidate', 'candidate', 'main') {
+            $options = @()
+            if ($revision -eq 'main') { $options = @('-p:TaskBaseline=true', "-p:FrameworkRoot=$baseline") }
+            Write-Host "Measuring $revision"
+            $lines = dotnet run --project $project -c Release @options
+            $lines | Write-Host
+            if ($LASTEXITCODE -ne 0 -or $lines -notcontains 'COST end') { throw 'Benchmark did not complete' }
+            if ($revision -eq 'candidate' -and !($lines -match '^COST False single .* alloc=0 gc=0$')) {
+              throw 'Single-consumer steady state allocated or triggered a collection'
+            }
+          }

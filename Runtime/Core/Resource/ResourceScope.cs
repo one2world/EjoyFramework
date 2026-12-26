@@ -210,7 +210,13 @@ namespace EjoyFramework.Core.Resource
             int priority = 0) where T : class
         {
             if (cancellationToken.IsCancellationRequested) return GameOperation.FromCanceled<T>(cancellationToken);
-            return LoadAssetOnceAsync<T>(name, cancellationToken, priority).Preserve();
+            var handle = LoadAsset(name, typeof(T), priority);
+            if (handle.Status == LoadAssetStatus.Done && !cancellationToken.IsCancellationRequested && handle.Asset is T asset)
+                return GameOperation.FromResult(asset);
+
+            var source = new OperationSource<T>();
+            Observe(handle, cancellationToken, new AssetCompletion<T>(source));
+            return source.Operation;
         }
 
         /// <summary>Await once. The scope retains the asset until release, just as for LoadAssetAsync.</summary>
@@ -228,15 +234,47 @@ namespace EjoyFramework.Core.Resource
                 return SingleUseOperation<T>.FromResult(asset);
 
             var source = SingleUseSource<T>.Rent();
-            var observer = ReferencePool.Acquire<AssetObserver<T>>();
-            try { observer.Bind(this, source, handle, cancellationToken); }
+            Observe(handle, cancellationToken, new AssetCompletion<T>(source));
+            return source.Operation;
+        }
+
+        // Select the result lifetime once. Both paths share exactly one handle and cancellation subscription.
+        private readonly struct AssetCompletion<T>
+        {
+            private readonly OperationSource<T> m_Shared;
+            private readonly SingleUseSource<T> m_Once;
+
+            internal AssetCompletion(OperationSource<T> shared) { m_Shared = shared; m_Once = default; }
+            internal AssetCompletion(SingleUseSource<T> once) { m_Once = once; m_Shared = null; }
+            internal void Abandon() { if (m_Shared == null) m_Once.TryAbandon(); }
+            internal void Cancel(CancellationToken token)
+            {
+                if (m_Shared != null) m_Shared.SetCanceled(token);
+                else m_Once.TrySetCanceled(token);
+            }
+            internal void Succeed(T value)
+            {
+                if (m_Shared != null) m_Shared.SetResult(value);
+                else m_Once.TrySetResult(value);
+            }
+            internal void Fail(Exception error)
+            {
+                if (m_Shared != null) m_Shared.SetException(error);
+                else m_Once.TrySetException(error);
+            }
+        }
+
+        private void Observe<T>(IAssetLoadHandle handle, CancellationToken token, AssetCompletion<T> source) where T : class
+        {
+            var observer = ReferencePool.Operations<AssetObserver<T>>.Rent(out var pool);
+            observer.Pool = pool;
+            try { observer.Bind(this, source, handle, token); }
             catch
             {
                 observer.Unbind(handle);
-                source.TryAbandon();
+                source.Abandon();
                 throw;
             }
-            return source.Operation;
         }
 
         private sealed class AssetObserver<T> : IReference where T : class
@@ -244,7 +282,8 @@ namespace EjoyFramework.Core.Resource
             private static readonly Action<object> s_Cancel = state => ((AssetObserver<T>)state).Cancel();
             private readonly Action<IAssetLoadHandle> m_Complete;
             private ResourceScope m_Owner;
-            private SingleUseSource<T> m_Source;
+            internal ReferencePool.ReferenceCollection Pool;
+            private AssetCompletion<T> m_Source;
             private CancellationToken m_Token;
             private CancellationTokenRegistration m_Registration;
             private CancellationTarget m_Target;
@@ -252,7 +291,7 @@ namespace EjoyFramework.Core.Resource
 
             public AssetObserver() => m_Complete = Complete;
 
-            internal void Bind(ResourceScope owner, SingleUseSource<T> source, IAssetLoadHandle handle, CancellationToken token)
+            internal void Bind(ResourceScope owner, AssetCompletion<T> source, IAssetLoadHandle handle, CancellationToken token)
             {
                 m_Owner = owner;
                 m_Source = source;
@@ -273,7 +312,7 @@ namespace EjoyFramework.Core.Resource
             {
                 handle.Completed -= m_Complete;
                 m_Registration.Dispose();
-                ReferencePool.Release(this);
+                Pool.Release(this);
             }
 
             private void Complete(IAssetLoadHandle handle)
@@ -288,17 +327,18 @@ namespace EjoyFramework.Core.Resource
                     for (int i = owner.m_Entries.Count - 1; i >= 0; i--)
                         if (ReferenceEquals(owner.m_Entries[i].Handle, handle)) owner.m_Entries.RemoveAt(i);
                     owner.m_Resources.UnloadAsset(handle.Asset);
-                    source.TrySetCanceled(token);
+                    source.Cancel(token);
                 }
                 else if (owner.IsDisposed || handle.Status == LoadAssetStatus.Cancelled)
-                    source.TrySetCanceled(token);
+                    source.Cancel(token);
                 else if (handle.Status == LoadAssetStatus.Done && handle.Asset is T typed)
-                    source.TrySetResult(typed);
-                else source.TrySetException(new FrameworkException(handle.ErrorMessage ?? "Unexpected asset type: " + handle.AssetName));
+                    source.Succeed(typed);
+                else source.Fail(new FrameworkException(handle.ErrorMessage ?? "Unexpected asset type: " + handle.AssetName));
             }
 
             public void Clear()
             {
+                Pool = null;
                 m_Owner = null;
                 m_Source = default;
                 m_Handle = null;

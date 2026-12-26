@@ -81,7 +81,7 @@ namespace EjoyFramework.Core.Patch
             {
                 // Ownership is snapshotted on the main thread. No new version can be published while trimming.
                 var files = Candidates(null, out long before);
-                return await GameOperation.Run(() => DeleteCandidates(files, before, targetBytes));
+                return await s_FileWork.Run(() => DeleteCandidates(files, before, targetBytes));
             }
             finally { m_Busy = false; }
         }
@@ -92,19 +92,19 @@ namespace EjoyFramework.Core.Patch
             try
             {
                 // Do not invalidate a live reader. Reconcile damaged selections before reclaiming their files.
-                if (m_Current != null && !await GameOperation.Run(() => Complete(m_Current)))
+                if (m_Current != null && !await s_FileWork.Run(() => Complete(m_Current)))
                 {
-                    if (m_Previous != null && await GameOperation.Run(() => Complete(m_Previous))) Commit(m_Previous, null);
+                    if (m_Previous != null && await s_FileWork.Run(() => Complete(m_Previous))) Commit(m_Previous, null);
                     else
                     {
                         File.Delete(m_IndexPath);
                         m_Current = m_Previous = null;
                     }
                 }
-                else if (m_Previous != null && !await GameOperation.Run(() => Complete(m_Previous)))
+                else if (m_Previous != null && !await s_FileWork.Run(() => Complete(m_Previous)))
                     Commit(m_Current, null);
                 var files = Candidates(null, out long before);
-                return await GameOperation.Run(() => DeleteCandidates(files, before, 0));
+                return await s_FileWork.Run(() => DeleteCandidates(files, before, 0));
             }
             finally { m_Busy = false; }
         }

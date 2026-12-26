@@ -19,6 +19,14 @@ namespace EjoyFramework.Core.Scheduling
             if (operations.Count == 0) return Completed;
             if (operations.Count == 1) return operations[0];
             int count = operations.Count;
+            if (count == 2)
+            {
+                var first = operations[0];
+                var second = operations[1];
+                if (first.IsCompleted && !first.IsFaulted && !first.IsCanceled) return second;
+                if (second.IsCompleted && !second.IsFaulted && !second.IsCanceled) return first;
+                return Join(first, second);
+            }
             var snapshot = BufferPool<GameOperation>.Rent(count);
             try
             {
@@ -32,6 +40,19 @@ namespace EjoyFramework.Core.Scheduling
             return Drain(snapshot, count, snapshot);
         }
 
+        private static async GameOperation Join(GameOperation first, GameOperation second)
+        {
+            Exception failure = null;
+            try { await first.ConfigureAwait(false); }
+            catch (Exception error) { failure = error; }
+            try { await second.ConfigureAwait(false); }
+            catch (Exception error)
+            {
+                if (failure == null || failure is OperationCanceledException) failure = error;
+            }
+            if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+
         internal static GameOperation Drain(IReadOnlyList<GameOperation> operations) =>
             Drain(operations, operations.Count, null);
 
@@ -42,7 +63,7 @@ namespace EjoyFramework.Core.Scheduling
                 Exception first = null;
                 for (int i = 0; i < count; i++)
                 {
-                    try { await operations[i]; }
+                    try { await operations[i].ConfigureAwait(false); }
                     catch (Exception error)
                     {
                         if (first == null || first is OperationCanceledException) first = error;
@@ -67,7 +88,7 @@ namespace EjoyFramework.Core.Scheduling
             if (work == null) throw new ArgumentNullException(nameof(work));
             if (token.IsCancellationRequested) return FromCanceled<T>(token);
             var source = new OperationSource<T>();
-            ThreadPool.QueueUserWorkItem(_ =>
+            if (!ThreadPool.QueueUserWorkItem(_ =>
             {
                 T result;
                 try
@@ -77,7 +98,7 @@ namespace EjoyFramework.Core.Scheduling
                 }
                 catch (Exception error) { source.SetException(error); return; }
                 source.SetResult(result);
-            });
+            })) source.SetException(new InvalidOperationException("Thread pool rejected work."));
             return source.Operation;
         }
 

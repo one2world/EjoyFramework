@@ -20,6 +20,57 @@ namespace EjoyFramework.Core
         private static readonly Dictionary<Type, ReferenceCollection> s_ReferenceCollections = new Dictionary<Type, ReferenceCollection>();
         private static volatile bool s_EnableStrictCheck = false;
         private static int s_DefaultMaxCapacity = 0;
+        private static int s_OperationCapacity = 256;
+
+        /// <summary>Idle limit per closed asynchronous type. Active operations are never evicted.</summary>
+        public static int OperationCapacity
+        {
+            get => Volatile.Read(ref s_OperationCapacity);
+            set
+            {
+                if (value < 1) throw new ArgumentOutOfRangeException(nameof(value));
+                lock (s_ReferenceCollections)
+                {
+                    Volatile.Write(ref s_OperationCapacity, value);
+                    foreach (var pool in s_ReferenceCollections.Values)
+                        if (pool.IsOperationPool) pool.MaxCapacity = OperationLimit;
+                }
+            }
+        }
+
+        private static int OperationLimit => s_DefaultMaxCapacity > 0
+            ? Math.Min(s_OperationCapacity, s_DefaultMaxCapacity) : s_OperationCapacity;
+
+        /// <summary>Release cached async objects at a memory-pressure boundary.</summary>
+        public static void TrimOperations()
+        {
+            lock (s_ReferenceCollections)
+                foreach (var pool in s_ReferenceCollections.Values)
+                    if (pool.IsOperationPool) pool.RemoveAll();
+        }
+
+        // Avoid the global type dictionary and its lock on each suspension. Rentals keep
+        // their original owner so a completion after ClearAll cannot debit the next pool.
+        internal static class Operations<T> where T : class, IReference, new()
+        {
+            private static volatile ReferenceCollection s_Current;
+
+            internal static T Rent(out ReferenceCollection owner)
+            {
+                owner = s_Current;
+                if (owner == null || owner.Retired)
+                {
+                    lock (s_ReferenceCollections)
+                    {
+                        owner = GetReferenceCollection(typeof(T));
+                        owner.IsOperationPool = true;
+                        owner.MaxCapacity = OperationLimit;
+                        s_Current = owner;
+                    }
+                }
+                return owner.Acquire<T>();
+            }
+        }
 
         public static bool EnableStrictCheck
         {
@@ -77,6 +128,7 @@ namespace EjoyFramework.Core
                 int idx = 0;
                 foreach (KeyValuePair<Type, ReferenceCollection> kvp in s_ReferenceCollections)
                 {
+                    kvp.Value.Retired = true;
                     all[idx++] = kvp.Value;
                 }
                 s_ReferenceCollections.Clear();

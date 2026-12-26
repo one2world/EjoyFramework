@@ -85,9 +85,58 @@ internal sealed class ThreadAllocationProbe : IAllocationProbe
     {
         GameOperationProbe.Run(args.Length == 0 ? 100000 : int.Parse(args[0]), new ThreadAllocationProbe(), Console.WriteLine);
         if (args.Length > 1) Race(int.Parse(args[1]));
+        MeasureSuspension();
+        Burst(50000);
     }
 
     private static async SingleUseOperation<int> Increment(SingleUseOperation<int> input) => await input + 1;
+
+    private static void MeasureSuspension()
+    {
+        const int iterations = 1024;
+        var samples = new double[31];
+        long sum = 0;
+        for (int batch = -2; batch < samples.Length; batch++)
+        {
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < iterations; i++)
+            {
+                var source = SingleUseSource<int>.Rent();
+                var pending = Increment(source.Operation);
+                source.TrySetResult(i);
+                sum += pending.GetAwaiter().GetResult();
+            }
+            if (batch >= 0)
+                samples[batch] = (Stopwatch.GetTimestamp() - start) * 1e9 / Stopwatch.Frequency / iterations;
+        }
+        if (sum != (samples.Length + 2L) * iterations * (iterations + 1) / 2)
+            throw new InvalidOperationException("Suspension checksum mismatch.");
+        Array.Sort(samples);
+        Console.WriteLine($"single medianNs={samples[15]:F1} p95Ns={samples[29]:F1}");
+    }
+
+    private static void Burst(int count)
+    {
+        var inputs = new SingleUseSource<int>[count];
+        var outputs = new SingleUseOperation<int>[count];
+        for (int i = 0; i < count; i++)
+        {
+            inputs[i] = SingleUseSource<int>.Rent();
+            outputs[i] = Increment(inputs[i].Operation);
+        }
+        for (int i = 0; i < count; i++)
+        {
+            if (!inputs[i].TrySetResult(i) || outputs[i].GetAwaiter().GetResult() != i + 1)
+                throw new InvalidOperationException("Burst completion failed.");
+        }
+        foreach (var pool in ReferencePool.GetAllReferencePoolInfos())
+        {
+            if (pool.Type.Namespace != typeof(GameOperation).Namespace) continue;
+            Console.WriteLine($"burst={count} type={pool.Type.Name} active={pool.UsingReferenceCount} idle={pool.UnusedReferenceCount}");
+            if (pool.UsingReferenceCount != 0 || pool.UnusedReferenceCount > ReferencePool.OperationCapacity)
+                throw new InvalidOperationException("Async rental retained after burst.");
+        }
+    }
 
     private static void Race(int count)
     {

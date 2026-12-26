@@ -66,7 +66,7 @@ namespace EjoyFramework.Core.Timer
                 {
                     var retired = m_Retired;
                     m_Retired = retired.Next;
-                    ReferencePool.Release(retired);
+                    retired.Pool.Release(retired);
                 }
             }
         }
@@ -175,7 +175,8 @@ namespace EjoyFramework.Core.Timer
             if (m_ShuttingDown || token.IsCancellationRequested) source.TrySetCanceled(token);
             else
             {
-                var wait = ReferencePool.Acquire<FrameWait>();
+                var wait = ReferencePool.Operations<FrameWait>.Rent(out var pool);
+                wait.Pool = pool;
                 wait.Id = ++m_LastTimerId;
                 wait.Kind = TimerKind.Frame;
                 wait.RemainingFrames = Math.Max(frames, 1);
@@ -195,7 +196,7 @@ namespace EjoyFramework.Core.Timer
                 wait.Next = m_Retired;
                 m_Retired = wait;
             }
-            else ReferencePool.Release(wait);
+            else wait.Pool.Release(wait);
 
             if (canceled) source.TrySetCanceled(token);
             else source.TrySetResult(true);
@@ -347,9 +348,11 @@ namespace EjoyFramework.Core.Timer
             internal SingleUseSource<bool> Source;
             internal CancellationToken Token;
             internal FrameWait Next;
+            internal ReferencePool.ReferenceCollection Pool;
 
             public void Clear()
             {
+                Pool = null;
                 Source = default;
                 Token = default;
                 Next = null;

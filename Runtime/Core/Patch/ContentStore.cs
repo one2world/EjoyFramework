@@ -28,6 +28,8 @@ namespace EjoyFramework.Core.Patch
             public ContentSelection Previous;
         }
 
+        private static readonly BackgroundWorkQueue s_FileWork = new BackgroundWorkQueue(2, 128);
+
         private readonly ContentPolicy m_Policy;
         private readonly string m_IndexPath, m_Staging, m_Blobs;
         private readonly FileStream m_Lock;
@@ -50,7 +52,7 @@ namespace EjoyFramework.Core.Patch
             var store = new ContentStore(root, policy, false);
             try
             {
-                await GameOperation.Run(() => store.ValidateInstalled(cancellationToken), cancellationToken);
+                await s_FileWork.Run(() => store.ValidateInstalled(cancellationToken), cancellationToken);
                 store.Recover();
                 return store;
             }
@@ -205,7 +207,7 @@ namespace EjoyFramework.Core.Patch
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     string path = BlobPath(pair.Key);
-                    if (await GameOperation.Run(() => Valid(path, pair.Key, pair.Value), cancellationToken)) continue;
+                    if (await s_FileWork.Run(() => Valid(path, pair.Key, pair.Value), cancellationToken)) continue;
                     if (IsLeased(pair.Key)) throw new IOException("In-use file is damaged: " + pair.Key);
                     pending.Add(pair);
                     required = checked(required + pair.Value);
@@ -238,7 +240,7 @@ namespace EjoyFramework.Core.Patch
                                 message => received.TrySetException(new IOException(message)));
                             await received.Operation;
                         }
-                        if (!await GameOperation.Run(() => Valid(part, pair.Key, pair.Value), cancellationToken))
+                        if (!await s_FileWork.Run(() => Valid(part, pair.Key, pair.Value), cancellationToken))
                             throw new InvalidDataException("Content size or SHA-256 mismatch: " + pair.Key);
                         cancellationToken.ThrowIfCancellationRequested();
                         if (IsLeased(pair.Key)) throw new IOException("Cannot replace a leased file.");

@@ -11,7 +11,7 @@ namespace EjoyFramework.Core.Scheduling
 {
     /// <summary>Shareable awaitable with inline synchronous results. Reading Result never blocks.</summary>
     [AsyncMethodBuilder(typeof(GameOperationBuilder<>))]
-    public readonly struct GameOperation<T>
+    public readonly partial struct GameOperation<T>
     {
         private readonly OperationSource<T> m_Source;
         private readonly T m_Value;

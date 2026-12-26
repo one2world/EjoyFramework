@@ -4,6 +4,8 @@
 
 项目接入时在 Packages/manifest.json 中将 com.ejoy.framework 指向 `https://github.com/one2world/EjoyFramework.git#<完整提交 SHA>`。解析后核对 Packages/packages-lock.json 的 hash，重新编译所有调用方。回退时恢复原依赖和对应的调用方代码。
 
+[本轮 CPU、分配与回归记录](GameOperationCosts.md) · [主线到分支的签名变化](GameOperationMigration.csv)
+
 ## 适用范围
 
 12 个 UPM Runtime 程序集使用 Core 的 `GameOperation` 与 `GameOperation<T>`。Unity 专有的 PlayerLoop 等待继续用 Unity Awaitable。NUnit 的测试入口、独立 ASP.NET 宿主、数据库和 WebSocket API 保留各自要求的异步契约。现有 `ScheduledTask` 是帧预算调度器的版本化句柄。自定义异步方法生成器的 `Task` 属性是 C# 编译器要求的名称，其类型是 GameOperation。
@@ -31,7 +33,7 @@ static async GameOperation<T> LoadAsync<T>(ResourceScope scope, string name,
 | Task.FromResult(value) | GameOperation.FromResult(value) |
 | TaskCompletionSource&lt;T&gt; | OperationSource&lt;T&gt;，等待 source.Operation |
 | RunContinuationsAsynchronously | new OperationSource&lt;T&gt;(deferContinuations: true) |
-| Task.WhenAll | GameOperation.WhenAll，输入为已启动的无返回值操作列表 |
+| Task.WhenAll | GameOperation.WhenAll，支持无返回值列表和同类型结果列表 |
 | Task.Run | GameOperation.Run，用于同步后台工作，避免传入 async 委托 |
 | Task.Delay | GameOperation.Delay，单位为毫秒，服务轮询使用真实时间 |
 | Func&lt;Task&gt; | Func&lt;GameOperation&gt; |
@@ -46,6 +48,31 @@ static async GameOperation<T> LoadAsync<T>(ResourceScope scope, string name,
 - GameOperation 默认捕获当前 SynchronizationContext。ConfigureAwait(false) 允许在完成线程继续执行。没有上下文时不能假定回到 Unity 主线程。不要依赖 AsyncLocal 隐式传播业务身份。明确传递操作上下文和取消令牌。
 - 不需要等待的 void 边界可以调用 Forget()，它记录未处理的非取消异常。可靠释放、提交、退出流程应显式 await。
 - 游戏帧等待复用 UnityEngine.Awaitable.NextFrameAsync。游戏时间继续使用 ITimerManager。每帧逻辑优先使用预加载、同步借用、事件和预算调度器。
+
+## 上下文与生命周期
+
+在 Unity 中，默认按同步上下文派发续体。帧热路径不自动隔离 AsyncLocal。需要隔离的请求从入口调用 `OperationContext.RunIsolated(() => FetchAsync(token))`，让框架异步方法在首次执行及恢复时捕获和还原 ExecutionContext。委托应直接返回异步方法，避免在委托本身修改环境。独立 .NET 进程默认启用逻辑上下文流转。显式抑制 ExecutionContext 流转时无法捕获。ConfigureAwait(false) 仅控制同步上下文派发。
+
+- 在主线程销毁前先取消并等待业务操作，再关闭框架。框架结束会话时撤销已投递、尚未被目标同步上下文领取的框架续体，旧上下文的迟到投递无效。此机制不终止已运行的工作、外部等待者或未绑定同步上下文的后台任务。
+- 目标拒绝 Post 时，框架构建器将错误传给外层操作，避免在错误线程执行 Unity 代码。此时被拒绝的状态机不会恢复，不能依赖其内部 finally 收尾。为资源设置外部所有者，在关闭同步上下文前主动释放。手写回调和第三方构建器自行管理拒绝和销毁。
+- `ReferencePool.OperationCapacity` 默认每个封闭异步类型缓存 256 个空闲对象。创建池时还受正值 DefaultMaxCapacity 约束。调整异步上限会立即裁剪空闲对象。在低内存或切场景时可调用 `ReferencePool.TrimOperations()`，活动租约继续有效。上限按类型独立计算，队列底层数组和业务持有的结果仍可能占用内存。
+- `BackgroundWorkQueue(concurrency, capacity)` 用于同步文件或 CPU 工作，按优先级从高到低、同级先进先出。容量只计算等待项，超限返回失败操作。RunningCount 和 PendingCount 可供监控。Dispose 取消排队项，已获准的工作继续运行，执行中需主动检查令牌。ContentStore 跨实例共用 2 个执行名额与 128 个等待位。不要在队列内阻塞等待同一队列的其他工作。
+
+## 组合与独立取消
+
+```csharp
+static async GameOperation<int[]> LoadPair(GameOperation<int> left,
+    GameOperation<int> right, CancellationToken token)
+{
+    var both = GameOperation.WhenAll(new[] { left, right });
+    return await both.WithTimeout(3000, token);
+}
+```
+
+- WhenAll 在调用时保存输入，等待全部结束，结果按输入顺序返回。失败优先于取消。两个已成功完成的无返回值操作走同步路径。
+- WhenAny 接收非空的共享无返回值操作列表。返回完成项索引，失败或取消也能胜出。再次 await 对应操作以取得异常。只解除其余监听，底层工作保留。
+- WaitAsync(token) 和 WithTimeout(milliseconds, token) 只停止本次等待。超时抛出 TimeoutException，取消保留令牌。已完成的输入优先返回。需要终止请求时将令牌传给生产者。独占操作先 Preserve 一次再共享。
+- 这些组合支持服务请求。数组、注册、计时器和失败异常可能分配。帧内独占等待继续使用 SingleUseOperation。
 
 ## 单消费者与跨帧等待
 
@@ -102,6 +129,8 @@ static async SingleUseOperation Preload(ResourceScope scope, ITimerManager timer
 
 ## 单消费者性能探针
 
+下方历史数字及 Release 记录对应上一轮分支验收，基于 69e03aa 及之前的实现。本轮数据见 [A/B 复测](GameOperationCosts.md)。
+
 在独立验证进程执行，探针会手动驱动计时器。
 
 ```sh
@@ -145,7 +174,7 @@ macOS ARM64、.NET 8 Release，同一个手动完成的加载器，预热 64 次
 
 Unity 6000.6.5f1 macOS Mono、Android 与 iOS IL2CPP Development Player 使用 UnityAllocationProbe，每次刻意分配的正向对照为 1 次。同步成功及同步 async 均为 0 次。完成源加一次挂起恢复为 2 次。资源作用域句柄、异步加载、加外层 await 分别为 7、8、9 次。LoadAssetOnceAsync 为 7 次。传入可取消令牌后，单消费者和共享加载分别为 12、13 次。Unity 指标是分配次数，不能换算成 .NET 字节。取消注册、共享结果、后台委托、计时器、异常和业务回调仍可能分配。
 
-## Release 验收记录
+## 上一轮 Release 验收记录
 
 [跨平台工作流](https://github.com/one2world/EjoyFramework/actions/runs/51897249164) 对应提交 `22611febf3993fdf5352c06a4402c5855d5fb126`。与 Android 和 iOS 探针所用版本相比，运行时及探针源码均未变化。
 

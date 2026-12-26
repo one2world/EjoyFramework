@@ -101,10 +101,27 @@ namespace EjoyFramework.Core.Scheduling
     /// <summary>Copy the versioned producer into callbacks. A late completion returns false.</summary>
     public readonly struct SingleUseSource<T>
     {
-        private sealed class Slot : IReference
+        private sealed class Slot : IReference, IDispatchFailure, IRejectedRental
         {
+            internal ReferencePool.ReferenceCollection Pool;
             internal long Version;
-            internal bool Active, Claimed, Completed, Deferred, Canceled;
+            void IDispatchFailure.Reject(Exception error) =>
+                new SingleUseSource<T>(this, Volatile.Read(ref Version) & ~ClaimBit).TrySetException(error);
+
+            public void Retire(long version)
+            {
+                lock (this)
+                {
+                    if (Version != (version | ClaimBit)) return;
+                    Invalidate();
+                }
+                Pool.Release(this);
+            }
+            // Low bits: 00 retired, 01 open, 11 claimed. Claim competes atomically
+            // with abandonment without taking a monitor on every GetAwaiter.
+            internal void Invalidate() => Volatile.Write(ref Version, unchecked((Version | ClaimBit) + 1));
+            internal bool Deferred, Canceled;
+            internal volatile bool Completed;
             internal T Value;
             internal CancellationToken Token;
             internal ExceptionDispatchInfo Error;
@@ -112,14 +129,16 @@ namespace EjoyFramework.Core.Scheduling
 
             public void Clear()
             {
+                Pool = null;
                 Value = default;
                 Token = default;
                 Error = null;
                 Next = default;
-                Claimed = Completed = Canceled = false;
+                Completed = Canceled = false;
             }
         }
 
+        private const long ClaimBit = 2;
         private readonly Slot m_Slot;
         private readonly long m_Version;
 
@@ -131,17 +150,17 @@ namespace EjoyFramework.Core.Scheduling
 
         public static SingleUseSource<T> Rent(bool deferContinuations = false)
         {
-            var slot = ReferencePool.Acquire<Slot>();
-            lock (slot)
-            {
-                slot.Deferred = deferContinuations;
-                slot.Active = true;
-                return new SingleUseSource<T>(slot, ++slot.Version);
-            }
+            var slot = ReferencePool.Operations<Slot>.Rent(out var pool);
+            slot.Pool = pool;
+            slot.Deferred = deferContinuations;
+            long version = unchecked(slot.Version + 1);
+            Volatile.Write(ref slot.Version, version);
+            return new SingleUseSource<T>(slot, version);
         }
 
+        internal IDispatchFailure FailureTarget => m_Slot;
         internal bool Initialized => m_Slot != null;
-        private bool Current => m_Slot.Active && m_Slot.Version == m_Version;
+        private bool Current => (Volatile.Read(ref m_Slot.Version) & ~ClaimBit) == m_Version;
         private Slot Storage => m_Slot ?? throw new InvalidOperationException("Uninitialized operation.");
         public SingleUseOperation<T> Operation => new SingleUseOperation<T>(this);
 
@@ -149,11 +168,9 @@ namespace EjoyFramework.Core.Scheduling
         {
             get
             {
-                lock (Storage)
-                {
-                    Validate();
-                    return m_Slot.Completed;
-                }
+                bool ready = Storage.Completed;
+                Validate();
+                return ready;
             }
         }
 
@@ -164,12 +181,8 @@ namespace EjoyFramework.Core.Scheduling
 
         internal void Claim()
         {
-            lock (Storage)
-            {
-                Validate();
-                if (m_Slot.Claimed) throw new InvalidOperationException("Only one await is allowed. Use Preserve before sharing.");
-                m_Slot.Claimed = true;
-            }
+            if (Interlocked.CompareExchange(ref Storage.Version, m_Version | ClaimBit, m_Version) != m_Version)
+                throw new InvalidOperationException("Only one await is allowed. Use Preserve before sharing.");
         }
 
         internal void Subscribe(OperationContinuation next)
@@ -181,7 +194,7 @@ namespace EjoyFramework.Core.Scheduling
                 m_Slot.Next = next;
                 if (!m_Slot.Completed) return;
             }
-            next.Invoke(true);
+            next.Invoke(true, m_Slot, m_Version);
         }
 
         public bool TrySetResult(T value) => Complete(value, null, false, default);
@@ -205,7 +218,7 @@ namespace EjoyFramework.Core.Scheduling
                 defer = m_Slot.Deferred;
             }
             // GetResult can return the slot to the pool from inside this call.
-            if (next.Callback != null) next.Invoke(defer);
+            if (next.Callback != null) next.Invoke(defer, m_Slot, m_Version);
             return true;
         }
 
@@ -214,10 +227,10 @@ namespace EjoyFramework.Core.Scheduling
         {
             lock (Storage)
             {
-                if (!Current || m_Slot.Claimed) return false;
-                m_Slot.Active = false;
+                if (Interlocked.CompareExchange(ref m_Slot.Version, unchecked(m_Version + 3), m_Version) != m_Version)
+                    return false;
             }
-            ReferencePool.Release(m_Slot);
+            m_Slot.Pool.Release(m_Slot);
             return true;
         }
 
@@ -227,7 +240,7 @@ namespace EjoyFramework.Core.Scheduling
             {
                 Validate();
                 if (!m_Slot.Completed) throw new InvalidOperationException("Operation still pending.");
-                m_Slot.Active = false;
+                m_Slot.Invalidate();
             }
             try
             {
@@ -235,7 +248,7 @@ namespace EjoyFramework.Core.Scheduling
                 if (m_Slot.Canceled) throw new OperationCanceledException(m_Slot.Token);
                 return m_Slot.Value;
             }
-            finally { ReferencePool.Release(m_Slot); }
+            finally { m_Slot.Pool.Release(m_Slot); }
         }
     }
 
@@ -246,7 +259,7 @@ namespace EjoyFramework.Core.Scheduling
 
         public static SingleUseOperationBuilder<T> Create() => default;
         public SingleUseOperation<T> Task => m_Source.Initialized ? m_Source.Operation : SingleUseOperation<T>.FromResult(m_Value);
-        public void Start<TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine => machine.MoveNext();
+        public void Start<TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine => OperationExecution<TMachine>.Start(ref machine);
         public void SetStateMachine(IAsyncStateMachine machine) { }
 
         public void SetResult(T result)
@@ -270,14 +283,14 @@ namespace EjoyFramework.Core.Scheduling
             where TAwaiter : INotifyCompletion where TMachine : IAsyncStateMachine
         {
             EnsureSource();
-            OperationRunner<TMachine>.Await(ref awaiter, ref machine);
+            OperationRunner<TMachine>.Await(ref awaiter, ref machine, m_Source.FailureTarget);
         }
 
         public void AwaitUnsafeOnCompleted<TAwaiter, TMachine>(ref TAwaiter awaiter, ref TMachine machine)
             where TAwaiter : ICriticalNotifyCompletion where TMachine : IAsyncStateMachine
         {
             EnsureSource();
-            OperationRunner<TMachine>.AwaitUnsafe(ref awaiter, ref machine);
+            OperationRunner<TMachine>.AwaitUnsafe(ref awaiter, ref machine, m_Source.FailureTarget);
         }
     }
 
@@ -286,7 +299,7 @@ namespace EjoyFramework.Core.Scheduling
         private SingleUseOperationBuilder<bool> m_Inner;
         public static SingleUseOperationBuilder Create() => default;
         public SingleUseOperation Task => new SingleUseOperation(m_Inner.Task);
-        public void Start<TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine => machine.MoveNext();
+        public void Start<TMachine>(ref TMachine machine) where TMachine : IAsyncStateMachine => OperationExecution<TMachine>.Start(ref machine);
         public void SetStateMachine(IAsyncStateMachine machine) { }
         public void SetResult() => m_Inner.SetResult(true);
         public void SetException(Exception error) => m_Inner.SetException(error);

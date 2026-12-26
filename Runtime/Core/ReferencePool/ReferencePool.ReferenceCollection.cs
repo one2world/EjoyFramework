@@ -20,7 +20,7 @@ namespace EjoyFramework.Core
         ///   - 增加 MaxCapacity，超过即丢弃避免无界增长（同时调用 Clear 释放成员资源）。
         ///   - Strict check 用 HashSet 实现 O(1) 查找（仅 Strict 模式时分配）。
         /// </summary>
-        private sealed class ReferenceCollection
+        internal sealed class ReferenceCollection
         {
             private readonly Queue<IReference> m_References;
             private readonly Type m_ReferenceType;
@@ -36,6 +36,8 @@ namespace EjoyFramework.Core
             private int m_RemoveReferenceCount;
             // 0 表示无上限。
             private int m_MaxCapacity = 0;
+            internal volatile bool Retired;
+            internal bool IsOperationPool;
 
             public ReferenceCollection(Type referenceType)
             {
@@ -147,8 +149,6 @@ namespace EjoyFramework.Core
                     FrameworkLog.Error("Reference.Clear() threw on type '{0}': {1}", m_ReferenceType.FullName, ex);
                 }
 
-                int max = Volatile.Read(ref m_MaxCapacity);
-
                 if (!clearOk)
                 {
                     // Clear 失败的对象不能复用，直接丢弃，但仍记录 Release 计数对齐。
@@ -160,6 +160,7 @@ namespace EjoyFramework.Core
 
                 lock (m_References)
                 {
+                    int max = Volatile.Read(ref m_MaxCapacity);
                     if (m_StrictCheckEnabled())
                     {
                         if (m_StrictSet == null) m_StrictSet = new HashSet<IReference>();
@@ -172,7 +173,7 @@ namespace EjoyFramework.Core
                         }
                     }
 
-                    if (max > 0 && m_References.Count >= max)
+                    if (Retired || (max > 0 && m_References.Count >= max))
                     {
                         // 超出上限：丢弃。
                         if (m_StrictSet != null) m_StrictSet.Remove(reference);
@@ -269,6 +270,11 @@ namespace EjoyFramework.Core
                         toClear[i] = m_References.Dequeue();
                     }
                     if (m_StrictSet != null) m_StrictSet.Clear();
+                    if (IsOperationPool)
+                    {
+                        m_References.TrimExcess();
+                        m_StrictSet?.TrimExcess();
+                    }
                 }
 
                 for (int i = 0; i < toClear.Length; i++)

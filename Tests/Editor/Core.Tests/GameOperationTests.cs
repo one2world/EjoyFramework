@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using EjoyFramework.Core;
 using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Timer;
 using NUnit.Framework;
@@ -15,6 +16,75 @@ namespace EjoyFramework.Tests
 
         private static async GameOperation Store(GameOperation<int> value, Action<int> assign)
             => assign(await value);
+
+        [Test]
+        public void TypedJoinSnapshotsInputAndPreservesOrder()
+        {
+            var first = new OperationSource<int>();
+            var inputs = new[] { first.Operation, GameOperation.FromResult(7) };
+            var all = GameOperation.WhenAll(inputs);
+            inputs[1] = default;
+            first.SetResult(3);
+            CollectionAssert.AreEqual(new[] { 3, 7 }, all.Result);
+            var failed = GameOperation.WhenAll(new[] { GameOperation.FromCanceled<int>(new CancellationToken(true)),
+                GameOperation.FromException<int>(new FormatException()) });
+            Assert.Throws<FormatException>(() => failed.GetAwaiter().GetResult());
+        }
+
+        [Test]
+        public void RaceAndTimeoutDetachOnlyTheirOwnListeners()
+        {
+            var a = new OperationSource<bool>();
+            var b = new OperationSource<bool>();
+            using var cancel = new CancellationTokenSource();
+            var canceled = a.Operation.WaitAsync(cancel.Token);
+            var raced = GameOperation.WhenAny(new GameOperation[] { a.Operation, b.Operation, a.Operation });
+            var timed = a.Operation.WithTimeout(10);
+            var kept = a.Operation.WithTimeout(10000);
+            cancel.Cancel();
+            Assert.IsTrue(canceled.IsCanceled);
+            b.SetCanceled();
+            Assert.AreEqual(1, raced.Result);
+            Assert.IsTrue(SpinWait.SpinUntil(() => timed.IsCompleted, 5000));
+            Assert.Throws<TimeoutException>(() => timed.GetAwaiter().GetResult());
+            a.SetResult(true);
+            Assert.IsTrue(kept.Result);
+            Assert.IsTrue(a.Operation.WithTimeout(0).Result);
+            Assert.AreEqual(1, raced.Result);
+        }
+
+        [Test]
+        public void QueueLimitsAdmissionHonorsPriorityAndCancelsWaiters()
+        {
+            using var gate = new ManualResetEventSlim();
+            using var cancel = new CancellationTokenSource();
+            using var queue = new BackgroundWorkQueue(1, 2);
+            var first = queue.Run(() => gate.Wait(5000));
+            int order = 0;
+            var last = queue.Run(() => Interlocked.Increment(ref order));
+            var canceled = queue.Run(() => -1, cancel.Token);
+            Assert.AreEqual(2, queue.PendingCount);
+            Assert.IsTrue(queue.Run(() => 0).IsFaulted);
+            cancel.Cancel();
+            Assert.AreEqual(1, queue.PendingCount);
+            var high = queue.Run(() => Interlocked.Increment(ref order), priority: 2);
+            gate.Set();
+            Assert.IsTrue(SpinWait.SpinUntil(() => canceled.IsCompleted && first.IsCompleted &&
+                high.IsCompleted && last.IsCompleted, 10000));
+            Assert.IsTrue(canceled.IsCanceled);
+            Assert.AreEqual(1, high.Result);
+            Assert.AreEqual(2, last.Result);
+            Assert.AreEqual(0, queue.RunningCount);
+            gate.Reset();
+            var running = queue.Run(() => gate.Wait(5000));
+            var waiting = queue.Run(() => 1);
+            queue.Dispose();
+            gate.Set();
+            Assert.IsTrue(SpinWait.SpinUntil(() => waiting.IsCompleted && running.IsCompleted, 10000));
+            Assert.IsTrue(waiting.IsCanceled);
+            Assert.IsTrue(running.Result);
+            Assert.IsTrue(queue.Run(() => 0).IsFaulted);
+        }
 
         [Test]
         public void InlineSuccessAndDefaultCompleteWithoutScheduling()
@@ -164,6 +234,97 @@ namespace EjoyFramework.Tests
             source.SetResult(42);
             Assert.AreEqual(3, value);
             Assert.AreEqual(42, source.Operation.Result);
+        }
+
+        private static async GameOperation<string> ReadAmbient(AsyncLocal<string> local, GameOperation<int> gate)
+        {
+            local.Value = "inner";
+            await gate.ConfigureAwait(false);
+            string value = local.Value;
+            local.Value = "changed";
+            return value;
+        }
+
+        [Test]
+        public void AmbientChangesAreIsolatedAcrossStartAndResume()
+        {
+            var local = new AsyncLocal<string> { Value = "caller" };
+            var gate = new OperationSource<int>();
+            var result = OperationContext.RunIsolated(() => ReadAmbient(local, gate.Operation));
+            Assert.AreEqual("caller", local.Value);
+            local.Value = "producer";
+            gate.SetResult(1);
+            Assert.AreEqual("inner", result.Result);
+            Assert.AreEqual("producer", local.Value);
+            local.Value = null;
+        }
+
+        [Test]
+        public void SessionEndCancelsQueuedContinuationAndLateDeliveryIsInert()
+        {
+            var context = new Mailbox();
+            var previous = SynchronizationContext.Current;
+            var source = new OperationSource<int>();
+            GameOperation<int> result;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+                result = Sum(source.Operation, GameOperation.FromResult(2));
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            source.SetResult(1);
+            Assert.IsFalse(result.IsCompleted);
+            OperationContinuation.EndSession();
+            Assert.IsTrue(result.IsCanceled);
+            context.Pending(context.Value);
+            Assert.IsTrue(result.IsCanceled);
+        }
+
+        [Test]
+        public void RejectedDispatchFaultsBothResultKindsWithoutRunningUserCode()
+        {
+            var saved = SynchronizationContext.Current;
+            var first = new OperationSource<int>();
+            var second = SingleUseSource<int>.Rent();
+            GameOperation<int> shared;
+            SingleUseOperation<int> pooled;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(new ClosedContext());
+                shared = Sum(first.Operation, GameOperation.FromResult(1));
+                pooled = Increment(second.Operation);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(saved); }
+            first.SetResult(1);
+            second.TrySetResult(1);
+            Assert.IsTrue(shared.IsFaulted);
+            Assert.IsTrue(pooled.IsCompleted);
+            Assert.Throws<ObjectDisposedException>(() => shared.GetAwaiter().GetResult());
+            Assert.Throws<ObjectDisposedException>(() => pooled.GetAwaiter().GetResult());
+            Assert.Throws<InvalidOperationException>(() => second.Operation.GetAwaiter());
+        }
+
+        [Test]
+        public void AsyncPoolLimitDoesNotEvictActiveReaders()
+        {
+            int limit = ReferencePool.OperationCapacity;
+            try
+            {
+                ReferencePool.OperationCapacity = 4;
+                var sources = new SingleUseSource<Version>[32];
+                for (int i = 0; i < sources.Length; i++) sources[i] = SingleUseSource<Version>.Rent();
+                ReferencePool.TrimOperations();
+                foreach (var source in sources)
+                {
+                    Assert.IsTrue(source.TrySetResult(null));
+                    Assert.IsNull(source.Operation.GetAwaiter().GetResult());
+                }
+                var info = Array.Find(ReferencePool.GetAllReferencePoolInfos(), item =>
+                    item.Type.DeclaringType == typeof(SingleUseSource<>) && item.Type.GetGenericArguments()[0] == typeof(Version));
+                Assert.AreEqual(0, info.UsingReferenceCount);
+                Assert.AreEqual(4, info.UnusedReferenceCount);
+            }
+            finally { ReferencePool.OperationCapacity = limit; }
         }
 
         private sealed class ExternalAwaiter : System.Runtime.CompilerServices.INotifyCompletion
