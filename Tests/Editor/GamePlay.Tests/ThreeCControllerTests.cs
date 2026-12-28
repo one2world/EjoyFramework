@@ -5,6 +5,21 @@ namespace EjoyFramework.GamePlay.Tests
 {
     public sealed class ThreeCControllerTests
     {
+        [TestCase(float.NaN)]
+        [TestCase(float.PositiveInfinity)]
+        public void NonFiniteFrame_DoesNotPoisonMotorOrCamera(float invalid)
+        {
+            Assert.Throws<System.ArgumentException>(() => new OrbitCameraController(initialDistance: invalid));
+            var motor = new ThirdPersonMotor();
+            var camera = new OrbitCameraController();
+            var start = camera.State;
+            Assert.AreEqual(start, camera.Step(default, invalid));
+            Assert.AreEqual(default(ThreeCVector3), motor.Step(default, default, 0, invalid).Displacement);
+            var control = new PlayerControlFrame(1, invalid, 0, invalid, invalid, invalid, false, false);
+            Assert.AreEqual(start, camera.Step(control, .1f));
+            Assert.AreEqual(default(ThreeCVector3), motor.Step(control, default, invalid, .1f).Displacement);
+        }
+
         [Test]
         public void PausedMotor_PreservesVelocityWithoutDisplacement()
         {

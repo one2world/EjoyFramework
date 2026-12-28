@@ -35,7 +35,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 if (!m_Socket.Send(m_Send, wireBytes, endpoint)) return;
                 statsPeer?.Telemetry.RecordOut(Now, wireBytes);
             }
-            catch (SocketException e) when (e.SocketErrorCode == SocketError.WouldBlock || e.SocketErrorCode == SocketError.NoBufferSpaceAvailable || e.SocketErrorCode == SocketError.ConnectionRefused || e.SocketErrorCode == SocketError.ConnectionReset) { }
+            catch (SocketException e) when (IsTransient(e.SocketErrorCode)) { }
         }
         private long CookieBucket() => (long)(Now / Math.Max(0.25, m_TimeoutSeconds * 0.5));
         private uint GetEndpointEpoch(DatagramEndpoint endpoint) => m_EndpointEpochs.TryGetValue(endpoint, out uint epoch) ? epoch : 0u;

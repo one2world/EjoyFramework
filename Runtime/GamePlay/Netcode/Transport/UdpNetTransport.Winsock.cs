@@ -85,7 +85,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 {
                     int error = WSAGetLastError();
                     source = default;
-                    if (error == (int)SocketError.WouldBlock) return -1;
+                    if (error == (int)SocketError.WouldBlock) return ReceiveDrained;
+                    if (IsTransient((SocketError)error)) return ReceiveSkipped;
                     throw new SocketException(error);
                 }
                 source = new DatagramEndpoint(address.Ip, address.HostPort);
@@ -97,7 +98,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 var address = new Address(destination);
                 if (sendto(descriptor, buffer, count, 0, ref address, 16) == count) return true;
                 int error = WSAGetLastError();
-                if (error == (int)SocketError.WouldBlock || error == (int)SocketError.NoBufferSpaceAvailable) return false;
+                if (IsTransient((SocketError)error)) return false;
                 throw new SocketException(error);
             }
         }

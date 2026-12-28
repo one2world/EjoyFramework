@@ -41,9 +41,18 @@ namespace EjoyFramework.GamePlay.Combat
             if (!launch.Ballistic) return true;
             if (launch.Gravity != current.Gravity || current.LastTick < launch.LastTick ||
                 current.BounceTick != launch.BounceTick) return false;
-            float elapsed = (current.LastTick - launch.LastTick) / (float)m_TickRate;
-            var expected = launch.Velocity - Vector3.UnitY * (launch.Gravity * elapsed);
-            return Vector3.DistanceSquared(expected, current.Velocity) <= 1e-8f;
+            // Retained impacts advance LastTick, but physics stops at the impact.
+            uint flightEnd = current.ImpactTick == 0 ? current.LastTick : current.ImpactTick;
+            if (flightEnd < launch.LastTick) return false;
+            float elapsed = (flightEnd - launch.LastTick) / (float)m_TickRate;
+            float gravityDelta = launch.Gravity * elapsed;
+            float verticalError = launch.Velocity.Y - gravityDelta - current.Velocity.Y;
+            // The world integrates in float per step. Bound accumulated vertical rounding
+            // without widening the horizontal tolerance or accepting large corrections.
+            float tolerance = Math.Min(.01f, .0001f + gravityDelta * .00001f);
+            float dx = launch.Velocity.X - current.Velocity.X;
+            float dz = launch.Velocity.Z - current.Velocity.Z;
+            return dx * dx + dz * dz <= 1e-8f && Math.Abs(verticalError) <= tolerance;
         }
 
         private void EnsureOwnerThread(){if(Environment.CurrentManagedThreadId!=m_OwnerThreadId)throw new InvalidOperationException("Owner thread required.");}

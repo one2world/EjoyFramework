@@ -129,7 +129,7 @@ namespace EjoyFramework.Core.Unity
                 if (!m_AutoCreateEventSystem) return;
                 var go = new GameObject("[EventSystem]");
                 m_EventSystem = go.AddComponent<EventSystem>();
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
                 go.AddComponent<UnityEngine.InputSystem.UI.InputSystemUIInputModule>();
 #else
                 go.AddComponent<StandaloneInputModule>();

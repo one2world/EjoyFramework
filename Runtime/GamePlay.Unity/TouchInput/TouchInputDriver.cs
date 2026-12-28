@@ -4,7 +4,7 @@
 //------------------------------------------------------------
 
 using UnityEngine;
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.Controls;
 #endif
@@ -15,7 +15,7 @@ namespace EjoyFramework.GamePlay.TouchInput
     /// 触摸输入驱动组件。每帧读取当前 Unity 输入后端的触摸（移动端）/ 鼠标（编辑器调试）输入，
     /// 映射为引擎无关的 <see cref="TouchSample"/> 喂入 <see cref="Recognizer"/>，再驱动其 Update。
     ///
-    /// 安装新 Input System 时使用其 Touchscreen / Mouse；否则回退到旧版 Input。
+    /// 启用新 Input System 时使用其 Touchscreen / Mouse；否则回退到旧版 Input。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class TouchInputDriver : MonoBehaviour
@@ -64,7 +64,7 @@ namespace EjoyFramework.GamePlay.TouchInput
         /// </summary>
         internal void ProcessInputFrame(float now)
         {
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
             bool hasTouch = FeedInputSystemTouches(now);
 #else
             int touchCount = UnityEngine.Input.touchCount;
@@ -94,7 +94,7 @@ namespace EjoyFramework.GamePlay.TouchInput
             Recognizer.Update(now);
         }
 
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
         private bool FeedInputSystemTouches(float now)
         {
             Touchscreen touchscreen = Touchscreen.current;
@@ -128,7 +128,7 @@ namespace EjoyFramework.GamePlay.TouchInput
 
         private void FeedMouse(float now)
         {
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
             Mouse mouse = Mouse.current;
             if (mouse == null)
             {
@@ -172,7 +172,7 @@ namespace EjoyFramework.GamePlay.TouchInput
 #endif
         }
 
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
         private static TouchPhaseKind MapPhase(UnityEngine.InputSystem.TouchPhase phase)
         {
             switch (phase)

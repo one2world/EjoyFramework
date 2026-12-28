@@ -27,11 +27,22 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             public override int GetHashCode() => unchecked((int)Address * 397 ^ Port);
         }
 
+        // No immediate retries. Reliable peers already have a retry budget and deadline.
+        internal static bool IsTransient(SocketError error) =>
+            error == SocketError.WouldBlock || error == SocketError.Interrupted ||
+            error == SocketError.NoBufferSpaceAvailable || error == SocketError.MessageSize ||
+            error == SocketError.ConnectionRefused || error == SocketError.ConnectionReset ||
+            error == SocketError.NetworkDown || error == SocketError.NetworkUnreachable ||
+            error == SocketError.HostDown || error == SocketError.HostUnreachable;
+
+        private const int ReceiveDrained = -1;
+        private const int ReceiveSkipped = -2;
+
         private interface IDatagramSocket : IDisposable
         {
             int LocalPort { get; }
             bool Send(byte[] buffer, int count, DatagramEndpoint destination);
-            // Negative means drained. A zero-length datagram is a real receive.
+            // ReceiveSkipped consumes one poll slot. ReceiveDrained ends this poll. A zero-length datagram is a real receive.
             int Receive(byte[] buffer, out DatagramEndpoint source);
         }
 

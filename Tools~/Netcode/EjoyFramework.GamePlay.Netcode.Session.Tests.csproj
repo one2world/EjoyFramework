@@ -25,5 +25,6 @@
     <Compile Include="../../Tests/Editor/GamePlay.Tests/Netcode/Session/PredictionGroupTests.cs" />
     <Compile Include="../../Tests/Editor/GamePlay.Tests/Netcode/Transport/UdpNetTransportTests.cs" />
       <Compile Include="../../Tests/Editor/GamePlay.Tests/Netcode/Session/PredictedEventLedgerTests.cs" />
+    <Compile Include="../../Tests/Editor/GamePlay.Tests/Netcode/Transport/TcpNetTransportTests.cs" />
   </ItemGroup>
 </Project>

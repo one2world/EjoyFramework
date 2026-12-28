@@ -143,6 +143,9 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
         /// <inheritdoc />
         public event Action<int, ArraySegment<byte>> OnData;
 
+        // Port zero lets the OS reserve a free port for the lifetime of this listener.
+        internal int ListeningPort => (m_Listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
+
         /// <inheritdoc />
         public void StartServer(int port)
         {

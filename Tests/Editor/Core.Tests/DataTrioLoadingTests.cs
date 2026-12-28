@@ -7,9 +7,11 @@ using NUnit.Framework;
 using EjoyFramework.Core.Blobs;
 using EjoyFramework.Core.Config;
 using EjoyFramework.Core.Localization;
-using EjoyFramework.Core.Unity;
 using EjoyFramework.Tests.TestSupport;
+#if UNITY_EDITOR
+using EjoyFramework.Core.Unity;
 using UnityEngine;
+#endif
 
 namespace EjoyFramework.Tests
 {
@@ -208,6 +210,7 @@ namespace EjoyFramework.Tests
             Assert.IsNotNull(err);
         }
 
+#if UNITY_EDITOR
         // ===== ConfigBlobComponent =====
 
         private static byte[] BuildSampleItemsBlob(out ulong schemaHash)
@@ -223,6 +226,44 @@ namespace EjoyFramework.Tests
             writer.SetString(r1, 4, "two");
             writer.EndTable();
             return writer.Build();
+        }
+
+        [Test]
+        public void ConfigBlobStreamingAssets_RequiresRelativeAssetName()
+        {
+            var error = Assert.Throws<EjoyFramework.Core.FrameworkException>(() =>
+                ConfigBlobStreamingAssets.Open("Tables/", 1));
+            StringAssert.Contains("ConfigBlobStreamingAssets.Open", error.Message);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async System.Threading.Tasks.Task PendingBlobLoad_CannotPublishAfterTeardown(bool destroy)
+        {
+            var go = new GameObject("PendingBlob");
+            var asset = new TextAsset("unused after cancellation");
+            var res = new MockResourceManager { Async = true, AssetFactory = _ => asset };
+            try
+            {
+                EjoyFramework.Core.Framework.RegisterModule<EjoyFramework.Core.Resource.IResourceManager>(res);
+                var component = go.AddComponent<ConfigBlobComponent>();
+                var pending = component.LoadFromResourceAsync("Items.bytes", 1);
+                Assert.IsFalse(pending.IsCompleted);
+                if (destroy) Object.DestroyImmediate(go);
+                else component.Unload();
+                res.FlushAllPending();
+                try { await pending; }
+                catch (System.OperationCanceledException) { }
+                Assert.IsTrue(pending.IsCanceled);
+                Assert.AreEqual(1, res.UnloadCalls);
+                Assert.IsNull(component.Current);
+            }
+            finally
+            {
+                if (go != null) Object.DestroyImmediate(go);
+                Object.DestroyImmediate(asset);
+                EjoyFramework.Core.Framework.Shutdown();
+            }
         }
 
         [Test]
@@ -259,5 +300,6 @@ namespace EjoyFramework.Tests
                 EjoyFramework.Core.Framework.Shutdown();
             }
         }
+#endif
     }
 }

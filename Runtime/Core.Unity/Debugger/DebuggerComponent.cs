@@ -15,7 +15,7 @@ using EjoyFramework.Core.Streaming;
 using EjoyFramework.Core.Resource;
 using EjoyFramework.Core.Sound;
 using UnityEngine;
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
@@ -38,7 +38,7 @@ namespace EjoyFramework.Core.Unity
         private int m_HiddenSampleEveryNFrames = 30;
 
         private int m_FramesSinceSample;
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
         private KeyCode m_CachedKeyCode;
         private Key? m_CachedInputKey;
 #endif
@@ -129,7 +129,7 @@ namespace EjoyFramework.Core.Unity
         private bool IsTogglePressed()
         {
             if (m_ToggleKey == KeyCode.None) return false;
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
             Keyboard keyboard = Keyboard.current;
             if (keyboard == null) return false;
             if (m_CachedKeyCode != m_ToggleKey)

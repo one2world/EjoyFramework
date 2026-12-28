@@ -276,7 +276,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                     int length;
                     try { length = m_Socket.Receive(m_Receive, out remote); }
                     catch (SocketException e) when (e.SocketErrorCode == SocketError.WouldBlock) { break; }
-                    catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset || e.SocketErrorCode == SocketError.ConnectionRefused || e.SocketErrorCode == SocketError.MessageSize) { continue; }
+                    catch (SocketException e) when (IsTransient(e.SocketErrorCode)) { continue; }
+                    if (length == ReceiveSkipped) continue;
                     if (length < 0) break;
                     Receive(remote, length);
                 }

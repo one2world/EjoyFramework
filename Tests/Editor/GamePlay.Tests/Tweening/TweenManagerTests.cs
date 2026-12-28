@@ -13,16 +13,40 @@ namespace EjoyFramework.GamePlay.Tests.Tweening
         private const float Delta = 1e-3f;
 
         [Test]
+        public void NestedKillAll_PreservesTweenAddedAfterInnerKill()
+        {
+            var manager = new TweenManager();
+            var added = new FloatTween(0f, 1f, 1f);
+            var second = new FloatTween(0f, 1f, 1f);
+            int callbacks = 0;
+            manager.Add(new FloatTween(0f, 1f, 1f).OnComplete(() =>
+            {
+                callbacks++;
+                manager.KillAll(true);
+                manager.Add(added);
+            }));
+            manager.Add(second);
+            manager.KillAll(true);
+            Assert.AreEqual(1, callbacks);
+            Assert.IsTrue(second.IsKilled);
+            Assert.AreEqual(0f, added.Value);
+            manager.Tick(.5f);
+            Assert.Greater(added.Value, 0f);
+        }
+
+        [Test]
         public void KillAll_InCallbackKeepsNewTweensForNextFrame()
         {
             var manager = new TweenManager();
             var added = new FloatTween(0f, 1f, 1f);
             var first = new FloatTween(0f, 1f, 1f);
             var second = new FloatTween(0f, 1f, 1f);
-            first.OnComplete(() => { manager.KillAll(); manager.Add(added); });
+            int callbacks = 0;
+            first.OnComplete(() => { callbacks++; manager.KillAll(); manager.Add(added); });
             manager.Add(first);
             manager.Add(second);
             manager.Tick(1f);
+            Assert.AreEqual(1, callbacks);
             Assert.IsTrue(second.IsKilled);
             Assert.AreEqual(1, manager.ActiveCount);
             Assert.AreEqual(0f, added.Value);

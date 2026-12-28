@@ -42,5 +42,6 @@
     <Compile Include="../../Runtime/GamePlay/Netcode/Transport/LoopbackTransport.cs" />
     <Compile Include="../../Runtime/GamePlay/Netcode/Transport/UdpNetTransport*.cs" />
       <Compile Include="../../Runtime/GamePlay/Netcode/Prediction/PredictedEventLedger.cs" />
+    <Compile Include="../../Runtime/GamePlay/Netcode/Transport/TcpNetTransport.cs" />
   </ItemGroup>
 </Project>

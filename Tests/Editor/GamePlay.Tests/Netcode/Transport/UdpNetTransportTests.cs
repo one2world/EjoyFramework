@@ -8,6 +8,20 @@ using NUnit.Framework;
 
 namespace EjoyFramework.GamePlay.Tests.Netcode
 {
+    public sealed class DatagramErrorTests
+    {
+        [TestCase(SocketError.NetworkUnreachable, true)]
+        [TestCase(SocketError.HostUnreachable, true)]
+        [TestCase(SocketError.Interrupted, true)]
+        [TestCase(SocketError.NoBufferSpaceAvailable, true)]
+        [TestCase(SocketError.NotSocket, false)]
+        [TestCase(SocketError.AccessDenied, false)]
+        public void OnlyRecoverableDatagramErrorsAreDropped(SocketError error, bool recoverable)
+        {
+            Assert.AreEqual(recoverable, UdpNetTransport.IsTransient(error));
+        }
+    }
+
     public sealed class UdpNetTransportTests
     {
         private UdpNetTransport server, client;

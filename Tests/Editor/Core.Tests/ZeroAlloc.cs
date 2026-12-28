@@ -4,7 +4,9 @@
 //------------------------------------------------------------
 
 using NUnit.Framework;
+#if UNITY_EDITOR
 using UnityEngine.TestTools.Constraints;
+#endif
 
 namespace EjoyFramework.Tests
 {
@@ -21,7 +23,14 @@ namespace EjoyFramework.Tests
                 body();
             }
 
+#if UNITY_EDITOR
             NUnit.Framework.Assert.That(body, NUnit.Framework.Is.Not.AllocatingGCMemory());
+#else
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
+            body();
+            long allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+            NUnit.Framework.Assert.AreEqual(0L, allocated);
+#endif
         }
     }
 }

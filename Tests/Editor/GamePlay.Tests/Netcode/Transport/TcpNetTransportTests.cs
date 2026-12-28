@@ -5,8 +5,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Net;
-using System.Net.Sockets;
 using System.Threading;
 using EjoyFramework.GamePlay.Netcode.Transport;
 using NUnit.Framework;
@@ -48,14 +46,14 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Transport
         [Explicit("Requires a local TCP socket.")]
         public void Send_RejectsOversizeBeforeFraming()
         {
-            int port = FindFreePort();
             var server = new TcpNetTransport();
             var client = new TcpNetTransport();
             var events = new Recorder(server);
             try
             {
-                server.StartServer(port);
-                client.Connect("127.0.0.1", port);
+                server.StartServer(0);
+                Assert.Greater(server.ListeningPort, 0);
+                client.Connect("127.0.0.1", server.ListeningPort);
                 Assert.IsTrue(SpinUntil(server, client, () => events.Connected.Count == 1));
                 Assert.Throws<ArgumentOutOfRangeException>(() =>
                     server.Send(events.Connected[0], new ArraySegment<byte>(new byte[16 * 1024 * 1024 + 1])));
@@ -71,7 +69,6 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Transport
         [Explicit("涉及真实套接字与后台线程，时序非确定；按需手动运行。确定性覆盖见 LoopbackTransportTests。")]
         public void LocalhostRoundTrip_ClientAndServerExchangeBytes()
         {
-            int port = FindFreePort();
 
             TcpNetTransport server = new TcpNetTransport();
             TcpNetTransport client = new TcpNetTransport();
@@ -80,13 +77,15 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Transport
 
             try
             {
-                server.StartServer(port);
-                client.Connect("127.0.0.1", port);
+                server.StartServer(0);
+                Assert.Greater(server.ListeningPort, 0);
+                client.Connect("127.0.0.1", server.ListeningPort);
 
                 // 等待服务器观察到连接（截止 ~5s）。
                 bool connected = SpinUntil(server, client, () =>
                     serverRec.Connected.Count >= 1 && clientRec.Connected.Count >= 1);
-                Assert.IsTrue(connected, "服务器与客户端应在截止时间内都观察到连接事件");
+                Assert.IsTrue(connected, $"server events={serverRec.Connected.Count}, client events={clientRec.Connected.Count}, " +
+                    $"state={client.ClientState}, reason={client.LastDisconnectReason}");
 
                 int connId = serverRec.Connected[0];
 
@@ -136,16 +135,6 @@ namespace EjoyFramework.GamePlay.Tests.Netcode.Transport
             server.Poll();
             client.Poll();
             return condition();
-        }
-
-        // 借助系统分配一个空闲端口（立即释放后复用，存在极小竞态，仅用于显式测试）。
-        private static int FindFreePort()
-        {
-            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
         }
     }
 }

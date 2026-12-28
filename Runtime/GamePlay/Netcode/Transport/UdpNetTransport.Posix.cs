@@ -22,10 +22,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             private const string Lib = "libSystem.B.dylib";
 #endif
             private const int NonBlocking = 0x80, Again = 35, Reset = 54, Refused = 61, NoBuffers = 55;
+            private const int MessageSize = 40, NetworkDown = 50, NetworkUnreachable = 51, HostDown = 64, HostUnreachable = 65;
             private const ushort Family = 0x0210; // sin_len = 16, sin_family = AF_INET
 #else
             private const string Lib = "libc";
             private const int NonBlocking = 0x40, Again = 11, Reset = 104, Refused = 111, NoBuffers = 105;
+            private const int MessageSize = 90, NetworkDown = 100, NetworkUnreachable = 101, HostDown = 112, HostUnreachable = 113;
             private const ushort Family = 2;
 #endif
             [StructLayout(LayoutKind.Sequential, Size = 16)]
@@ -83,6 +85,12 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             }
             public void Dispose() { Close(); GC.SuppressFinalize(this); }
 
+            // errno values must be interpreted before crossing into SocketError (Winsock).
+            private static bool TransientErrno(int error) =>
+                error == 4 /* EINTR */ || error == Reset || error == Refused || error == NoBuffers ||
+                error == MessageSize || error == NetworkDown || error == NetworkUnreachable ||
+                error == HostDown || error == HostUnreachable;
+
             public int Receive(byte[] buffer, out DatagramEndpoint source)
             {
                 int length = 16;
@@ -91,7 +99,8 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 {
                     int error = Marshal.GetLastWin32Error();
                     source = default;
-                    if (error == Again || error == 4 || error == Reset || error == Refused) return -1;
+                    if (error == Again) return ReceiveDrained;
+                    if (TransientErrno(error)) return ReceiveSkipped;
                     throw new SocketException(error);
                 }
                 source = new DatagramEndpoint(address.Ip, address.HostPort);
@@ -103,7 +112,7 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
                 var address = new Address(destination);
                 if (sendto(descriptor, buffer, (IntPtr)count, NonBlocking, ref address, 16).ToInt32() == count) return true;
                 int error = Marshal.GetLastWin32Error();
-                if (error == Again || error == 4 || error == Refused || error == Reset || error == NoBuffers) return false;
+                if (error == Again || TransientErrno(error)) return false;
                 throw new SocketException(error);
             }
         }

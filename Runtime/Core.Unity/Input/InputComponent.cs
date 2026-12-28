@@ -42,11 +42,11 @@ namespace EjoyFramework.Core.Unity
 
         private static IInputHelper CreateDefaultHelper()
         {
-#if EJOY_INPUTSYSTEM
-            // 安装了 New Input System：首选新后端。
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
+            // 项目启用了新输入后端（含 Both）。
             return new NewInputSystemHelper();
 #else
-            // 未安装新输入包：回退到旧版 UnityEngine.Input。
+            // Legacy-only 项目即使已安装包仍应使用旧输入后端。
             return new LegacyInputHelper();
 #endif
         }

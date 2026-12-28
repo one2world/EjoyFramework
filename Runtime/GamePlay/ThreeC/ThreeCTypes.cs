@@ -53,8 +53,11 @@ namespace EjoyFramework.GamePlay.ThreeC
         public bool JumpPressed { get; }
         public bool SprintHeld { get; }
 
+        internal static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
         private static float Clamp(float value)
         {
+            if (!IsFinite(value)) return 0f;
             if (value < -1f) return -1f;
             return value > 1f ? 1f : value;
         }

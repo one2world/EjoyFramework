@@ -22,6 +22,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - name: Verify Android discovery without an NSD service
+        run: |
+          jar=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          bash Tools~/Netcode/test_nsd_unavailable.sh "$jar"
       - name: Verify standalone online services
         run: |
           dotnet build Server~ --configuration Release
@@ -33,7 +37,7 @@ jobs:
         run: dotnet test Tools~/Ecs/EjoyFramework.Core.Ecs.Tests.csproj --configuration Release
       - name: Test entity instance lifecycle
         run: dotnet test Tools~/Core/EjoyFramework.Core.Lifecycle.Tests.csproj --configuration Release
-      - name: Test engine-agnostic requirement suites (input, console, chat, matchmaking, 3C)
+      - name: Test Core lifecycle, resources, gameplay and networking
         run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release
       - name: Check operation allocation, cancellation race and retained pool size
         run: dotnet run --project Tools~/Core/EjoyFramework.Core.OperationProbe.csproj -c Release -- 100000 10000
@@ -49,6 +53,11 @@ jobs:
           python3 Tools~/Netcode/run_udp_process_probe.py --dotnet dotnet --dll Tools~/Netcode/bin/EjoyFramework.Udp.ProcessProbe/Release/net8.0/EjoyFramework.Udp.ProcessProbe.dll --output /tmp/udp-transport --impaired
           python3 Tools~/Netcode/run_udp_process_probe.py --dotnet dotnet --dll Tools~/Netcode/bin/EjoyFramework.Udp.ProcessProbe/Release/net8.0/EjoyFramework.Udp.ProcessProbe.dll --output /tmp/udp-authority60 --authority --tick-rate 60 --impaired
           python3 Tools~/Netcode/run_udp_process_probe.py --dotnet dotnet --dll Tools~/Netcode/bin/EjoyFramework.Udp.ProcessProbe/Release/net8.0/EjoyFramework.Udp.ProcessProbe.dll --output /tmp/udp-authority30 --authority --tick-rate 30 --impaired
+      - name: Verify socket reconnect
+        run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --no-build --filter "Name~SocketHelper_Reconnect" -- RunConfiguration.TreatNoTestsAsError=true
+      - name: Verify TCP loopback
+        run: dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~TcpNetTransportTests" -- RunConfiguration.TreatNoTestsAsError=true
+
   prediction-platforms:
     # Linux also runs the full session suite in package-policy.
     strategy:
@@ -63,14 +72,22 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Verify prediction and replay
         run: dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj --configuration Release --filter "FullyQualifiedName~PredictionGroup|FullyQualifiedName~TickPredictionCoordinator|FullyQualifiedName~PredictedEventLedger"
+      - name: Verify gameplay, reference lifetimes and file locking
+        run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --results-directory "${{ runner.temp }}/config-blob" --logger "trx;LogFileName=lock.trx"
+      - name: Verify projectile simulation and reconciliation
+        run: dotnet test Tools~/Combat/EjoyFramework.Combat.Collision.Tests.csproj --configuration Release
+
+      - name: Verify socket reconnect
+        run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --no-build --filter "Name~SocketHelper_Reconnect" -- RunConfiguration.TreatNoTestsAsError=true
+      - name: Verify TCP loopback
+        run: dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~TcpNetTransportTests" -- RunConfiguration.TreatNoTestsAsError=true
+
       - name: Verify ConfigBlob and require the Windows file locking case
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $case = 'ConfigBlobFile_OpenFile_MmapAndFallbackBothFail_ReportsBothReasons'
           $results = Join-Path $env:RUNNER_TEMP 'config-blob'
-          dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --filter "FullyQualifiedName~ConfigBlobTests" --results-directory $results --logger "trx;LogFileName=lock.trx"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$report = Get-Content (Join-Path $results 'lock.trx') -Raw
           $passed = @($report.TestRun.Results.UnitTestResult | Where-Object { $_.testName -eq $case -and $_.outcome -eq 'Passed' })
           if ($passed.Count -ne 1) { throw "Expected exactly one passing result for $case" }

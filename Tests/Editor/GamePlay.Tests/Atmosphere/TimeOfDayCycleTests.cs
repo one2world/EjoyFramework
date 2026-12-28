@@ -14,6 +14,24 @@ namespace EjoyFramework.GamePlay.Tests.Atmosphere
         private const float Delta = 1e-3f;
 
         [Test]
+        public void Tick_RoundingBeforeMidnightKeepsHalfOpenRange()
+        {
+            var cycle = new TimeOfDayCycle(10f, .9f);
+            cycle.Tick(1f);
+            Assert.Less(cycle.Normalized, 1f);
+            Assert.AreEqual(0, cycle.DayCount);
+        }
+
+        [TestCase(float.NaN)]
+        [TestCase(float.PositiveInfinity)]
+        public void NonFiniteDayLength_IsRejected(float length)
+        {
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => new TimeOfDayCycle(length));
+            var cycle = new TimeOfDayCycle();
+            Assert.Throws<System.ArgumentOutOfRangeException>(() => cycle.SetDayLength(length));
+        }
+
+        [Test]
         public void Tick_LargeAdvancePreservesFractionalDay()
         {
             var cycle = new TimeOfDayCycle(1f, 0.25f);

@@ -17,6 +17,7 @@ public final class LanDiscovery implements NsdManager.DiscoveryListener, NsdMana
     public LanDiscovery(Context context, String type, String name, int port) {
         nsd=(NsdManager)context.getSystemService(Context.NSD_SERVICE);
         hosting=port>0;
+        if(nsd==null) { failed=true; return; }
         if(hosting) {
             NsdServiceInfo info=new NsdServiceInfo();
             info.setServiceName(name);
@@ -27,7 +28,7 @@ public final class LanDiscovery implements NsdManager.DiscoveryListener, NsdMana
     }
 
     public synchronized void stop() {
-        if(stopped) return;
+        if(stopped || nsd==null) return;
         stopped=true;
         pending.clear();
         rooms.clear();

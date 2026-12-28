@@ -29,7 +29,7 @@ namespace EjoyFramework.GamePlay.Unity.ThreeC
                 float zoom = 0f;
                 bool jump = false;
                 bool sprint = false;
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
                 if (m_Move != null) move = m_Move.action.ReadValue<Vector2>();
                 if (m_Look != null) look = m_Look.action.ReadValue<Vector2>();
                 if (m_Zoom != null) zoom = m_Zoom.action.ReadValue<float>();
@@ -56,6 +56,11 @@ namespace EjoyFramework.GamePlay.Unity.ThreeC
                         sprint |= gamepad.leftStickButton.isPressed;
                     }
                 }
+#elif ENABLE_LEGACY_INPUT_MANAGER
+                move.x = (Input.GetKey(KeyCode.D) ? 1f : 0f) - (Input.GetKey(KeyCode.A) ? 1f : 0f);
+                move.y = (Input.GetKey(KeyCode.W) ? 1f : 0f) - (Input.GetKey(KeyCode.S) ? 1f : 0f);
+                jump = Input.GetKeyDown(KeyCode.Space);
+                sprint = Input.GetKey(KeyCode.LeftShift);
 #endif
                 m_Sequence++;
                 Current = new PlayerControlFrame(

@@ -152,38 +152,17 @@ namespace EjoyFramework.GamePlay.Tweening
         /// <param name="complete">为 true 时每个 Tween 都快照到终点并触发 OnComplete。</param>
         public void KillAll(bool complete = false)
         {
-            // 先把待加入并入，确保它们也被处理。
-            FlushPendingAdds();
-
-            // 快照后遍历，Kill 回调可能再次操作管理器。
-            m_TickBuffer.Clear();
-            for (int i = 0; i < m_ActiveTweens.Count; i++)
+            // Detach this batch before callbacks. A nested KillAll only owns tweens
+            // added since detachment and never clears the outer Tick snapshot.
+            if (ActiveCount == 0) return;
+            using (ListPool<Tween>.Get(out var batch))
             {
-                m_TickBuffer.Add(m_ActiveTweens[i]);
+                batch.AddRange(m_ActiveTweens);
+                batch.AddRange(m_PendingAdds);
+                m_ActiveTweens.Clear();
+                m_PendingAdds.Clear();
+                foreach (Tween tween in batch) tween.Kill(complete);
             }
-
-            m_Ticking = true;
-            try
-            {
-                for (int i = 0; i < m_TickBuffer.Count; i++)
-                {
-                    Tween tween = m_TickBuffer[i];
-                    if (!tween.IsKilled)
-                    {
-                        tween.Kill(complete);
-                    }
-                }
-            }
-            finally
-            {
-                m_Ticking = false;
-            }
-
-            m_ActiveTweens.Clear();
-            m_TickBuffer.Clear();
-
-            // KillAll 期间若回调又加入新 Tween，并入以待下帧；但通常应被清空，这里保留语义一致性。
-            FlushPendingAdds();
         }
 
         private void FlushPendingAdds()

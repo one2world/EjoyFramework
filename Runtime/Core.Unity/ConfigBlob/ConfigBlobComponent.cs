@@ -41,6 +41,7 @@ namespace EjoyFramework.Core.Unity
         private string m_HotUpdateRelativePath = "ConfigBlob/ConfigTables.ejcb";
 
         private ConfigBlob m_Current;
+        private CancellationTokenSource m_PendingLoad;
 
         /// <summary>当前已打开的活跃 <see cref="ConfigBlob"/> 实例（未加载时为 null）。</summary>
         public ConfigBlob Current
@@ -80,7 +81,9 @@ namespace EjoyFramework.Core.Unity
 
             if (m_PreferPersistentHotUpdate && !string.IsNullOrEmpty(m_HotUpdateRelativePath))
             {
-                string hotPath = Path.Combine(Application.persistentDataPath, m_HotUpdateRelativePath);
+                if (!Utility.Path.IsSafeRelativePath(m_HotUpdateRelativePath))
+                    throw new FrameworkException("ConfigBlobComponent requires a relative hot update path.");
+                string hotPath = Path.Combine(Application.persistentDataPath, m_HotUpdateRelativePath.Replace('\\', '/'));
                 if (File.Exists(hotPath))
                 {
                     bool allowMmap = !Application.isEditor;
@@ -119,6 +122,7 @@ namespace EjoyFramework.Core.Unity
 
         /// <summary>
         /// 通过 <see cref="IResourceManager"/> 异步加载打包为 <see cref="TextAsset"/>（如 <c>ConfigTables.bytes</c>）的二进制表，
+        /// 仅最后一次请求可发布结果。卸载、销毁或成功同步替换会取消在途请求。
         /// 装载进堆外内存后立即释放 <see cref="TextAsset"/> 引用计数。
         /// </summary>
         public async GameOperation<ConfigBlob> LoadFromResourceAsync(
@@ -127,17 +131,33 @@ namespace EjoyFramework.Core.Unity
             int priority = 0,
             CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (this == null) throw new ObjectDisposedException(nameof(ConfigBlobComponent));
+            if (string.IsNullOrEmpty(assetPath)) throw new FrameworkException("Asset path is invalid.");
+
             IResourceManager res = Framework.GetModule<IResourceManager>();
             if (res == null)
             {
                 throw new FrameworkException("ConfigBlobComponent.LoadFromResourceAsync: IResourceManager is invalid.");
             }
 
-            using (AssetLease<TextAsset> lease = await res.LoadAssetLeaseAsync<TextAsset>(
-                assetPath, priority, cancellationToken))
+            using var request = cancellationToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, default)
+                : new CancellationTokenSource();
+            var previous = m_PendingLoad;
+            m_PendingLoad = request;
+            try
             {
-                byte[] rawBytes = lease.Asset.bytes;
-                return OpenFromBytes(rawBytes, expectedSchemaHash);
+                previous?.Cancel();
+                using var lease = await res.LoadAssetLeaseAsync<TextAsset>(assetPath, priority, request.Token);
+                request.Token.ThrowIfCancellationRequested();
+                if (this == null || request != m_PendingLoad) throw new OperationCanceledException();
+                m_PendingLoad = null;
+                return OpenFromBytes(lease.Asset.bytes, expectedSchemaHash);
+            }
+            finally
+            {
+                if (m_PendingLoad == request) m_PendingLoad = null;
             }
         }
 
@@ -166,18 +186,23 @@ namespace EjoyFramework.Core.Unity
         /// <summary>卸载并释放当前持有的 <see cref="ConfigBlob"/>（幂等）。</summary>
         public void Unload()
         {
-            if (m_Current != null)
-            {
-                ConfigBlob old = m_Current;
-                m_Current = null;
-                old.Release();
-            }
+            var old = m_Current;
+            m_Current = null;
+            old?.Release();
+            CancelPendingLoad();
         }
 
         protected override void OnDestroy()
         {
             Unload();
             base.OnDestroy();
+        }
+
+        private void CancelPendingLoad()
+        {
+            var pending = m_PendingLoad;
+            m_PendingLoad = null;
+            pending?.Cancel();
         }
 
         private void SwapCurrent(ConfigBlob next)
@@ -189,6 +214,8 @@ namespace EjoyFramework.Core.Unity
                 prev.Release();
             }
 
+            CancelPendingLoad();
+            if (m_Current != next) return;
             try
             {
                 BlobReloaded?.Invoke(next);

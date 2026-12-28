@@ -65,7 +65,6 @@ namespace EjoyFramework.Tests
             ((FrameworkModule)nm).Update(seconds, seconds);
         }
 
-#if UNITY_EDITOR
         private sealed class SocketHelper : EjoyFramework.Core.Unity.TcpNetworkChannelHelper
         {
             public override Packet CreateHeartBeatPacket() => new TestPacket(0);
@@ -136,7 +135,6 @@ namespace EjoyFramework.Tests
                 Assert.IsFalse(helper.Send(new TestPacket(1)));
             }
         }
-#endif
 
         [Test]
         public void Create_Connect_FiresConnectedAndSetsState()

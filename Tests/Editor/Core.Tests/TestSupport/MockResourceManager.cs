@@ -23,8 +23,10 @@ namespace EjoyFramework.Tests.TestSupport
     ///
     /// Handle API 屏蔽：旧 UIManagerTests / UIControllerStackTests 不走 handle 路径，可设 ThrowOnHandleApi=true 锁死。
     /// </summary>
-    public sealed class MockResourceManager : IResourceManager
+    public sealed class MockResourceManager : FrameworkModule, IResourceManager
     {
+        public override void Update(float deltaTime, float unscaledDeltaTime) { }
+        public override void Shutdown() { }
         // ===== 配置 =====
         public bool SyncSucceed { get; set; } = true;
         public string FailMessage { get; set; } = "fake load failed";

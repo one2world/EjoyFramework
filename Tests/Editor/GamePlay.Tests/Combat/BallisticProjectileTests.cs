@@ -7,6 +7,40 @@ namespace EjoyFramework.GamePlay.Tests.Combat
     public sealed class BallisticProjectileTests
     {
         private static LinearProjectileState Grenade()=>new LinearProjectileState{Key=new ProjectileKey(1,1,1,2),Start=Vector3.UnitY,End=Vector3.UnitY+Vector3.UnitX*200,Position=Vector3.UnitY,Velocity=new Vector3(2,-10,0),Speed=10,Radius=.2f,ProximityRadius=.2f,Ballistic=true,Gravity=18,Restitution=.4f,BounceMask=8,Mask=~0u,MaxAgeSeconds=.1f,ImpactRetentionSeconds=1};
+        [TestCase(12, .1f)]
+        [TestCase(420, 10f)]
+        public void FirstSnapshot_UsesActualFlightThroughImpact(int ticks, float lifetime)
+        {
+            var world = new LinearProjectileWorld(1, 60);
+            world.Reset(1);
+            var launch = Flight(Vector3.UnitX * 10);
+            launch.Gravity = 9.81f;
+            launch.MaxAgeSeconds = lifetime;
+            world.Spawn(in launch);
+            var history = new HistoricalHitWorld(4, 1);
+            history.Reset(1);
+            var impacts = new ProjectileImpact[1];
+            for (uint i = 1; i <= ticks; i++)
+            {
+                history.Capture(i, Array.Empty<HistoricalCollider>());
+                world.Advance(i, history, false, impacts);
+            }
+            var states = new LinearProjectileState[1];
+            world.CopyTo(states);
+            Assert.AreEqual((uint)ticks, states[0].LastTick);
+            Assert.AreEqual(ticks == 12, states[0].ImpactTick != 0);
+            var replicas = new ProjectileReplicaSet(1);
+            var changes = new ProjectileReplicaTransition[3];
+            foreach (bool corrected in new[] { false, true })
+            {
+                replicas.Reset(1, changes);
+                Assert.IsTrue(replicas.Predict(1, in launch, out _));
+                if (corrected) states[0].Velocity.Y += .1f;
+                replicas.Reconcile(1, (uint)ticks, states, changes);
+                Assert.AreEqual(corrected ? ProjectileReplicaChange.Corrected : ProjectileReplicaChange.Confirmed, changes[0].Change);
+            }
+        }
+
         [Test]
         public void GravityOnlyAdvance_ConfirmsPrediction()
         {

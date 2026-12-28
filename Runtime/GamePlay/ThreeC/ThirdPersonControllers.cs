@@ -51,7 +51,8 @@ namespace EjoyFramework.GamePlay.ThreeC
             float cameraYawDegrees,
             float deltaSeconds)
         {
-            if (deltaSeconds <= 0f)
+            if (!PlayerControlFrame.IsFinite(deltaSeconds) || deltaSeconds <= 0f ||
+                !PlayerControlFrame.IsFinite(cameraYawDegrees))
                 return new CharacterMotorStep(in m_Velocity, default, m_FacingYaw);
 
             float inputX = control.MoveX;
@@ -130,6 +131,11 @@ namespace EjoyFramework.GamePlay.ThreeC
             float minDistance = 1.5f,
             float maxDistance = 10f)
         {
+            if (!PlayerControlFrame.IsFinite(lookSpeed) || !PlayerControlFrame.IsFinite(zoomSpeed) ||
+                !PlayerControlFrame.IsFinite(minPitch) || !PlayerControlFrame.IsFinite(maxPitch) ||
+                !PlayerControlFrame.IsFinite(minDistance) || !PlayerControlFrame.IsFinite(maxDistance) ||
+                !PlayerControlFrame.IsFinite(initialDistance))
+                throw new ArgumentException("Camera parameters must be finite.");
             m_LookSpeed = Math.Max(0f, lookSpeed);
             m_ZoomSpeed = Math.Max(0f, zoomSpeed);
             m_MinPitch = Math.Min(minPitch, maxPitch);
@@ -143,10 +149,10 @@ namespace EjoyFramework.GamePlay.ThreeC
 
         public OrbitCameraState Step(in PlayerControlFrame control, float deltaSeconds)
         {
-            float delta = Math.Max(0f, deltaSeconds);
-            float yaw = Repeat(m_State.Yaw + control.LookX * m_LookSpeed * delta, 360f);
-            float pitch = Clamp(m_State.Pitch - control.LookY * m_LookSpeed * delta, m_MinPitch, m_MaxPitch);
-            float distance = Clamp(m_State.Distance - control.Zoom * m_ZoomSpeed * delta, m_MinDistance, m_MaxDistance);
+            if (!PlayerControlFrame.IsFinite(deltaSeconds) || deltaSeconds <= 0f) return m_State;
+            float yaw = Repeat(m_State.Yaw + control.LookX * m_LookSpeed * deltaSeconds, 360f);
+            float pitch = Clamp(m_State.Pitch - control.LookY * m_LookSpeed * deltaSeconds, m_MinPitch, m_MaxPitch);
+            float distance = Clamp(m_State.Distance - control.Zoom * m_ZoomSpeed * deltaSeconds, m_MinDistance, m_MaxDistance);
             m_State = new OrbitCameraState(yaw, pitch, distance);
             return m_State;
         }

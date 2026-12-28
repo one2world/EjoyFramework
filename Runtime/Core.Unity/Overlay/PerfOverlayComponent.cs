@@ -273,7 +273,7 @@ namespace EjoyFramework.Core.Unity
 
         private void PollToggle()
         {
-#if EJOY_INPUTSYSTEM
+#if EJOY_INPUTSYSTEM && ENABLE_INPUT_SYSTEM
             Keyboard keyboard = Keyboard.current;
             if (keyboard != null && m_ToggleKey != Key.None && keyboard[m_ToggleKey].wasPressedThisFrame) Toggle();
 

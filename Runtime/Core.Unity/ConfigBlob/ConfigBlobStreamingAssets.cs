@@ -47,15 +47,13 @@ namespace EjoyFramework.Core.Unity
                 throw new FrameworkException("ConfigBlobStreamingAssets.Open：fileName 不能为空。");
             }
 
-            // 统一成 '/'、去掉引导分隔符：Android 分支是字符串拼接（"assets/" + fileName），
-            // 引导 '/' 会拼出 "assets//x" 而 Path.Combine 分支却能容忍甚至绝对化——同一实参必须两分支同义。
-            string normalized = fileName.Replace('\\', '/').TrimStart('/');
-            if (Path.IsPathRooted(fileName) || normalized.Length == 0)
+            if (!Utility.Path.IsSafeRelativePath(fileName))
             {
                 throw new FrameworkException(Utility.Text.Format(
                     "ConfigBlobStreamingAssets.Open：fileName 必须是相对 StreamingAssets 根的相对路径，实际为 \"{0}\"。", fileName));
             }
 
+            string normalized = fileName.Replace('\\', '/');
 #if UNITY_WEBGL && !UNITY_EDITOR
             throw new FrameworkException(
                 "ConfigBlobStreamingAssets.Open：WebGL 没有本地文件系统（streamingAssetsPath 是 URL），" +

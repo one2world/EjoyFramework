@@ -9,6 +9,19 @@ namespace EjoyFramework.Tests
 {
     public sealed class NewInputSystemHelperTests : InputTestFixture
     {
+        [Test]
+        public void DefaultBackend_UsesEnabledPlayerInput()
+        {
+            var factory = typeof(InputComponent).GetMethod("CreateDefaultHelper",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var helper = factory.Invoke(null, null);
+#if ENABLE_INPUT_SYSTEM
+            Assert.IsInstanceOf<NewInputSystemHelper>(helper);
+#else
+            Assert.IsInstanceOf<LegacyInputHelper>(helper);
+#endif
+        }
+
         [Test] public void PointerPositionFlowsThroughManagerAndHonorsContext()
         {
             var manager = new EjoyFramework.Core.Input.InputManager();

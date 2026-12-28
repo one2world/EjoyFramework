@@ -7,8 +7,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using NUnit.Framework;
-using UnityEngine.TestTools.Constraints;
-using Is = UnityEngine.TestTools.Constraints.Is;
 using EjoyFramework.Core;
 using EjoyFramework.Core.Scheduling;
 
@@ -184,9 +182,7 @@ namespace EjoyFramework.Tests
 
                 m_Scheduler.Update(0f, 0f);
             };
-            body();
-            body();
-            Assert.That(body, Is.Not.AllocatingGCMemory());
+            ZeroAlloc.Assert(body);
             Assert.AreEqual(0, m_Scheduler.PendingCount);
         }
 

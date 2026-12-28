@@ -27,7 +27,7 @@ namespace EjoyFramework.GamePlay.Tests.TouchInput
         }
 
         [Test]
-        public void Update_NewInputSystemTouch_FeedsRecognizer()
+        public void Update_NewInputSystemTouch_RespectsActiveBackend()
         {
             Touchscreen touchscreen = InputSystem.AddDevice<Touchscreen>();
             TouchInputDriver driver = m_GameObject.AddComponent<TouchInputDriver>();
@@ -44,9 +44,13 @@ namespace EjoyFramework.GamePlay.Tests.TouchInput
             EndTouch(7, new Vector2(122f, 241f), screen: touchscreen);
             driver.ProcessInputFrame(0.01f);
 
+#if ENABLE_INPUT_SYSTEM
             Assert.AreEqual(1, tapCount);
             Assert.AreEqual(122f, captured.X, 0.001f);
             Assert.AreEqual(241f, captured.Y, 0.001f);
+#else
+            Assert.AreEqual(0, tapCount, "Legacy-only players must not read package devices.");
+#endif
         }
     }
 }

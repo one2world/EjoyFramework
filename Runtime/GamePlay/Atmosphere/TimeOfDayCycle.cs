@@ -38,6 +38,12 @@ namespace EjoyFramework.GamePlay.Atmosphere
         private const float DefaultDayLengthSeconds = 600f;
         private const float DefaultStartNormalized = 0.25f;
 
+        private static void ValidateDayLength(float length, string parameter)
+        {
+            if (!(length > 0f) || float.IsInfinity(length))
+                throw new ArgumentOutOfRangeException(parameter, "昼夜时长必须为有限正数。");
+        }
+
         private float m_DayLengthSeconds;
         private float m_Normalized;
         private int m_DayCount;
@@ -64,11 +70,7 @@ namespace EjoyFramework.GamePlay.Atmosphere
         /// </param>
         internal TimeOfDayCycle(float dayLengthSeconds, float startNormalized = 0.25f)
         {
-            if (dayLengthSeconds <= 0f)
-            {
-                throw new ArgumentOutOfRangeException(nameof(dayLengthSeconds), "昼夜时长必须为正数。");
-            }
-
+            ValidateDayLength(dayLengthSeconds, nameof(dayLengthSeconds));
             m_DayLengthSeconds = dayLengthSeconds;
             m_Normalized = Wrap01(startNormalized);
             m_DayCount = 0;
@@ -134,11 +136,7 @@ namespace EjoyFramework.GamePlay.Atmosphere
             get { return m_DayLengthSeconds; }
             set
             {
-                if (value <= 0f)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value), "昼夜时长必须为正数。");
-                }
-
+                ValidateDayLength(value, nameof(value));
                 m_DayLengthSeconds = value;
             }
         }
@@ -215,7 +213,8 @@ namespace EjoyFramework.GamePlay.Atmosphere
             if (double.IsNaN(total) || total >= (double)int.MaxValue - m_DayCount + 1)
                 throw new ArgumentOutOfRangeException(nameof(deltaSeconds));
             int days = (int)total;
-            m_Normalized = (float)(total - days);
+            // Preserve a fractional day just below midnight when narrowing to float.
+            m_Normalized = Math.Min(.99999994f, (float)(total - days));
             if (OnNewDay == null) m_DayCount += days;
             else
             {

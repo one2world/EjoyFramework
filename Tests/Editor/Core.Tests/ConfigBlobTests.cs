@@ -91,6 +91,44 @@ namespace EjoyFramework.Tests
         //  文件头校验
         // ================================================================
 
+        // Do not root the source in a fixture or caller local while exercising the handle.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static BlobStringHandle CreateStringHandle(out WeakReference sourceReference)
+        {
+            var source = new NativeAllocBlobSource(BuildSampleBlob());
+            sourceReference = new WeakReference(source);
+            var blob = ConfigBlob.Open(source, TestSchemaHash);
+            Assert.IsTrue(blob.TryGetTable(MonsterTableHash, out var table));
+            return blob.ReadString(table.FindRowOffset(1002) + 12);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static WeakReference ReadAcrossCollection()
+        {
+            var handle = CreateStringHandle(out var source);
+            var bytes = handle.Utf8Bytes;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Assert.IsTrue(source.IsAlive);
+            Assert.IsTrue(bytes.SequenceEqual(Encoding.UTF8.GetBytes("icon_fire")));
+            Assert.AreEqual("icon_fire", handle.ToString());
+            GC.KeepAlive(handle);
+            return source;
+        }
+
+        [Test]
+        public void NativeString_RemainsReadableAcrossCollection()
+        {
+            var source = ReadAcrossCollection();
+#if NET8_0_OR_GREATER
+            // CoreCLR has precise roots. Conservative Unity stacks may retain stale pointers.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Assert.IsFalse(source.IsAlive, "The released handle must not permanently root the source.");
+#endif
+        }
+
         [Test]
         public void Open_ValidBlob_Succeeds()
         {
