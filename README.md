@@ -1,5 +1,7 @@
 # EjoyFramework
 
+> **异步 API 迁移**　主线运行时已改用 [GameOperation](docs/GameOperation.md)。升级前请核对自定义接口实现、测试替身与预编译 DLL，并锁定完整提交 SHA。
+
 [模块审查与升级指南](docs/ModuleReview.md) 收录热更发布、续传、HTTP 取消、云存档确认、技能装配、视频租约、排行榜及交易、补间与预测恢复的行为变化和回归入口。
 
 [服务端工作区](Server~/README.md) 统一构建在线服务、独立 HTTP/HTTPS 资源服务、运维工具和压测程序。

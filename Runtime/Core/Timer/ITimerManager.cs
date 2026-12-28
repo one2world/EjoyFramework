@@ -4,6 +4,8 @@
 //------------------------------------------------------------
 
 using System;
+using System.Threading;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.Core.Timer
 {
@@ -76,5 +78,24 @@ namespace EjoyFramework.Core.Timer
         /// 移除所有定时器。
         /// </summary>
         void RemoveAllTimers();
+    }
+
+    /// <summary>Optional capability for timers that own both frame updates and shutdown.</summary>
+    public interface IFrameWaitScheduler
+    {
+        /// <summary>等待至少一次 Timer 更新。取消在下一次更新时生效。仅可等待一次，多消费者请先 Preserve。</summary>
+        SingleUseOperation WaitFramesAsync(int frames = 1, CancellationToken token = default);
+    }
+
+    public static class TimerManagerExtensions
+    {
+        /// <summary>Wait on this manager's update loop. A callback-only timer cannot signal shutdown.</summary>
+        public static SingleUseOperation WaitFramesAsync(this ITimerManager manager, int frames = 1,
+            CancellationToken token = default)
+        {
+            if (manager == null) throw new ArgumentNullException(nameof(manager));
+            if (manager is IFrameWaitScheduler scheduler) return scheduler.WaitFramesAsync(frames, token);
+            throw new NotSupportedException("Frame waits require a timer manager implementing IFrameWaitScheduler.");
+        }
     }
 }

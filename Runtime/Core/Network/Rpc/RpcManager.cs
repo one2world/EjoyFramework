@@ -5,7 +5,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.Core.Network.Rpc
 {
@@ -109,26 +109,26 @@ namespace EjoyFramework.Core.Network.Rpc
 
         /// <summary>
         /// await 风格 RPC。超时抛 <see cref="TimeoutException"/>，断线（FailAll）同样以超时异常结束等待。
-        /// 若发送同步失败，将该异常 fault 到返回的 Task（不同步抛出），以保持 Task 化返回契约。
+        /// 若同步发送失败，等待返回的操作时抛出原始异常。
         /// </summary>
-        public Task<TReply> CallAsync<TReply>(INetworkChannel channel, Packet request, int replyPacketId,
+        public GameOperation<TReply> CallAsync<TReply>(INetworkChannel channel, Packet request, int replyPacketId,
             float timeoutSeconds = 10f) where TReply : Packet
         {
-            var tcs = new TaskCompletionSource<TReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var completion = new OperationSource<TReply>(deferContinuations: true);
             try
             {
                 Call<TReply>(channel, request, replyPacketId,
-                    onReply: r => tcs.TrySetResult(r),
-                    onTimeout: () => tcs.TrySetException(new TimeoutException(
+                    onReply: r => completion.TrySetResult(r),
+                    onTimeout: () => completion.TrySetException(new TimeoutException(
                         Utility.Text.Format("RPC timed out after {0}s (replyId={1}).", timeoutSeconds, replyPacketId))),
                     timeoutSeconds: timeoutSeconds);
             }
             catch (Exception ex)
             {
-                // 发送同步失败：Call 已移除孤儿条目，这里把异常 fault 到 Task，等待方据此结束 await。
-                tcs.TrySetException(ex);
+                // Call 已移除待处理条目，向所有等待者传递发送异常。
+                completion.TrySetException(ex);
             }
-            return tcs.Task;
+            return completion.Operation;
         }
 
         /// <summary>

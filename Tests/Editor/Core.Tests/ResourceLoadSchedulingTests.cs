@@ -94,6 +94,42 @@ namespace EjoyFramework.Tests
         }
 
         [Test]
+        public void SingleUseAssetKeepsScopeOwnershipAndCanBePreserved()
+        {
+            using (var scope = m_Manager.CreateScope("once"))
+            {
+                var once = scope.LoadAssetOnceAsync<object>("a");
+                var shared = once.Preserve();
+                m_Loader.CompleteNext();
+                Assert.IsNotNull(shared.Result);
+                Assert.AreSame(shared.Result, shared.Result);
+                Assert.Throws<InvalidOperationException>(() => once.GetAwaiter());
+                Assert.AreEqual(0, m_Loader.UnloadCalls);
+            }
+            Assert.AreEqual(1, m_Loader.UnloadCalls);
+        }
+
+        [Test]
+        public void SingleUseAssetCancellationDoesNotCancelReusedObserver()
+        {
+            using var scope = m_Manager.CreateScope("once");
+            using var stop = new System.Threading.CancellationTokenSource();
+            var first = scope.LoadAssetOnceAsync<object>("a", stop.Token);
+            stop.Cancel();
+            var error = Assert.Throws<OperationCanceledException>(() => first.GetAwaiter().GetResult());
+            Assert.AreEqual(stop.Token, error.CancellationToken);
+            var next = scope.LoadAssetOnceAsync<object>("b");
+            m_Loader.CompleteNext();
+            Assert.AreEqual(1, m_Loader.UnloadCalls);
+            Assert.IsFalse(next.IsCompleted);
+            m_Loader.CompleteNext();
+            Assert.IsNotNull(next.GetAwaiter().GetResult());
+            var canceled = scope.LoadAssetOnceAsync<object>("c", stop.Token);
+            Assert.Throws<OperationCanceledException>(() => canceled.GetAwaiter().GetResult());
+            Assert.AreEqual(2, m_Loader.Dispatched.Count);
+        }
+
+        [Test]
         public void Scope_TransferMovesOwnershipExactlyOnce()
         {
             using var root = m_Manager.CreateScope("root");
@@ -121,7 +157,8 @@ namespace EjoyFramework.Tests
             var b = region.LoadAsset("shared");
             m_Loader.CompleteNext();
             var closing = match.ReleaseAsync();
-            Assert.AreSame(closing, match.ReleaseAsync());
+            var repeated = match.ReleaseAsync();
+            Assert.AreEqual(closing, repeated);
             Assert.IsFalse(closing.IsCompleted);
             Assert.AreEqual(LoadAssetStatus.Cancelled, b.Status);
             var owners = new List<ResourceOwnerInfo>();
@@ -131,6 +168,8 @@ namespace EjoyFramework.Tests
             Assert.Throws<ObjectDisposedException>(() => region.LoadAsset("other"));
             m_Loader.CompleteNext();
             await closing;
+            Assert.IsTrue(repeated.IsCompleted);
+            await repeated;
             root.GetPendingReleases(owners);
             Assert.IsEmpty(owners);
             Assert.AreEqual(LoadAssetStatus.Done, a.Status);

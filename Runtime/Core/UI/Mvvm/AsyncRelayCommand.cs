@@ -4,7 +4,7 @@
 //------------------------------------------------------------
 
 using System;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.Core.UI.Mvvm
 {
@@ -14,16 +14,16 @@ namespace EjoyFramework.Core.UI.Mvvm
     ///
     /// 业务侧典型用法：
     ///   LoginCommand = new AsyncRelayCommand(LoginAsync, () => !string.IsNullOrEmpty(Username));
-    ///   private async Task LoginAsync() { await api.Login(Username, Password); ... }
+    ///   private async GameOperation LoginAsync() { await api.Login(Username, Password); ... }
     /// </summary>
     public sealed class AsyncRelayCommand : ICommand
     {
-        private readonly Func<Task> m_Execute;
+        private readonly Func<GameOperation> m_Execute;
         private readonly Func<bool> m_CanExecute;
         private FastEvent m_CanExecuteChanged;
         private bool m_IsExecuting;
 
-        public AsyncRelayCommand(Func<Task> execute, Func<bool> canExecute = null)
+        public AsyncRelayCommand(Func<GameOperation> execute, Func<bool> canExecute = null)
         {
             if (execute == null) throw new ArgumentNullException(nameof(execute));
             m_Execute = execute;
@@ -38,9 +38,11 @@ namespace EjoyFramework.Core.UI.Mvvm
             return m_CanExecute == null || m_CanExecute();
         }
 
-        public async void Execute(object parameter)
+        public void Execute(object parameter) =>
+            ExecuteCore(parameter).Forget();
+
+        private async GameOperation ExecuteCore(object parameter)
         {
-            // async void 仅用于 ICommand 兼容；异常已被 try/catch 兜住，不会传到外层。
             if (!CanExecute(parameter)) return;
             m_IsExecuting = true;
             RaiseCanExecuteChanged();

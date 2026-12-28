@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Patch;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -19,7 +19,7 @@ namespace EjoyFramework.Core.Unity
             TimeoutSeconds = timeoutSeconds;
         }
 
-        public async Task<SignedContentCatalog> FetchCatalogAsync(Uri uri, CancellationToken cancellationToken = default)
+        public async GameOperation<SignedContentCatalog> FetchCatalogAsync(Uri uri, CancellationToken cancellationToken = default)
         {
             if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps)
                 throw new ArgumentException("An HTTPS catalog URI is required.", nameof(uri));
@@ -38,7 +38,7 @@ namespace EjoyFramework.Core.Unity
             return JsonUtility.FromJson<SignedContentCatalog>(request.downloadHandler.text);
         }
 
-        public async Task DownloadFileAsync(string url, string destination, long sizeBytes,
+        public async GameOperation DownloadFileAsync(string url, string destination, long sizeBytes,
             Action<float> progress, CancellationToken cancellationToken)
         {
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
@@ -67,7 +67,11 @@ namespace EjoyFramework.Core.Unity
             finally { agent.Reset(); }
         }
 
-        public async void DownloadAsync(string url, string filePath, Action<float> onProgress,
+        public void DownloadAsync(string url, string filePath, Action<float> onProgress,
+            Action<long> onComplete, Action<string> onError) =>
+            DownloadAsyncCore(url, filePath, onProgress, onComplete, onError).Forget();
+
+        private async GameOperation DownloadAsyncCore(string url, string filePath, Action<float> onProgress,
             Action<long> onComplete, Action<string> onError)
         {
             long size;

@@ -6,7 +6,7 @@
 using System;
 using System.IO;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.Core.Blobs;
 using EjoyFramework.Core.Resource;
 using UnityEngine;
@@ -121,7 +121,7 @@ namespace EjoyFramework.Core.Unity
         /// 通过 <see cref="IResourceManager"/> 异步加载打包为 <see cref="TextAsset"/>（如 <c>ConfigTables.bytes</c>）的二进制表，
         /// 装载进堆外内存后立即释放 <see cref="TextAsset"/> 引用计数。
         /// </summary>
-        public async Task<ConfigBlob> LoadFromResourceAsync(
+        public async GameOperation<ConfigBlob> LoadFromResourceAsync(
             string assetPath,
             ulong expectedSchemaHash,
             int priority = 0,

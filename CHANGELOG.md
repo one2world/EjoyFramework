@@ -5,6 +5,18 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased — GameOperation runtime (breaking API change)
+
+- Migrated Unity runtime async contracts to `GameOperation` and `GameOperation<T>`. Callers and implementations using the previous return types must recompile. See the [migration guide and measurements](docs/GameOperation.md).
+- Added pooled single-consumer operations, frame waits, paired completion and single-consumer asset loading. Existing callback-only timer implementations remain compatible.
+- Added an allocation and cancellation race probe and a Windows CI check for exclusive file access during configuration loading.
+- Added isolated logical context for Unity requests, session-aware continuation dispatch, typed joins, races, cancellable waits, bounded background admission and async pool trimming.
+- Added [cross-platform operation cost probes](docs/GameOperationCosts.md) and a signature migration table.
+- Reduced .NET state-machine entry and resume costs while preserving ambient state. Short internal completion and async pool transitions now share a contention-aware gate. Added cross-thread context and concurrent pool trimming tests, plus a three-revision benchmark with AsyncLocal coverage.
+
+- Cached the first idle asynchronous rental within its existing pool and added paired .NET performance checks against main for ten workloads.
+- Resume shared .NET operations directly through their result, while keeping Unity and single-consumer runners pooled.
+
 ## [Unreleased]
 
 ### Lifecycle, transport and tooling

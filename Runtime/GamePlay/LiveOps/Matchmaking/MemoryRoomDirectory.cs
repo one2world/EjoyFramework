@@ -8,7 +8,7 @@ using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 
 namespace EjoyFramework.GamePlay.Matchmaking
 {
@@ -35,12 +35,12 @@ namespace EjoyFramework.GamePlay.Matchmaking
             m_Matches = matches;
         }
 
-        public Task<OnlineResult<RoomPage>> QueryAsync(RoomQuery query, CancellationToken cancellationToken)
-            => Task.FromResult(cancellationToken.IsCancellationRequested
+        public GameOperation<OnlineResult<RoomPage>> QueryAsync(RoomQuery query, CancellationToken cancellationToken)
+            => GameOperation.FromResult(cancellationToken.IsCancellationRequested
                 ? new OnlineResult<RoomPage>(OnlineError.Cancelled)
                 : new OnlineResult<RoomPage>(RoomPage.Select(m_Backend.AllRooms, query, m_Matches)));
 
-        public Task<OnlineResult<Room>> CreateAsync(string name, int capacity, bool isPrivate,
+        public GameOperation<OnlineResult<Room>> CreateAsync(string name, int capacity, bool isPrivate,
             Guid requestId, CancellationToken cancellationToken)
             => Execute(requestId, (name, capacity, isPrivate), cancellationToken, () =>
             {
@@ -49,10 +49,10 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 return new OnlineResult<Room>(created);
             });
 
-        public Task<OnlineResult<Room>> JoinAsync(string roomId, Guid requestId, CancellationToken cancellationToken)
+        public GameOperation<OnlineResult<Room>> JoinAsync(string roomId, Guid requestId, CancellationToken cancellationToken)
             => Execute(requestId, roomId, cancellationToken, () => Join(roomId, false));
 
-        public Task<OnlineResult<Room>> JoinByInviteAsync(InviteCredential credential, Guid requestId,
+        public GameOperation<OnlineResult<Room>> JoinByInviteAsync(InviteCredential credential, Guid requestId,
             CancellationToken cancellationToken)
             => Execute(requestId, GetInviteKey(credential), cancellationToken, () =>
             {
@@ -80,13 +80,13 @@ namespace EjoyFramework.GamePlay.Matchmaking
             return new OnlineResult<Room>(OnlineError.NotFound);
         }
 
-        private Task<OnlineResult<Room>> Execute(Guid id, object key, CancellationToken token,
+        private GameOperation<OnlineResult<Room>> Execute(Guid id, object key, CancellationToken token,
             Func<OnlineResult<Room>> execute)
         {
             if (id == Guid.Empty) throw new ArgumentException(nameof(id));
-            if (token.IsCancellationRequested) return Task.FromResult(new OnlineResult<Room>(OnlineError.Cancelled));
+            if (token.IsCancellationRequested) return GameOperation.FromResult(new OnlineResult<Room>(OnlineError.Cancelled));
             if (m_Requests.TryGetValue(id, out var prior))
-                return Task.FromResult(Equals(prior.Key, key) ? prior.Result : new OnlineResult<Room>(OnlineError.Conflict));
+                return GameOperation.FromResult(Equals(prior.Key, key) ? prior.Result : new OnlineResult<Room>(OnlineError.Conflict));
 
             // Room.OnChanged 可以同步重入，执行前先占用请求键。
             m_Requests.Add(id, (key, new OnlineResult<Room>(OnlineError.Conflict)));
@@ -96,7 +96,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
                 if (result.Error == OnlineError.Timeout || result.Error == OnlineError.Unavailable ||
                     result.Error == OnlineError.Cancelled) m_Requests.Remove(id);
                 else m_Requests[id] = (key, result);
-                return Task.FromResult(result);
+                return GameOperation.FromResult(result);
             }
             catch
             {

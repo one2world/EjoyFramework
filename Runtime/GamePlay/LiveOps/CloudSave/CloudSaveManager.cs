@@ -5,7 +5,7 @@
 
 using System;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Matchmaking;
 
 using EjoyFramework.Core;
@@ -204,7 +204,7 @@ namespace EjoyFramework.GamePlay.CloudSave
             return !BytesEqual(a.Data, b.Data);
         }
 
-        async Task<OnlineResult<CloudSyncReceipt>> IVersionedCloudSync.SyncVersionedAsync(CloudSaveData local,
+        async GameOperation<OnlineResult<CloudSyncReceipt>> IVersionedCloudSync.SyncVersionedAsync(CloudSaveData local,
             Guid requestId, CancellationToken token)
         {
             if (token.IsCancellationRequested) return new OnlineResult<CloudSyncReceipt>(OnlineError.Cancelled);

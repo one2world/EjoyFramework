@@ -7,7 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Social;
 
 namespace EjoyFramework.GamePlay.Matchmaking
@@ -140,7 +140,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
     {
         string PlayerId { get; }
         IDisposable Subscribe(RosterKind kind, string id, Action<RosterSnapshot> receive);
-        Task<OnlineError> ExecuteAsync(RosterKind kind, string id, RosterAction action,
+        GameOperation<OnlineError> ExecuteAsync(RosterKind kind, string id, RosterAction action,
             string targetPlayerId, long expectedRevision, Guid requestId, CancellationToken cancellationToken);
     }
 
@@ -221,7 +221,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
         }
 
         /// <summary>命令不乐观修改本地模型。离开时立即终止订阅，失败后需新建会话重新同步。</summary>
-        public Task<OnlineError> ExecuteAsync(RosterAction action, Guid requestId,
+        public GameOperation<OnlineError> ExecuteAsync(RosterAction action, Guid requestId,
             string targetPlayerId = null, CancellationToken cancellationToken = default)
         {
             if (!IsSynchronized || PlayerId != m_Service.PlayerId)
@@ -229,7 +229,7 @@ namespace EjoyFramework.GamePlay.Matchmaking
             if (requestId == Guid.Empty) throw new ArgumentException(nameof(requestId));
             if ((action == RosterAction.Remove || action == RosterAction.TransferOwnership) &&
                 string.IsNullOrWhiteSpace(targetPlayerId)) throw new ArgumentException(nameof(targetPlayerId));
-            if (cancellationToken.IsCancellationRequested) return Task.FromResult(OnlineError.Cancelled);
+            if (cancellationToken.IsCancellationRequested) return GameOperation.FromResult(OnlineError.Cancelled);
             if (action == RosterAction.Leave) Dispose();
             return m_Service.ExecuteAsync(Kind, Id, action, targetPlayerId, Revision, requestId, cancellationToken);
         }

@@ -35,6 +35,8 @@ jobs:
         run: dotnet test Tools~/Core/EjoyFramework.Core.Lifecycle.Tests.csproj --configuration Release
       - name: Test engine-agnostic requirement suites (input, console, chat, matchmaking, 3C)
         run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release
+      - name: Check operation allocation, cancellation race and retained pool size
+        run: dotnet run --project Tools~/Core/EjoyFramework.Core.OperationProbe.csproj -c Release -- 100000 10000
       - name: Test bounded tick codecs and sessions
         run: |
           dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Codec.Tests.csproj --configuration Release
@@ -61,9 +63,42 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Verify prediction and replay
         run: dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj --configuration Release --filter "FullyQualifiedName~PredictionGroup|FullyQualifiedName~TickPredictionCoordinator|FullyQualifiedName~PredictedEventLedger"
-      - name: Verify ConfigBlob under Windows file locking
+      - name: Verify ConfigBlob and require the Windows file locking case
         if: runner.os == 'Windows'
-        run: dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --filter "FullyQualifiedName~ConfigBlobTests"
+        shell: pwsh
+        run: |
+          $case = 'ConfigBlobFile_OpenFile_MmapAndFallbackBothFail_ReportsBothReasons'
+          $results = Join-Path $env:RUNNER_TEMP 'config-blob'
+          dotnet test Tools~/Core/EjoyFramework.Core.Requirements.Tests.csproj --configuration Release --filter "FullyQualifiedName~ConfigBlobTests" --results-directory $results --logger "trx;LogFileName=lock.trx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$report = Get-Content (Join-Path $results 'lock.trx') -Raw
+          $passed = @($report.TestRun.Results.UnitTestResult | Where-Object { $_.testName -eq $case -and $_.outcome -eq 'Passed' })
+          if ($passed.Count -ne 1) { throw "Expected exactly one passing result for $case" }
+          Write-Host "Passed $case on Windows"
+  operation-costs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 90bc48802efc2543faa4a48b61f981732fc04183
+          path: operation-baseline
+          sparse-checkout: Runtime/Core
+      - uses: actions/checkout@v4
+        with:
+          ref: 855f34b76b1d9b2af93a84a59daf835f10c60207
+          path: operation-previous
+          sparse-checkout: Runtime/Core
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Compare Task and operation costs on the same runner
+        shell: pwsh
+        run: ./Tools~/Core/OperationCosts/Compare.ps1 -Main operation-baseline -Previous operation-previous
 
   unity-regression:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EJOY_UNITY_CI == 'true'

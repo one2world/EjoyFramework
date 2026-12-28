@@ -32,6 +32,7 @@ obj/
 !Server~/**/*.csproj
 !Server~/EjoyFramework.sln
 !Tools~/Core/*.csproj
+!Tools~/Core/OperationCosts/OperationCosts.csproj
 !Tools~/Combat/EjoyFramework.Combat.Collision.csproj
 !Tools~/Combat/EjoyFramework.Combat.Collision.Tests.csproj
 !Tools~/Ecs/*.csproj

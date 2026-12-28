@@ -4,6 +4,8 @@
 //------------------------------------------------------------
 
 using System;
+using System.Threading;
+using EjoyFramework.Core.Scheduling;
 using System.Collections.Generic;
 
 namespace EjoyFramework.Core.Timer
@@ -17,13 +19,15 @@ namespace EjoyFramework.Core.Timer
     /// 重入安全：定时器回调里可能新增/移除其它定时器（甚至自己），因此遍历时先把当前条目拷进可复用的快照列表，
     ///   再遍历快照，回调对 m_Timers 字典的增删不会破坏本帧迭代——镜像 NetworkManager/EntityManager 的快照模式。
     /// </summary>
-    internal sealed class TimerManager : FrameworkModule, ITimerManager
+    internal sealed class TimerManager : FrameworkModule, ITimerManager, IFrameWaitScheduler
     {
         private readonly Dictionary<int, TimerEntry> m_Timers = new Dictionary<int, TimerEntry>();
         // 复用的快照缓冲：Update 遍历快照而非字典本身，允许回调里增删定时器而不抛 InvalidOperationException。
         private TimerEntry[] m_Snapshot = Array.Empty<TimerEntry>();
         private int m_LastTimerId;
         private bool m_IsUpdating;
+        private bool m_ShuttingDown;
+        private FrameWait m_Retired;
 
         // Priority 70：略低于 Coroutine（100），保证定时器在协程驱动之后、常规业务模块之前推进。
         public override int Priority { get { return 70; } }
@@ -41,7 +45,13 @@ namespace EjoyFramework.Core.Timer
                 for (int i = 0; i < count; i++)
                 {
                     TimerEntry entry = m_Snapshot[i];
-                    if (entry == null || entry.Removed || entry.Paused) continue;
+                    if (entry == null || entry.Removed) continue;
+                    if (entry is FrameWait wait && wait.Token.IsCancellationRequested)
+                    {
+                        RemoveTimer(entry.Id);
+                        continue;
+                    }
+                    if (entry.Paused) continue;
 
                     TickEntry(entry, deltaTime, unscaledDeltaTime);
                 }
@@ -51,15 +61,28 @@ namespace EjoyFramework.Core.Timer
                 m_IsUpdating = false;
                 // 清空快照引用，避免悬挂持有已结束的回调委托。
                 for (int i = 0; i < count; i++) m_Snapshot[i] = null;
+                // A later snapshot entry may already have been canceled by an earlier callback.
+                while (m_Retired != null)
+                {
+                    var retired = m_Retired;
+                    m_Retired = retired.Next;
+                    retired.Pool.Release(retired);
+                }
             }
         }
 
         public override void Shutdown()
         {
             // 回调内关闭时，当前帧仍持有快照，直至 Update 的 finally 清空它。
-            ClearTimers();
-            if (!m_IsUpdating) m_Snapshot = Array.Empty<TimerEntry>();
-            m_LastTimerId = 0;
+            if (m_ShuttingDown) return;
+            m_ShuttingDown = true;
+            try
+            {
+                ClearTimers();
+                if (!m_IsUpdating) m_Snapshot = Array.Empty<TimerEntry>();
+                m_LastTimerId = 0;
+            }
+            finally { m_ShuttingDown = false; }
         }
 
         // ===== 增加定时器 =====
@@ -67,6 +90,7 @@ namespace EjoyFramework.Core.Timer
         public int AddTimer(float delaySeconds, Action onComplete, bool useUnscaledTime = false)
         {
             Framework.EnsureMainThread(nameof(AddTimer));
+            if (m_ShuttingDown) return 0;
             if (float.IsNaN(delaySeconds) || float.IsInfinity(delaySeconds)) return 0;
             if (onComplete == null)
             {
@@ -91,6 +115,7 @@ namespace EjoyFramework.Core.Timer
         public int AddRepeatingTimer(float intervalSeconds, Action onTick, int repeatCount = -1, bool useUnscaledTime = false)
         {
             Framework.EnsureMainThread(nameof(AddRepeatingTimer));
+            if (m_ShuttingDown) return 0;
             if (onTick == null)
             {
                 FrameworkLog.Warning("AddRepeatingTimer: onTick is null.");
@@ -124,6 +149,7 @@ namespace EjoyFramework.Core.Timer
         public int AddFrameTimer(int frames, Action onComplete)
         {
             Framework.EnsureMainThread(nameof(AddFrameTimer));
+            if (m_ShuttingDown) return 0;
             if (onComplete == null)
             {
                 FrameworkLog.Warning("AddFrameTimer: onComplete is null.");
@@ -142,6 +168,40 @@ namespace EjoyFramework.Core.Timer
             return id;
         }
 
+        public SingleUseOperation WaitFramesAsync(int frames = 1, CancellationToken token = default)
+        {
+            Framework.EnsureMainThread(nameof(WaitFramesAsync));
+            var source = SingleUseSource<bool>.Rent();
+            if (m_ShuttingDown || token.IsCancellationRequested) source.TrySetCanceled(token);
+            else
+            {
+                var wait = ReferencePool.Operations<FrameWait>.Rent(out var pool);
+                wait.Pool = pool;
+                wait.Id = ++m_LastTimerId;
+                wait.Kind = TimerKind.Frame;
+                wait.RemainingFrames = Math.Max(frames, 1);
+                wait.Source = source;
+                wait.Token = token;
+                m_Timers.Add(wait.Id, wait);
+            }
+            return new SingleUseOperation(source.Operation);
+        }
+
+        private void Finish(FrameWait wait, bool canceled)
+        {
+            var source = wait.Source;
+            var token = wait.Token;
+            if (m_IsUpdating)
+            {
+                wait.Next = m_Retired;
+                m_Retired = wait;
+            }
+            else wait.Pool.Release(wait);
+
+            if (canceled) source.TrySetCanceled(token);
+            else source.TrySetResult(true);
+        }
+
         // ===== 取消 / 暂停 / 查询 =====
 
         public bool RemoveTimer(int timerId)
@@ -152,6 +212,7 @@ namespace EjoyFramework.Core.Timer
             // 标记 Removed 让正在进行的本帧快照遍历跳过它；同时从字典移除。
             entry.Removed = true;
             m_Timers.Remove(timerId);
+            if (entry is FrameWait wait) Finish(wait, true);
             return true;
         }
 
@@ -182,8 +243,22 @@ namespace EjoyFramework.Core.Timer
 
         private void ClearTimers()
         {
-            foreach (var entry in m_Timers.Values) entry.Removed = true;
+            FrameWait pending = null;
+            foreach (var entry in m_Timers.Values)
+            {
+                entry.Removed = true;
+                if (!(entry is FrameWait wait)) continue;
+                wait.Next = pending;
+                pending = wait;
+            }
             m_Timers.Clear();
+            // Detach the entire generation before resuming callers that may add new timers.
+            while (pending != null)
+            {
+                var wait = pending;
+                pending = wait.Next;
+                Finish(wait, true);
+            }
         }
 
         // ===== 内部推进 =====
@@ -194,6 +269,13 @@ namespace EjoyFramework.Core.Timer
             {
                 entry.RemainingFrames -= 1;
                 if (entry.RemainingFrames > 0) return;
+                if (entry is FrameWait wait)
+                {
+                    entry.Removed = true;
+                    m_Timers.Remove(entry.Id);
+                    Finish(wait, false);
+                    return;
+                }
                 FireAndAdvance(entry);
                 return;
             }
@@ -261,7 +343,24 @@ namespace EjoyFramework.Core.Timer
             Frame,
         }
 
-        private sealed class TimerEntry
+        private sealed class FrameWait : TimerEntry, IReference
+        {
+            internal SingleUseSource<bool> Source;
+            internal CancellationToken Token;
+            internal FrameWait Next;
+            internal ReferencePool.ReferenceCollection Pool;
+
+            public void Clear()
+            {
+                Pool = null;
+                Source = default;
+                Token = default;
+                Next = null;
+                Paused = Removed = false;
+            }
+        }
+
+        private class TimerEntry
         {
             public int Id;
             public TimerKind Kind;

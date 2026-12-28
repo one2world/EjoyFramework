@@ -1,7 +1,7 @@
 using System;
 using System.Net;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Matchmaking;
 
 namespace EjoyFramework.GamePlay.Online
@@ -36,20 +36,20 @@ namespace EjoyFramework.GamePlay.Online
     {
         internal CancellationToken Lifetime => m_Lifetime.Token;
 
-        public Task<OnlineResult<RegionList>> GetRegionsAsync(string buildId, CancellationToken token = default) =>
+        public GameOperation<OnlineResult<RegionList>> GetRegionsAsync(string buildId, CancellationToken token = default) =>
             CallAsync<RegionList>(OnlineEndpoint.Match, new MatchCommand { action = "Regions", buildId = buildId }, token);
 
-        public Task<OnlineResult<ProgressInfo>> GetProgressAsync(string key, CancellationToken token = default) =>
+        public GameOperation<OnlineResult<ProgressInfo>> GetProgressAsync(string key, CancellationToken token = default) =>
             CallAsync<ProgressInfo>(OnlineEndpoint.Live, new Query("Progress", key), token);
 
-        public Task<OnlineResult<MatchStatus>> GetMatchAsync(CancellationToken token = default) =>
+        public GameOperation<OnlineResult<MatchStatus>> GetMatchAsync(CancellationToken token = default) =>
             CallAsync<MatchStatus>(OnlineEndpoint.Match, new MatchCommand { action = "Current" }, token);
 
-        public Task<OnlineResult<MatchStatus>> ConfirmMatchAsync(Guid searchId, bool accept, CancellationToken token = default) =>
+        public GameOperation<OnlineResult<MatchStatus>> ConfirmMatchAsync(Guid searchId, bool accept, CancellationToken token = default) =>
             CallAsync<MatchStatus>(OnlineEndpoint.Match,
                 new MatchCommand { action = accept ? "Accept" : "Decline", searchId = searchId.ToString("N") }, token);
 
-        public Task<OnlineResult<MatchStatus>> StartRoomMatchAsync(RosterSnapshot room, Guid searchId,
+        public GameOperation<OnlineResult<MatchStatus>> StartRoomMatchAsync(RosterSnapshot room, Guid searchId,
             string gameMode, string map, string buildId, string region, bool requireAcceptance = false,
             CancellationToken token = default)
         {
@@ -61,7 +61,7 @@ namespace EjoyFramework.GamePlay.Online
             }, token);
         }
 
-        public Task<OnlineResult<MatchStatus>> QueueAsync(MatchmakingTicketRequest request, bool requireAcceptance,
+        public GameOperation<OnlineResult<MatchStatus>> QueueAsync(MatchmakingTicketRequest request, bool requireAcceptance,
             CancellationToken token = default)
         {
             var attributes = request.GroupAttributes;
@@ -108,7 +108,7 @@ namespace EjoyFramework.GamePlay.Online
         }
 
         /// <summary>Connect must authenticate the returned transport before transferring ownership.</summary>
-        public async Task<OnlineError> ReconnectAsync(Func<MatchStatus, CancellationToken, Task<IDisposable>> connect,
+        public async GameOperation<OnlineError> ReconnectAsync(Func<MatchStatus, CancellationToken, GameOperation<IDisposable>> connect,
             CancellationToken token = default)
         {
             if (connect == null) throw new ArgumentNullException(nameof(connect));
@@ -173,7 +173,7 @@ namespace EjoyFramework.GamePlay.Online
         }
 
         /// <summary>Probe from the same socket on both peers. Only an authenticated game handshake may select direct.</summary>
-        public async Task<IPEndPoint> SelectAsync(Func<IPEndPoint, CancellationToken, Task<bool>> tryDirect,
+        public async GameOperation<IPEndPoint> SelectAsync(Func<IPEndPoint, CancellationToken, GameOperation<bool>> tryDirect,
             TimeSpan timeout, CancellationToken token = default)
         {
             int revision = m_Revision;
@@ -193,8 +193,8 @@ namespace EjoyFramework.GamePlay.Online
             return IsCurrent(revision, token) ? Relay : null;
         }
 
-        public async Task<OnlineError> OpenAsync(IPAddress node,
-            Func<IPEndPoint, byte[], CancellationToken, Task<byte[]>> exchange, CancellationToken token = default)
+        public async GameOperation<OnlineError> OpenAsync(IPAddress node,
+            Func<IPEndPoint, byte[], CancellationToken, GameOperation<byte[]>> exchange, CancellationToken token = default)
         {
             int revision = ++m_Revision;
             Relay = Candidate = null;
@@ -219,10 +219,10 @@ namespace EjoyFramework.GamePlay.Online
             return status;
         }
 
-        public Task<OnlineError> RefreshAsync(CancellationToken token = default) =>
+        public GameOperation<OnlineError> RefreshAsync(CancellationToken token = default) =>
             ConfirmAsync(++m_Revision, token);
 
-        private async Task<OnlineError> ConfirmAsync(int revision, CancellationToken token)
+        private async GameOperation<OnlineError> ConfirmAsync(int revision, CancellationToken token)
         {
             var result = await Request("Confirm", token);
             if (!IsCurrent(revision, token)) return OnlineError.Cancelled;
@@ -234,7 +234,7 @@ namespace EjoyFramework.GamePlay.Online
             return OnlineError.None;
         }
 
-        public async Task<OnlineError> CloseAsync(CancellationToken token = default)
+        public async GameOperation<OnlineError> CloseAsync(CancellationToken token = default)
         {
             ++m_Revision;
             var pending = Request("Close", token);
@@ -243,7 +243,7 @@ namespace EjoyFramework.GamePlay.Online
             return (await pending).Error;
         }
 
-        private Task<OnlineResult<Reply>> Request(string action, CancellationToken token) =>
+        private GameOperation<OnlineResult<Reply>> Request(string action, CancellationToken token) =>
             m_Session.CallAsync<Reply>(OnlineEndpoint.Datagram, new Command
                 { action = action, matchId = m_Match, playerId = m_Session.PlayerId, proof = m_Proof }, token);
 

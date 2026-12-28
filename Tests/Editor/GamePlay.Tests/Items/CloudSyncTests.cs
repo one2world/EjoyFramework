@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.CloudSave;
 using EjoyFramework.GamePlay.Matchmaking;
 using NUnit.Framework;
@@ -13,15 +14,15 @@ namespace EjoyFramework.GamePlay.Tests
         {
             public bool IsAvailable => true;
             public OnlineResult<CloudSaveData> Read = new OnlineResult<CloudSaveData>(OnlineError.NotFound);
-            public readonly TaskCompletionSource<OnlineResult<CloudSaveData>> Write = new TaskCompletionSource<OnlineResult<CloudSaveData>>();
+            public readonly OperationSource<OnlineResult<CloudSaveData>> Write = new OperationSource<OnlineResult<CloudSaveData>>();
             public long Expected = -1;
             public Guid Id;
-            public Task<OnlineResult<CloudSaveData>> LoadAsync(string key, CancellationToken token) => Task.FromResult(Read);
-            public Task<OnlineResult<CloudSaveData>> CommitAsync(CloudSaveData data, long expectedVersion, Guid requestId, CancellationToken token)
+            public GameOperation<OnlineResult<CloudSaveData>> LoadAsync(string key, CancellationToken token) => GameOperation.FromResult(Read);
+            public GameOperation<OnlineResult<CloudSaveData>> CommitAsync(CloudSaveData data, long expectedVersion, Guid requestId, CancellationToken token)
             {
                 Expected = expectedVersion;
                 Id = requestId;
-                return Write.Task;
+                return Write.Operation;
             }
             public void Upload(CloudSaveData data, Action<bool> done) => throw new NotSupportedException();
             public void Download(string key, Action<CloudSaveData> done) => throw new NotSupportedException();

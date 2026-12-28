@@ -362,6 +362,7 @@ namespace EjoyFramework.Core
                 lock (s_Lock) s_ShuttingDown = false;
             }
 
+            Scheduling.OperationContinuation.EndSession();
             try { ReferencePool.ClearAll(); } catch (Exception ex) { FrameworkLog.Error("ReferencePool.ClearAll: {0}", ex); }
             FrameworkLog.SetLogHelper(null);
         }

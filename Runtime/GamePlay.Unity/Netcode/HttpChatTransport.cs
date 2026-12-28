@@ -1,6 +1,6 @@
 using System;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Chat;
 using EjoyFramework.GamePlay.Matchmaking;
 
@@ -44,13 +44,16 @@ namespace EjoyFramework.GamePlay.Online
             SendFailed = null;
         }
 
-        public async void Send(string channelId, string text)
+        public void Send(string channelId, string text) =>
+            SendCore(channelId, text).Forget();
+
+        private async GameOperation SendCore(string channelId, string text)
         {
             var result = await SendAsync(channelId, text, Guid.NewGuid());
             if (result != OnlineError.None && result != OnlineError.Cancelled) SendFailed?.Invoke(result);
         }
 
-        public async Task<OnlineError> SendAsync(string channelId, string text, Guid requestId, CancellationToken token = default)
+        public async GameOperation<OnlineError> SendAsync(string channelId, string text, Guid requestId, CancellationToken token = default)
         {
             if (!IsConnected) return OnlineError.Unavailable;
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(m_Connection.Token, token);
@@ -60,7 +63,7 @@ namespace EjoyFramework.GamePlay.Online
             return linked.IsCancellationRequested ? OnlineError.Cancelled : reply.Error;
         }
 
-        public async Task<OnlineError> PollAsync(CancellationToken token = default)
+        public async GameOperation<OnlineError> PollAsync(CancellationToken token = default)
         {
             if (!IsConnected) return OnlineError.Unavailable;
             if (m_Polling) return OnlineError.Conflict;

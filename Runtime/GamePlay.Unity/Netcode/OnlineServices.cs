@@ -1,6 +1,6 @@
 using System;
 using System.Threading;
-using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.CloudSave;
 using EjoyFramework.GamePlay.Matchmaking;
 using UnityEngine;
@@ -12,7 +12,7 @@ namespace EjoyFramework.GamePlay.Online
         private HttpCloudSaveBackend m_CloudSaves;
         public HttpCloudSaveBackend CloudSaves => m_CloudSaves ??= new HttpCloudSaveBackend(this);
 
-        public async Task<OnlineResult<OnlineSession>> RenewAsync(CancellationToken token = default)
+        public async GameOperation<OnlineResult<OnlineSession>> RenewAsync(CancellationToken token = default)
         {
             var response = await SendAsync("session", new SessionRequest { action = "Renew" }, token);
             if (response.Error != OnlineError.None) return new OnlineResult<OnlineSession>(response.Error);
@@ -30,7 +30,7 @@ namespace EjoyFramework.GamePlay.Online
             catch (ArgumentException) { return null; }
         }
 
-        internal async Task<OnlineResult<T>> CallAsync<T>(OnlineEndpoint endpoint, object request,
+        internal async GameOperation<OnlineResult<T>> CallAsync<T>(OnlineEndpoint endpoint, object request,
             CancellationToken token) where T : ServiceReply
         {
             var response = await PostAsync(endpoint, request, token);
@@ -41,25 +41,25 @@ namespace EjoyFramework.GamePlay.Online
             return error == OnlineError.None ? new OnlineResult<T>(reply) : new OnlineResult<T>(error);
         }
 
-        public Task<OnlineResult<AssetSnapshot>> GetAssetsAsync(string operationId = null, CancellationToken token = default)
+        public GameOperation<OnlineResult<AssetSnapshot>> GetAssetsAsync(string operationId = null, CancellationToken token = default)
             => CallAsync<AssetSnapshot>(OnlineEndpoint.Assets, new Query("Read", operationId), token);
 
-        public Task<OnlineResult<MailPage>> GetMailAsync(int offset = 0, CancellationToken token = default)
+        public GameOperation<OnlineResult<MailPage>> GetMailAsync(int offset = 0, CancellationToken token = default)
             => CallAsync<MailPage>(OnlineEndpoint.Live, new Query("Mail", "inbox") { offset = offset }, token);
 
-        public Task<OnlineResult<MailGrant>> ClaimMailAsync(string id, Guid requestId, CancellationToken token = default)
+        public GameOperation<OnlineResult<MailGrant>> ClaimMailAsync(string id, Guid requestId, CancellationToken token = default)
             => CallAsync<MailGrant>(OnlineEndpoint.Live, new Query("Claim", id, requestId), token);
 
-        public Task<OnlineResult<LeaderboardPage>> GetLeaderboardAsync(string key, int offset = 0, CancellationToken token = default)
+        public GameOperation<OnlineResult<LeaderboardPage>> GetLeaderboardAsync(string key, int offset = 0, CancellationToken token = default)
             => CallAsync<LeaderboardPage>(OnlineEndpoint.Live, new Query("Leaderboard", key) { offset = offset }, token);
 
-        public Task<OnlineResult<ConfigValue>> GetConfigAsync(string key, CancellationToken token = default)
+        public GameOperation<OnlineResult<ConfigValue>> GetConfigAsync(string key, CancellationToken token = default)
             => CallAsync<ConfigValue>(OnlineEndpoint.Live, new Query("Config", key), token);
 
-        public Task<OnlineResult<ActivityInfo>> GetActivityAsync(string key, CancellationToken token = default)
+        public GameOperation<OnlineResult<ActivityInfo>> GetActivityAsync(string key, CancellationToken token = default)
             => CallAsync<ActivityInfo>(OnlineEndpoint.Live, new Query("Activity", key), token);
 
-        public Task<OnlineResult<GuildReply>> GuildAsync(GuildOperation operation, string id, Guid requestId,
+        public GameOperation<OnlineResult<GuildReply>> GuildAsync(GuildOperation operation, string id, Guid requestId,
             string target = null, CancellationToken token = default) =>
             CallAsync<GuildReply>(OnlineEndpoint.Live, new Query(operation.ToString(), id, requestId) { target = target }, token);
 
@@ -101,12 +101,12 @@ namespace EjoyFramework.GamePlay.Online
         internal HttpCloudSaveBackend(OnlineSession session) => m_Session = session;
         public bool IsAvailable => !m_Session.IsDisposed;
 
-        public Task<OnlineResult<SaveRevision>> SaveAsync(string key, byte[] data, long expectedVersion,
+        public GameOperation<OnlineResult<SaveRevision>> SaveAsync(string key, byte[] data, long expectedVersion,
             Guid requestId, CancellationToken token = default) =>
             m_Session.CallAsync<SaveRevision>(OnlineEndpoint.Live, new OnlineSession.Query("Save", key, requestId)
                 { value = Convert.ToBase64String(data), version = expectedVersion }, token);
 
-        public async Task<OnlineResult<CloudSaveData>> LoadAsync(string key, CancellationToken token = default)
+        public async GameOperation<OnlineResult<CloudSaveData>> LoadAsync(string key, CancellationToken token = default)
         {
             var reply = await m_Session.CallAsync<LoadReply>(OnlineEndpoint.Live, new OnlineSession.Query("Load", key), token);
             if (reply.Error != OnlineError.None) return new OnlineResult<CloudSaveData>(reply.Error);
@@ -119,7 +119,7 @@ namespace EjoyFramework.GamePlay.Online
             return new OnlineResult<CloudSaveData>(OnlineError.Unavailable);
         }
 
-        public async Task<OnlineResult<CloudSaveData>> CommitAsync(CloudSaveData data, long expectedVersion,
+        public async GameOperation<OnlineResult<CloudSaveData>> CommitAsync(CloudSaveData data, long expectedVersion,
             Guid requestId, CancellationToken token = default)
         {
             var reply = await SaveAsync(data.Key, data.Data, expectedVersion, requestId, token);
@@ -127,14 +127,20 @@ namespace EjoyFramework.GamePlay.Online
             return new OnlineResult<CloudSaveData>(new CloudSaveData(data.Key, data.Data, reply.Value.version, data.TimestampMs));
         }
 
-        public async void Upload(CloudSaveData data, Action<bool> onComplete)
+        public void Upload(CloudSaveData data, Action<bool> onComplete) =>
+            UploadCore(data, onComplete).Forget();
+
+        private async GameOperation UploadCore(CloudSaveData data, Action<bool> onComplete)
         {
             bool success = IsAvailable && (await SaveAsync(data.Key, data.Data, Math.Max(0, data.Version - 1),
                 Guid.NewGuid())).Error == OnlineError.None;
             onComplete?.Invoke(success);
         }
 
-        public async void Download(string key, Action<CloudSaveData> onComplete)
+        public void Download(string key, Action<CloudSaveData> onComplete) =>
+            DownloadCore(key, onComplete).Forget();
+
+        private async GameOperation DownloadCore(string key, Action<CloudSaveData> onComplete)
         {
             var result = IsAvailable ? (await LoadAsync(key)).Value : null;
             onComplete?.Invoke(result);

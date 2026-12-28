@@ -10,6 +10,7 @@ using EjoyFramework.Core.Http;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using EjoyFramework.Core.Scheduling;
 using EjoyFramework.GamePlay.Matchmaking;
 using NUnit.Framework;
 
@@ -140,8 +141,8 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
         {
             public sealed class Exchange
             {
-                public readonly TaskCompletionSource<MatchmakingResult> Reply =
-                    new TaskCompletionSource<MatchmakingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                public readonly OperationSource<MatchmakingResult> Reply =
+                    new OperationSource<MatchmakingResult>(deferContinuations: true);
                 public CancellationToken Token;
 
                 public void Succeed() => Reply.SetResult(MatchmakingResult.Success(
@@ -150,11 +151,11 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
 
             public Exchange Last { get; private set; }
 
-            public Task<MatchmakingResult> ExchangeAsync(string endpoint, MatchmakingTicketRequest request,
+            public GameOperation<MatchmakingResult> ExchangeAsync(string endpoint, MatchmakingTicketRequest request,
                 CancellationToken cancellationToken)
             {
                 Last = new Exchange { Token = cancellationToken };
-                return Last.Reply.Task;
+                return Last.Reply.Operation;
             }
         }
 
@@ -264,7 +265,7 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             using var client = new MatchmakerClient("local", transport);
             var first = client.RequestMatchAsync(Ticket());
             var stale = transport.Last;
-            Task<MatchmakingResult> third = null;
+            GameOperation<MatchmakingResult>? third = null;
             using var registration = stale.Token.Register(() => third = client.RequestMatchAsync(Ticket()));
 
             var second = client.RequestMatchAsync(Ticket());
@@ -273,7 +274,7 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             Assert.IsTrue((await second).IsCancelled);
             Assert.AreEqual(MatchmakingState.Searching, client.State);
             transport.Last.Succeed();
-            Assert.IsTrue((await third).IsSuccess);
+            Assert.IsTrue((await third.Value).IsSuccess);
             stale.Reply.SetCanceled();
             Assert.IsTrue((await first).IsCancelled);
             Assert.AreEqual(MatchmakingState.Found, client.State);
@@ -296,7 +297,7 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
             public int DelayMs;
             public MatchmakingResult NextResult = MatchmakingResult.Success(new MatchAssignment("t1", "m1", "127.0.0.1", 7913));
 
-            public async Task<MatchmakingResult> ExchangeAsync(
+            public async GameOperation<MatchmakingResult> ExchangeAsync(
                 string endpoint,
                 MatchmakingTicketRequest request,
                 CancellationToken cancellationToken)
