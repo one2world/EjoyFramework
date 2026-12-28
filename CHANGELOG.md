@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased — GameOperation runtime (breaking API change)
 
+- Server queries now check UDP read readiness before creating an endpoint or receiving. Empty client and server polls avoid per-frame exceptions and allocations. Packet budgets and the challenge handshake are unchanged.
+
 - Migrated Unity runtime async contracts to `GameOperation` and `GameOperation<T>`. Callers and implementations using the previous return types must recompile. See the [migration guide and measurements](docs/GameOperation.md).
 - Added pooled single-consumer operations, frame waits, paired completion and single-consumer asset loading. Existing callback-only timer implementations remain compatible.
 - Added an allocation and cancellation race probe and a Windows CI check for exclusive file access during configuration loading.

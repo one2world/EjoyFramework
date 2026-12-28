@@ -215,10 +215,13 @@ namespace EjoyFramework.GamePlay.Matchmaking
 
             for (int i = 0; i < maxPackets && m_Socket != null; i++)
             {
-                EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                EndPoint remote;
                 int length;
                 try
                 {
+                    // 空队列是逐帧轮询的常态。就绪后仍可能发生 WouldBlock。
+                    if (!m_Socket.Poll(0, SelectMode.SelectRead)) break;
+                    remote = new IPEndPoint(IPAddress.Any, 0);
                     length = m_Socket.ReceiveFrom(m_ReceiveBuffer, ref remote);
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock)

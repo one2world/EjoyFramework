@@ -19,6 +19,24 @@ namespace EjoyFramework.GamePlay.Tests.Matchmaking
     [TestFixture]
     public sealed class ServerQueryAndMatchmakerTests
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void IdleServerQueryPollingDoesNotAllocate(bool serverSide)
+        {
+            using var client = new ServerQueryClient();
+            using var server = new ServerQueryServer();
+            if (serverSide) server.Start(0, IPAddress.Loopback);
+            else client.Start();
+
+            Action<int> poll = serverSide ? (Action<int>)server.Poll : client.Poll;
+            for (int i = 0; i < 32; ++i) poll(64);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 256; ++i) poll(64);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.AreEqual(0L, allocated);
+        }
+
         private sealed class QueueHttp : IHttpManager
         {
             public string BaseUrl { get; set; }
