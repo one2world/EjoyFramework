@@ -379,6 +379,29 @@ namespace EjoyFramework.GamePlay.Tests.Netcode
             Assert.That(done(), Is.True, "UDP loopback timeout");
             Assert.That(server.CallbackFailures + client.CallbackFailures, Is.Zero);
         }
+        [Test]
+        public void ReusedReceiveBufferDeliversOnlyTheCurrentPayload()
+        {
+            var bytes = new byte[4096];
+            int received = 0;
+            byte[] actual = null;
+            server.OnData += (_, data) =>
+            {
+                actual = data.ToArray();
+                received++;
+            };
+
+            foreach (int length in new[] { 4096, 1, 1100, 0, 17 })
+            {
+                for (int i = 0; i < length; i++) bytes[i] = (byte)(i + received);
+                var payload = new ArraySegment<byte>(bytes, 0, length);
+                int target = received + 1;
+                client.Send(0, payload, NetDeliveryMethod.ReliableOrdered);
+                Pump(() => received == target);
+                CollectionAssert.AreEqual(payload.ToArray(), actual);
+            }
+        }
+
         [Test] public void ReliableFragmentsCopyCallerBufferAndRemainOrdered()
         {
             int count = 0; bool correct = true;

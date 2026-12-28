@@ -49,7 +49,10 @@ namespace EjoyFramework.GamePlay.Netcode.Transport
             [DllImport(Lib, SetLastError = true)] private static extern int bind(int fd, ref Address local, int size);
             [DllImport(Lib, SetLastError = true)] private static extern int getsockname(int fd, out Address address, ref int size);
             [DllImport(Lib)] private static extern int close(int fd);
-            [DllImport(Lib, SetLastError = true)] private static extern IntPtr recvfrom(int fd, [Out] byte[] bytes,
+
+            // Out-only arrays make IL2CPP clear and copy a full temporary buffer on every poll.
+            // Pass the existing blittable array directly. Only the returned prefix is valid.
+            [DllImport(Lib, SetLastError = true)] private static extern IntPtr recvfrom(int fd, [In, Out] byte[] bytes,
                 IntPtr size, int flags, out Address source, ref int length);
             [DllImport(Lib, SetLastError = true)] private static extern IntPtr sendto(int fd, byte[] bytes,
                 IntPtr size, int flags, ref Address target, int length);

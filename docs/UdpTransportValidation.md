@@ -52,6 +52,12 @@ For a Unity Development Player include [UdpAllocationProbe.cs](../Tools~/Netcode
 
 .NET 8 reuses SocketAddress. Unity macOS, Linux, iOS and Android use POSIX sockets and Unity Windows uses Winsock. Other managed .NET Standard targets retain an allocating endpoint fallback. Measurements cover managed allocation on the owner thread after warm-up within capacity. Startup, handshake, subscriber changes, application allocations, exceptional paths, native memory and elastic growth are outside this claim.
 
+### POSIX receive buffer on IL2CPP
+
+The native call writes directly into the transport's existing 64 KiB byte array. Only the first `count` bytes returned by a successful receive are valid. Neither the unused tail nor an empty poll is required to clear old bytes. The managed allocation counter cannot detect temporary native buffers.
+
+When upgrading Unity, inspect the generated `PosixSocket_recvfrom` wrapper in `EjoyFramework.GamePlay.Netcode.cpp`. On Unity 6000.6.5f1 for iOS, `[In, Out]` passes the address of the first array element and preserves the last socket error. An out-only declaration generated a temporary allocation, zero fill, full copy back and free per call. Check the generated code and run `ReusedReceiveBufferDeliversOnlyTheCurrentPayload` alongside the real socket allocation cases.
+
 ## Weak-network validation
 
 Build the probe in Release first. Use a fresh output directory per run. For single input remove `--batch-inputs`. Repeat with 30, 60 and 120 Hz. Use `--impaired` in place of `--mobile-jitter` for the retransmission profile. Omit authority and batching for the reliable fragmentation test.
