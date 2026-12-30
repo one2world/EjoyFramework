@@ -4,7 +4,7 @@
 
 工作台按工程 → 平台 → 档位 → 精确机型匹配。iOS 使用原始 .memgraph，Android 可导入离线报告。请在本机或获准的私有工作台运行，原始图可能含私有内存和路径。默认使用 127.0.0.1，公网部署不在本次范围内。
 
-子目录 ios-xtools 的 xmalloc-history 是独立 Rust 二进制包。可用 IOS_XTOOLS_ROOT 指定其本地 checkout。运行 `python3 tools/memgraph/build.py`，再运行 `cargo run -p unity-profiler -- serve --bind 127.0.0.1:8080`。release 构建时两条命令都加 --release。将生成的 up-memgraph-export 与 unity-profiler 放在同一目录。适配器直接调用解析器 build_tree 和 totals，不依赖终端缩进、四舍五入的大小文本或 Profiler/ios-tools 的 HTML 页面。适配器依赖上游内部 Rust 模块，更新 ios-xtools 后需重建、复核 schema 和根节点总量。
+子目录 X-Tools 的 xmalloc-history 是独立 Rust 二进制包。可用 IOS_XTOOLS_ROOT 指定其本地 checkout。运行 `python3 tools/memgraph/build.py`，再运行 `cargo run -p unity-profiler -- serve --bind 127.0.0.1:8080`。release 构建时两条命令都加 --release。将生成的 up-memgraph-export 与 unity-profiler 放在同一目录。适配器直接调用解析器 build_tree 和 totals，不依赖终端缩进、四舍五入的大小文本或 Profiler/ios-tools 的 HTML 页面。适配器依赖上游内部 Rust 模块，更新 X-Tools 后需重建、复核 schema 和根节点总量。
 
 POST /api/memgraph/import 接收原始文件体。数据目录 memgraphs 下按内容摘要保存 .memgraph 原件、.json 派生树和 .summary 摘要。GET /api/memgraph/list、summary?id=、children?id=&pa=0 分别取列表、单份摘要和直接子节点。对比在 children 加 b 和 pb，缺侧省略对应父索引。schema 1 的每行包含 parent、symbol、module、uuid、offset、named、bytes、count、self_bytes、self_count。Total 为含子分支整数，Self 从 Total 扣除直接子节点，逐节点校验。计算范围是有栈 malloc 大小及 VM 计费大小（dirty + swapped out 减 volatile purgable，饱和减法）。无栈 malloc、无栈 VM、无法映射 VM 和未符号化节点独立报告。Footprint 仅在原图明确提供时显示。完整构建 UUID、硬件机型和口径一致才可对齐，按父路径、镜像 UUID、偏移与可用符号匹配。无 UUID 或重复身份不猜配。采集时刻来自 processDescriptionString 的 Date/Time，缺失时不借用上传时间。
 
@@ -25,7 +25,7 @@ POST /api/memgraph/import 接收原始文件体。数据目录 memgraphs 下按�
 
 侧栏 Malloc Stack Log 是可折叠分组。iOS Malloc Stack Log 和 Android Malloc Stack Log 分开显示。Android 设备采集有运行后采样和独立测试探针两条路径，尚待真机验证。
 
-iOS 的真机操作只允许在绑定回环地址的同源工作台执行。先在 ios-xtools 编译 release 版 xmsl-collector，再执行适配器构建脚本。选择框仅列出本机数据目录 memgraph-devices.json 明确允许、当前 USB 已连接的 UDID 与 Bundle ID 组合。文件为数组，例如 `[{"udid":"替换为已授权设备编号","bundle":"com.example.app"}]`。默认没有授权目标。网页不能写入授权名单。设备信任、开发模式、DVT 可用性及目标 App 的实际安装情况仍取决于设备环境。
+iOS 的真机操作只允许在绑定回环地址的同源工作台执行。先在 X-Tools 编译 release 版 xmsl-collector，再执行适配器构建脚本。选择框仅列出本机数据目录 memgraph-devices.json 明确允许、当前 USB 已连接的 UDID 与 Bundle ID 组合。文件为数组，例如 `[{"udid":"替换为已授权设备编号","bundle":"com.example.app"}]`。默认没有授权目标。网页不能写入授权名单。设备信任、开发模式、DVT 可用性及目标 App 的实际安装情况仍取决于设备环境。
 
 点击启动时需要再次确认可能中断或重启 App。工作台只执行固定的 xmsl-collector --dvt --udid … --bundle … --out …。本机服务分阶段显示启动采集、解析入库和完成或失败。采集器超时仅停止本机子进程。成功才会打开调用树。未在本轮启动或重启真机 App。
 
@@ -41,7 +41,7 @@ iOS 的真机操作只允许在绑定回环地址的同源工作台执行。先�
 
 | 来源 | 已复用或核对 | 尚有限制 |
 |---|---|---|
-| ios-xtools | 通过本机辅助程序使用 xmalloc_history 的 build_tree 和 totals，保留整数大小与次数。xmsl-collector 仅在授权目标上编排 | 本轮没有重启应用或进行设备采集。无符号帧不能仅凭显示名跨构建配对 |
+| X-Tools | 通过本机辅助程序使用 xmalloc_history 的 build_tree 和 totals，保留整数大小与次数。xmsl-collector 仅在授权目标上编排 | 本轮没有重启应用或进行设备采集。无符号帧不能仅凭显示名跨构建配对 |
 | Profiler/ios-tools | 核对 calltree.py 的 -allBySize -fullStacks 逐组解析口径 | 未复用 HTML 或缩进文本。该分组与 Rust 树不能默认互换 |
 | Profiler/android-tools 和 Profiler/shared | 读取 compact_v1 的标签、类型、总量、自身、次数、子节点和分组索引，使用共享校验和已有聚合结果 | 工作台额外验证整数、树与汇总的一致性和映射区间。仅有函数文本时不判预算达标 |
 

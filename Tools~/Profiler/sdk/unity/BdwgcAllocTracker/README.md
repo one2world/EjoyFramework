@@ -35,7 +35,7 @@ sdk/unity/BdwgcAllocTracker/
 ## 核心工程保证（零死锁 & 跨平台符号解析）
 
 1. **STW / GC 回调内绝对零 `malloc`**：所有哈希表（`PreallocatedLiveTable`、类型驻留表、调用栈去重表、4 MiB 落盘缓冲）全部在启动时直接向 OS 申请页内存（Windows `VirtualAlloc`，iOS / Android `mmap(MAP_ANON)`），并采用纯原子 `AtomicSpinLock`，避免在 Stop-The-World 期间触碰被挂起线程持有的 libc 分配锁或 pthread 锁。
-2. **无头文件跨平台运行时绑定（[UProfGcPlatform.h](file:///Users/longyonggang/Documents/GitHub/unity-profiler/sdk/unity/BdwgcAllocTracker/Native/Common/UProfGcPlatform.h)）**：
+2. **无头文件跨平台运行时绑定（[UProfGcPlatform.h](Native/Common/UProfGcPlatform.h)）**：
    - **Windows (`x64`)**：自动通过 `GetModuleHandleW(L"GameAssembly.dll")` + `GetProcAddress`（并兜底枚举进程模块）绑定 `il2cpp_*` 与 `GC_*`；调用栈走 `RtlCaptureStackBackTrace`（无需帧指针，直接利用 PE `.pdata` 表）。
    - **Android (`arm64-v8a` / `armeabi-v7a` / `x86_64`)**：针对 `libunity.so` 以 `RTLD_LOCAL` 加载 `libil2cpp.so` 导致 `RTLD_DEFAULT` 找不到符号的问题，自动使用 `dlopen("libil2cpp.so", RTLD_LAZY | RTLD_NOLOAD)` 获取句柄后 `dlsym`。
    - **iOS (`arm64`)**：支持直接把 `Native/` 下的 `.h/.cpp` 放入 `Assets/Plugins/` 随 `UnityFramework` 一并静态编译（若开启符号剥离，可加编译宏 `UPROF_GC_STATIC_LINK_SYMBOLS=1` 走静态链接声明），同时自动剥离 `arm64e` PAC 指针签名高位。
@@ -96,8 +96,8 @@ public class GcCaptureController : MonoBehaviour
 ## 如何使用方案 B（修改 BDWGC 源码，覆盖非 C# 内部分配与物理 Sweep）
 
 当你有一份专门用于 Profiling 的 Unity Editor 拷贝时：
-1. 将 [uprof_bdwgc_hook.h](file:///Users/longyonggang/Documents/GitHub/unity-profiler/sdk/unity/BdwgcAllocTracker/Native/PlanB_BdwgcPatch/uprof_bdwgc_hook.h) 与 [uprof_bdwgc_hook_stub.c](file:///Users/longyonggang/Documents/GitHub/unity-profiler/sdk/unity/BdwgcAllocTracker/Native/PlanB_BdwgcPatch/uprof_bdwgc_hook_stub.c) 复制到 `il2cpp/external/bdwgc/`（**iOS 出包需同步修改 `PlaybackEngines/iOSSupport/il2cpp/external/bdwgc/`**）。
-2. 在 `external/bdwgc/` 下应用 [unity_bdwgc_plan_b.patch](file:///Users/longyonggang/Documents/GitHub/unity-profiler/sdk/unity/BdwgcAllocTracker/Native/PlanB_BdwgcPatch/unity_bdwgc_plan_b.patch)，清空工程 `Library/Bee` 与 `Library/Il2cppBuildCache`。
+1. 将 [uprof_bdwgc_hook.h](Native/PlanB_BdwgcPatch/uprof_bdwgc_hook.h) 与 [uprof_bdwgc_hook_stub.c](Native/PlanB_BdwgcPatch/uprof_bdwgc_hook_stub.c) 复制到 `il2cpp/external/bdwgc/`（**iOS 出包需同步修改 `PlaybackEngines/iOSSupport/il2cpp/external/bdwgc/`**）。
+2. 在 `external/bdwgc/` 下应用 [unity_bdwgc_plan_b.patch](Native/PlanB_BdwgcPatch/unity_bdwgc_plan_b.patch)，清空工程 `Library/Bee` 与 `Library/Il2cppBuildCache`。
 3. C# 启动录制前调用 `BdwgcAllocTrackerBridge.EnablePlanBSourceHooks()`（若同时编译了 `-DENABLE_DISCLAIM`，也可调用 `EnablePlanBDisclaimKinds()`）。
 
 ---
