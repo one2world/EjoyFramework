@@ -27,7 +27,7 @@ namespace EjoyFramework.Tests
     ///
     /// 结果写入工程内 <c>TestResults/Benchmarks/editmode-&lt;UTC&gt;.tsv</c> 与 <c>editmode-latest.tsv</c>；
     /// 若存在 <c>TestResults/Benchmarks/editmode-baseline.tsv</c>（或环境变量 EJOY_BENCH_BASELINE 指定），同时输出对比结论。
-    /// 运行：<c>EjoyFramework/Tools~/RunBenchmarks.ps1</c>，或 unity-cli <c>--filter Benchmarks</c>。
+    /// 运行：unity-cli <c>--filter Benchmarks</c>。
     /// </summary>
     [Category("Benchmark")]
     public sealed class FrameworkBenchmarks

@@ -200,7 +200,7 @@ WS1 与 WS4 可并行；WS3 依赖 WS1/WS2。每个 WS 拆里程碑（M），见
       分配增加即回归）、`PerfCapture`（0.1ms 桶直方图分位、卡顿计数、内存峰值、标记，零分配）。Unity：`UnityAllocationProbe`
       （Profiler GC.Alloc 事件，Boehm 下有效，已用已知分配自校准）、`FrameWorkloadSampler`（QualityComponent 共用）、
       `PerfCaptureComponent`（时长自动停、写报告、PerfCapture 遥测、采集期间暂停自动画质并标记崩溃阶段）。
-      `FrameworkBenchmarks` 9 项热路径（全部实测 0 分配并硬断言）+ `Tools~/Benchmarks/RunBenchmarks.ps1`（结果写工程内
+      `FrameworkBenchmarks` 9 项热路径（全部实测 0 分配并硬断言）及当时的基准运行脚本（现已移除，结果写工程内
       `TestResults/Benchmarks`，基线保存与对比）。测试：BenchmarkInfraTests 9 + FrameworkBenchmarks 9 + PerfCapturePlayModeTests 1；
       全量 2455/2456 + PlayMode 41/41。**WS4 完成。**
 - [x] **WS5-M1 零分配格式化/StringHash/Span 解析**（2026-09-25）：`Core/Text/`——`TempText.AppendFormat/TryAppendFormat`

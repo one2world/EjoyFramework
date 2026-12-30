@@ -113,7 +113,7 @@ thresholds desktop 0.35 0.50 0.65 0.85
 - `BenchmarkReport`：带环境头的制表符文本（人可读、可 diff、无需 JSON 库）；`BenchmarkComparison` 抗噪判定
   （变慢要求中位比超阈值**且**当前最快样本仍慢于基线中位；分配变多直接判回归）。
 - `FrameworkBenchmarks` 覆盖池、堆、空间查询、流送重评估、TempText、遥测、崩溃指纹、自动画质，零分配路径硬断言 0 次。
-- 运行：`pwsh EjoyFramework/Tools~/Benchmarks/RunBenchmarks.ps1`（`-SaveBaseline` 保存基线；有代理时设 `EJOY_PROXY`）。
+- 在 Unity Test Runner 中运行 EditMode 的 `FrameworkBenchmarks`。需要保存基线时，将确认过的 `editmode-latest.tsv` 复制为同目录的 `editmode-baseline.tsv`。
   结果写工程内 `TestResults/Benchmarks/editmode-<UTC>.tsv` 与 `editmode-latest.tsv`，存在 `editmode-baseline.tsv` 时输出对比。
   时间只在同机同配置下可比，分配结论跨机器可比。
 
