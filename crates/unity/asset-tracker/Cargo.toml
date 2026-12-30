@@ -6,6 +6,7 @@ license.workspace = true
 description = "Unity Asset Lifetime causal ledger, replay engine, release simulator, preload attribution, and durable chunk store"
 
 [dependencies]
+profiler-storage.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

@@ -1,3 +1,4 @@
+pub mod platform_cpu;
 pub mod compare;
 pub mod cpu;
 pub mod omem;
@@ -1003,8 +1004,18 @@ mod tests {
         let trends = compute_historical_trends(&repo, &SessionFilter::default(), 10).unwrap();
         assert_eq!(trends.points.len(), 2);
 
+        let (_, other) = repo.ingest_bytes("same.snap", &bytes_a, &IngestMetaInput {
+            session_id: Some("another_build".into()),
+            project: Some("Other".into()),
+            ..Default::default()
+        }, None).unwrap();
+        assert_ne!(sum1.artifact_id, other.artifact_id);
+        assert_eq!(repo.load_summary(&sum1.artifact_id).unwrap().project, "StarArena");
+        assert_eq!(repo.load_summary(&other.artifact_id).unwrap().project, "Other");
+
         let mut strict_budget = PerformanceBudget::default_recommended();
         strict_budget.max_leaked_shells = Some(0);
+        assert!(!evaluate_budget_gate(&[], &[], &strict_budget, "empty", None).passed);
         let gate_fail = evaluate_budget_gate(&[sum2], &[sum1], &strict_budget, "build_02", Some("build_01"));
         assert!(!gate_fail.passed);
         assert!(gate_fail.to_markdown().contains("FAILED"));

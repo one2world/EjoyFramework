@@ -255,7 +255,7 @@ pub fn deserialize_unity_snapshot_stream<R: Read>(mut r: R, chunk_size: u64) -> 
                 deserialize_packed_index(
                     &mut r,
                     &mut w,
-                    mobj_count,
+                    u64::from(type_count),
                     EntryType::ManagedObjects_TypeIndex,
                 )?;
             }
@@ -270,13 +270,13 @@ pub fn deserialize_unity_snapshot_stream<R: Read>(mut r: R, chunk_size: u64) -> 
                 deserialize_packed_index(
                     &mut r,
                     &mut w,
-                    mref_count,
+                    mobj_count,
                     EntryType::ManagedReferences_FromObjectIndex,
                 )?;
                 deserialize_packed_index(
                     &mut r,
                     &mut w,
-                    mref_count,
+                    mobj_count,
                     EntryType::ManagedReferences_ToObjectIndex,
                 )?;
             }
@@ -287,7 +287,7 @@ pub fn deserialize_unity_snapshot_stream<R: Read>(mut r: R, chunk_size: u64) -> 
                 deserialize_packed_index(
                     &mut r,
                     &mut w,
-                    mroot_count,
+                    mobj_count,
                     EntryType::ManagedRoots_ObjectIndex,
                 )?;
                 let root_type = r.read_u32::<LittleEndian>()?;
@@ -842,10 +842,12 @@ fn write_data_u32(out: &mut impl Write, data: &[u8]) -> Result<()> {
 
 fn serialize_packed_index(out: &mut impl Write, val: Option<usize>, max_count: u64) -> Result<()> {
     if max_count <= 0xFFFE {
-        let v = val.map(|x| x as u16).unwrap_or(u16::MAX);
+        let v = val.map(u16::try_from).transpose()?.unwrap_or(u16::MAX);
+        anyhow::ensure!(val.is_none() || v != u16::MAX, "packed index aliases null");
         out.write_u16::<LittleEndian>(v)?;
     } else if max_count <= 0xFFFF_FFFE {
-        let v = val.map(|x| x as u32).unwrap_or(u32::MAX);
+        let v = val.map(u32::try_from).transpose()?.unwrap_or(u32::MAX);
+        anyhow::ensure!(val.is_none() || v != u32::MAX, "packed index aliases null");
         out.write_u32::<LittleEndian>(v)?;
     } else {
         let v = val.map(|x| x as u64).unwrap_or(u64::MAX);
@@ -962,7 +964,7 @@ pub fn encode_snap_to_unity_stream(snap_bytes: &[u8]) -> Result<Vec<u8>> {
             out.write_u64::<LittleEndian>(m_cnt)?;
             for i in 0..m_addrs.len() {
                 out.write_u64::<LittleEndian>(m_addrs[i])?;
-                serialize_packed_index(&mut out, m_types.get(i).copied().flatten(), m_cnt)?;
+                serialize_packed_index(&mut out, m_types.get(i).copied().flatten(), td_flags.len() as u64)?;
             }
 
             let rf_from =
@@ -972,8 +974,8 @@ pub fn encode_snap_to_unity_stream(snap_bytes: &[u8]) -> Result<Vec<u8>> {
             out.write_u32::<LittleEndian>(MAGIC_MANAGED_REFERENCES_V19)?;
             out.write_u64::<LittleEndian>(rf_cnt)?;
             for i in 0..rf_from.len() {
-                serialize_packed_index(&mut out, rf_from[i], rf_cnt)?;
-                serialize_packed_index(&mut out, rf_to.get(i).copied().flatten(), rf_cnt)?;
+                serialize_packed_index(&mut out, rf_from[i], m_cnt)?;
+                serialize_packed_index(&mut out, rf_to.get(i).copied().flatten(), m_cnt)?;
             }
 
             let rt_objs = r.read_packed_index_array(EntryType::ManagedRoots_ObjectIndex)?;
@@ -983,7 +985,7 @@ pub fn encode_snap_to_unity_stream(snap_bytes: &[u8]) -> Result<Vec<u8>> {
             out.write_u32::<LittleEndian>(MAGIC_MANAGED_ROOTS_V19)?;
             out.write_u64::<LittleEndian>(rt_cnt)?;
             for i in 0..rt_objs.len() {
-                serialize_packed_index(&mut out, rt_objs[i], rt_cnt)?;
+                serialize_packed_index(&mut out, rt_objs[i], m_cnt)?;
                 out.write_u32::<LittleEndian>(rt_types.get(i).copied().unwrap_or(0))?;
                 out.write_u64::<LittleEndian>(rt_addrs.get(i).copied().unwrap_or(0))?;
             }
@@ -1396,4 +1398,40 @@ pub fn encode_snap_to_unity_stream(snap_bytes: &[u8]) -> Result<Vec<u8>> {
 
     out.write_u32::<LittleEndian>(MAGIC_STREAM_FOOTER)?;
     Ok(out)
+}
+
+#[test]
+fn v19_index_width_follows_target_table() -> Result<()> {
+    use EntryType::*;
+    for (objects, types, refs) in [(65534usize, 65537usize, 65537usize), (65537, 2, 1)] {
+        let mut w = SnapshotWriter::new(4096);
+        w.set_single_u32(Metadata_Version, format_version::MANAGED_OBJECTS_AND_REFERENCES);
+        w.set_single_u32(Metadata_CaptureFlags, 1);
+        w.set_u32_array(TypeDescriptions_Flags, &vec![0; types]);
+        w.set_u32_array(TypeDescriptions_BaseOrElementTypeIndex, &vec![u32::MAX; types]);
+        w.set_u32_array(TypeDescriptions_Size, &vec![16; types]);
+        w.set_u64_array(TypeDescriptions_TypeInfoAddress, &(0..types as u64).map(|i| 0x800000+i*16).collect::<Vec<_>>());
+        w.set_utf8_array(TypeDescriptions_Name, &(0..types).map(|i|format!("Type{i}")).collect::<Vec<_>>());
+        w.set_utf8_array(TypeDescriptions_Assembly, &vec!["Game";types]);
+        w.set_u64_array(ManagedObjects_Address, &(0..objects as u64).map(|i|0x10000+i*16).collect::<Vec<_>>());
+        w.set_u32_array(ManagedObjects_TypeIndex, &vec![(types-1) as u32;objects]);
+        w.set_u32_array(ManagedReferences_FromObjectIndex, &vec![0;refs]);
+        w.set_u32_array(ManagedReferences_ToObjectIndex, &vec![(objects-1) as u32;refs]);
+        w.set_u32_array(ManagedRoots_ObjectIndex, &[(objects-1) as u32]);
+        w.set_u32_array(ManagedRoots_RootType, &[1]);
+        w.set_u64_array(ManagedRoots_Address, &[0x4000]);
+        let stream = encode_snap_to_unity_stream(&w.finish())?;
+        let offset = |magic:u32| stream.windows(4).position(|s|s==magic.to_le_bytes()).unwrap();
+        let tw = if types > 65534 {4} else {2};
+        let ow = if objects > 65534 {4} else {2};
+        assert_eq!(offset(MAGIC_MANAGED_REFERENCES_V19)-offset(MAGIC_MANAGED_OBJECTS_V19),12+objects*(8+tw));
+        assert_eq!(offset(MAGIC_MANAGED_ROOTS_V19)-offset(MAGIC_MANAGED_REFERENCES_V19),12+refs*2*ow);
+        assert_eq!(offset(MAGIC_RUNTIME_INFO)-offset(MAGIC_MANAGED_ROOTS_V19),24+ow);
+        let r = SnapshotReader::from_bytes(deserialize_unity_snapshot_stream(&stream[..],4096)?)?;
+        assert_eq!(r.read_packed_index_array(ManagedObjects_TypeIndex)?[0],Some(types-1));
+        for entry in [ManagedReferences_ToObjectIndex,ManagedRoots_ObjectIndex] {
+            assert_eq!(r.read_packed_index_array(entry)?[0],Some(objects-1));
+        }
+    }
+    Ok(())
 }

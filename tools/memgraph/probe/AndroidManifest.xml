@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.unityprofiler.probe">
+ <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+ <application android:label="UP Allocation Probe" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true"/>
+ <instrumentation android:name=".Probe" android:targetPackage="dev.unityprofiler.probe"/>
+</manifest>

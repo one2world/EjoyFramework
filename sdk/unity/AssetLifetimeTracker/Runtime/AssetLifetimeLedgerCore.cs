@@ -7,6 +7,8 @@ using System.Threading;
 
 namespace UnityProfiler.AssetLifetime
 {
+    public enum UnloadStage { None, UnloadEligible, UnloadScheduled, UnloadBegin, UnloadEnd }
+
     /// <summary>
     /// Core zero-retention causal ledger &amp; bounded event ring buffer.
     /// Prerequisite: The integrating project's ResourceManager satisfies synchronous cold-loading boundaries;
@@ -15,6 +17,9 @@ namespace UnityProfiler.AssetLifetime
     public sealed class AssetLifetimeLedgerCore
     {
         private readonly object _gate = new object();
+        internal object SyncRoot => _gate;
+        private List<string> _pendingUpload;
+        private bool _pendingFinal;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly Queue<string> _eventJsonRing;
         private readonly Queue<(string CmdId, string Method, string SessionId, string Label)> _safePointCommands =
@@ -35,10 +40,11 @@ namespace UnityProfiler.AssetLifetime
         public SyncPrerequisiteStatus SyncPrerequisite { get; private set; }
         public uint PolicyRevision { get; private set; }
         public AgentTraceState State { get; private set; }
+        public string CaptureStartedUtc { get; private set; }
         public string ActiveSessionId { get; private set; }
         public ulong BaselineSeq { get; private set; }
         public ulong LastSeq { get { lock (_gate) return _nextSeq; } }
-        public int BufferedEventCount { get { lock (_gate) return _eventJsonRing.Count; } }
+        public int BufferedEventCount { get { lock (_gate) return _eventJsonRing.Count + (_pendingUpload?.Count ?? 0); } }
         public int AsyncBypassCount { get; private set; }
 
         public AssetLifetimeLedgerCore(
@@ -116,9 +122,13 @@ namespace UnityProfiler.AssetLifetime
             if (string.IsNullOrEmpty(sessionId)) throw new ArgumentException("sessionId cannot be empty.", nameof(sessionId));
             lock (_gate)
             {
+                if (State == AgentTraceState.Recording && ActiveSessionId == sessionId) return;
+                if (State != AgentTraceState.Idle && State != AgentTraceState.Starting)
+                    throw new InvalidOperationException("Finish the current trace before starting another.");
                 _currentFrameId = frameId;
                 _eventJsonRing.Clear();
                 BaselineSeq = _nextSeq;
+                CaptureStartedUtc = DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
                 ActiveSessionId = sessionId;
                 State = AgentTraceState.Recording;
                 EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"SafePoint StartTrace ({Escape(sessionId)})\"}}");
@@ -156,16 +166,17 @@ namespace UnityProfiler.AssetLifetime
                     {
                         _eventJsonRing.Clear();
                         BaselineSeq = _nextSeq;
+                        CaptureStartedUtc = DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
                         ActiveSessionId = cmd.SessionId;
                         State = AgentTraceState.Recording;
                         EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"SafePoint StartTrace ({Escape(cmd.SessionId)})\"}}");
                     }
-                    else if (cmd.Method == "StopTrace" && State == AgentTraceState.Recording)
+                    else if (cmd.Method == "StopTrace" && cmd.SessionId == ActiveSessionId && State == AgentTraceState.Recording)
                     {
                         EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"SafePoint StopTrace ({Escape(cmd.SessionId)})\"}}");
                         State = AgentTraceState.Flushing;
                     }
-                    else if (cmd.Method == "InsertMarker" && State == AgentTraceState.Recording && !string.IsNullOrEmpty(cmd.Label))
+                    else if (cmd.Method == "InsertMarker" && cmd.SessionId == ActiveSessionId && State == AgentTraceState.Recording && !string.IsNullOrEmpty(cmd.Label))
                     {
                         EmitUnlocked($"{{\"kind\":\"marker\",\"label\":\"{Escape(cmd.Label)}\"}}");
                     }
@@ -173,23 +184,48 @@ namespace UnityProfiler.AssetLifetime
             }
         }
 
-        public List<string> DrainBatchJson(int maxEvents, out bool sessionFinished)
+        // A failed request keeps its exact sequence interval, including an empty final batch.
+        internal List<string> PrepareUpload(int maxEvents, out bool finished)
         {
-            var batch = new List<string>(Math.Min(maxEvents, 512));
             lock (_gate)
             {
-                while (batch.Count < maxEvents && _eventJsonRing.Count > 0)
+                if (_pendingUpload == null)
                 {
-                    batch.Add(_eventJsonRing.Dequeue());
+                    var batch = new List<string>(Math.Min(maxEvents, 512));
+                    while (batch.Count < maxEvents && _eventJsonRing.Count > 0)
+                        batch.Add(_eventJsonRing.Dequeue());
+                    _pendingFinal = State == AgentTraceState.Flushing && _eventJsonRing.Count == 0;
+                    if (batch.Count > 0 || _pendingFinal) _pendingUpload = batch;
                 }
-                sessionFinished = State == AgentTraceState.Flushing && _eventJsonRing.Count == 0;
-                if (sessionFinished)
+                finished = _pendingFinal;
+                return _pendingUpload ?? new List<string>();
+            }
+        }
+
+        internal void AcknowledgeUpload(List<string> batch)
+        {
+            lock (_gate)
+            {
+                if (!ReferenceEquals(batch, _pendingUpload)) return;
+                if (_pendingFinal)
                 {
                     State = AgentTraceState.Idle;
                     ActiveSessionId = null;
                 }
+                _pendingFinal = false;
+                _pendingUpload = null;
             }
-            return batch;
+        }
+
+        public List<string> DrainBatchJson(int maxEvents, out bool sessionFinished)
+        {
+            lock (_gate)
+            {
+                if (_pendingUpload != null) throw new InvalidOperationException("An upload is awaiting acknowledgement.");
+                var batch = PrepareUpload(maxEvents, out sessionFinished);
+                AcknowledgeUpload(batch);
+                return batch;
+            }
         }
 
         public List<string> DrainBatchJson(int maxEvents = 512) => DrainBatchJson(maxEvents, out _);
@@ -275,8 +311,16 @@ namespace UnityProfiler.AssetLifetime
         public void RecordObjectDestroyed(RuntimeId runtimeId) =>
             Emit($"{{\"kind\":\"object_destroyed\",\"runtime_id\":\"{runtimeId.Value}\"}}");
 
-        public void RecordUnloadStageChanged(RuntimeId runtimeId, string stage, string policy) =>
+        public void RecordUnloadStageChanged(RuntimeId runtimeId, UnloadStage stage, string policy) =>
+            RecordUnloadStageChanged(runtimeId, stage.ToString(), policy);
+
+        public void RecordUnloadStageChanged(RuntimeId runtimeId, string stage, string policy)
+        {
+            if (stage == null || !Enum.IsDefined(typeof(UnloadStage), stage))
+                throw new ArgumentOutOfRangeException(nameof(stage));
             Emit($"{{\"kind\":\"unload_stage_changed\",\"runtime_id\":\"{runtimeId.Value}\",\"stage\":\"{Escape(stage)}\",\"policy\":\"{Escape(policy)}\"}}");
+
+        }
 
         public void RecordBundleOpened(BundleId bundleId, ContentId contentId, string bundleName, string fileHash, ulong containerBytes) =>
             Emit($"{{\"kind\":\"bundle_opened\",\"bundle_id\":\"{bundleId.Value}\",\"content_id\":\"{contentId.Value}\",\"bundle_name\":\"{Escape(bundleName)}\",\"file_hash\":\"{Escape(fileHash)}\",\"container_bytes\":{containerBytes}}}");
@@ -333,7 +377,7 @@ namespace UnityProfiler.AssetLifetime
                 if (status == SyncPrerequisiteStatus.AsyncBypassDetected)
                 {
                     AsyncBypassCount++;
-                    SyncPrerequisite = SyncPrerequisiteStatus.PartialCoverage;
+                    SyncPrerequisite = SyncPrerequisiteStatus.AsyncBypassDetected;
                     PolicyRevision++;
                 }
             }
@@ -395,7 +439,10 @@ namespace UnityProfiler.AssetLifetime
                     case '\n': sb.Append("\\n"); break;
                     case '\r': sb.Append("\\r"); break;
                     case '\t': sb.Append("\\t"); break;
-                    default: sb.Append(ch); break;
+                    default:
+                        if (ch < ' ') sb.Append("\\u").Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture));
+                        else sb.Append(ch);
+                        break;
                 }
             }
             return sb.ToString();

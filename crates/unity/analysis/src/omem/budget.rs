@@ -34,7 +34,7 @@ impl SnapshotValues {
         for e in &snap.entries {
             let bytes = e.byte_size();
             match e.kind {
-                ObjectEntryKind::UnityObject => add(&mut values.class_bytes,&e.class_name,bytes)?,
+                ObjectEntryKind::UnityObject => add(&mut values.class_bytes,e.display_class(),bytes)?,
                 ObjectEntryKind::RuntimeSummary => match runtime_summary_key(&e.name,&e.class_name) {
                     Some("ManagedHeap.UsedSize") => sum(&mut values.managed_heap_used,bytes)?,
                     Some("ManagedHeap.ReservedUnusedSize") => sum(&mut values.managed_heap_reserved_unused,bytes)?,
@@ -145,6 +145,7 @@ impl Config {
                         if m.name().trim().is_empty() || !model_names.insert(m.name()) {
                             bail!("{name}: empty or duplicate model {} in {platform}",m.name());
                         }
+                        if let Some(overrides) = m.budget() { overrides.validate()?; }
                         let effective = spec.budget.merge(m.budget());
                         effective.validate()?;
                         register_sources(&mut sources_by_id, &effective.limits)?;
@@ -225,7 +226,7 @@ pub fn resolve(project:Option<&Project>, platform:&str, model:&str,id:&str,captu
     let mut result = Device {
         platform: supplied_platform.map_or_else(|| "Unknown".into(),platform_key),
         device_model: model.map(str::to_owned), tier: None, match_source:"unclassified",
-        captured_at_utc: manual.and_then(|m|m.captured_at_utc).or(captured_at),
+        captured_at_utc: captured_at.or_else(||manual.and_then(|m|m.captured_at_utc)),
         oom_validated:false,budget:Budget::default(),
     };
     let Some(project) = project else { return result; };
@@ -292,7 +293,7 @@ fn attainment(v:u64,b:u64)->f64 {
     if v<=b { 1.0 } else { (1.0 - (v-b) as f64 / b as f64).max(0.0) }
 }
 pub fn score(metrics:&[Metric])->Health {
-    let total = &metrics[0];
+    let Some(total) = metrics.first() else { return Health {score:None,status:"insufficient_data",components:vec![],total_gate:"insufficient_data"}; };
     let Some(total_budget)=total.budget else { return Health {score:None,status:"not_evaluated",components:vec![],total_gate:total.status}; };
     let mut components=vec![Component {metric:total.id.clone(), weight:80.0, points: total.value.map(|v|80.0*attainment(v,total_budget))}];
     let sum: f64=metrics[1..].iter().filter_map(|m|m.budget).map(|b|b as f64).sum();
@@ -324,6 +325,16 @@ mod tests {
                 {"id":"engine","label":"Engine","bytes":300,"source":{"kind":"native_area","name":"Gfx"}}
             ]
         }}}}}})).unwrap()
+    }
+
+    #[test]
+    fn empty_metrics_and_repeated_override() {
+        assert_eq!(score(&[]).status, "insufficient_data");
+        let mut doc: serde_json::Value = serde_json::from_slice(&config(650)).unwrap();
+        let tier = &mut doc["projects"]["Game"]["platforms"]["iOS"]["low"];
+        let limit = tier["limits"][0].clone();
+        tier["models"][1]["budget"]["limits"] = serde_json::json!([limit,limit]);
+        assert!(Config::from_bytes(&serde_json::to_vec(&doc).unwrap()).is_err());
     }
 
     #[test]

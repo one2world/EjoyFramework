@@ -219,6 +219,18 @@ impl<S: Read + Write> UnityGeneralConnection<S> {
         Ok((guid, payload))
     }
 
+    /// For captures that must finish within the original PlayerInfo session.
+    pub(crate) fn recv_in_session(&mut self) -> io::Result<([u8; 16], Vec<u8>)> {
+        let (guid, payload) = self.recv_raw()?;
+        if guid == self.disconnect_guid || guid == self.player_info_guid {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "Unity Player disconnected or restarted its handshake",
+            ));
+        }
+        Ok((guid, payload))
+    }
+
     /// Reads the next non-`kProfilerPlayerInfoMessage` frame from the multiplexed connection.
     pub fn recv_next(&mut self) -> io::Result<([u8; 16], Vec<u8>)> {
         loop {
@@ -348,17 +360,13 @@ where
 
                 match usbmuxd_connect(udid.as_deref(), *rport, probe_timeout) {
                     Ok((mux_sock, desc)) => {
+                        mux_sock.set_timeouts(read_timeout, Duration::from_secs(15))?;
                         let pseudo_addr = SocketAddr::from(([127, 0, 0, 1], *rport));
-                        match session_fn(
-                            pseudo_addr,
-                            UnityTransportStream::Usbmux(mux_sock),
-                            &desc,
-                        ) {
-                            Ok(res) => return Ok((desc, res)),
-                            Err(e) => {
-                                last_err = Some(format!("usbmuxd:{rport}: {e}"));
-                            }
-                        }
+                        // A request may have reached the game already. Never replay a failed
+                        // session on another port or hide the original failure with a refusal.
+                        return session_fn(pseudo_addr, UnityTransportStream::Usbmux(mux_sock), &desc)
+                            .map(|res| (desc, res))
+                            .map_err(|err| anyhow::anyhow!("iOS USB {rport} 已连接，{err:#}"));
                     }
                     Err(
                         err @ (UsbmuxConnectError::NoUsbDevices { .. }
@@ -376,10 +384,8 @@ where
                             Ok(tun) => {
                                 let addr = SocketAddr::from(([127, 0, 0, 1], tun.local_port));
                                 let desc = tun.target_desc.clone();
-                                if let Ok(res) = open_configured_tcp(addr, probe_timeout)
-                                    .and_then(|s| session_fn(addr, s, &desc))
-                                {
-                                    return Ok((desc, res));
+                                if let Ok(stream) = open_configured_tcp(addr, read_timeout) {
+                                    return session_fn(addr, stream, &desc).map(|res| (desc, res));
                                 }
                             }
                             Err(_) => {

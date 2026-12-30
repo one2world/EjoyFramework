@@ -155,6 +155,7 @@ pub fn build_boss_battle_verification_session(session_id: &str) -> LoadedLifetim
         50.0,
         1,
         TraceEventPayload::ObjectBorn {
+            load_stack: Vec::new(),
             runtime_id: rt_prefab,
             content_id: Id64(9001),
             asset_key: "Characters/Boss/Boss.prefab".to_string(),
@@ -176,6 +177,7 @@ pub fn build_boss_battle_verification_session(session_id: &str) -> LoadedLifetim
         80.0,
         1,
         TraceEventPayload::ObjectBorn {
+            load_stack: Vec::new(),
             runtime_id: rt_mat,
             content_id: Id64(9002),
             asset_key: "Characters/Boss/BossArmor.mat".to_string(),
@@ -197,6 +199,7 @@ pub fn build_boss_battle_verification_session(session_id: &str) -> LoadedLifetim
         110.0,
         1,
         TraceEventPayload::ObjectBorn {
+            load_stack: Vec::new(),
             runtime_id: rt_tex,
             content_id: Id64(9003),
             asset_key: "Characters/Boss/BossAlbedo_4K.tex".to_string(),
@@ -336,6 +339,7 @@ pub fn build_boss_battle_verification_session(session_id: &str) -> LoadedLifetim
         10_000.0,
         600,
         TraceEventPayload::ObjectBorn {
+            load_stack: Vec::new(),
             runtime_id: rt_unclaimed,
             content_id: Id64(9004),
             asset_key: "Characters/SnowBoss/UnusedSnowBoss.tex".to_string(),
@@ -546,6 +550,7 @@ pub fn build_boss_battle_verification_session(session_id: &str) -> LoadedLifetim
         210_000.0,
         12600,
         TraceEventPayload::ObjectBorn {
+            load_stack: Vec::new(),
             runtime_id: rt_fire_1,
             content_id: Id64(9005),
             asset_key: "VFX/FireNova.tex".to_string(),
@@ -600,6 +605,7 @@ pub fn build_boss_battle_verification_session(session_id: &str) -> LoadedLifetim
         220_000.0,
         13200,
         TraceEventPayload::ObjectBorn {
+            load_stack: Vec::new(),
             runtime_id: rt_fire_2,
             content_id: Id64(9005),
             asset_key: "VFX/FireNova.tex".to_string(),
@@ -794,6 +800,7 @@ pub fn build_boss_battle_verification_session(session_id: &str) -> LoadedLifetim
     };
 
     let manifest = SessionManifest {
+        original_filename: None, captured_at_utc: None,
         session_id: session_id.to_string(),
         process_id: "p_boss_verify_01".to_string(),
         project: "ChentangGuard".to_string(),
@@ -916,6 +923,7 @@ pub fn run_simulator_verification(seed: u64, num_ops: usize) -> SimulatorVerific
             1.0,
             1,
             TraceEventPayload::ObjectBorn {
+                load_stack: Vec::new(),
                 runtime_id: aid,
                 content_id: Id64(5000 + aid.0),
                 asset_key: format!("Sim/Asset_{aid}"),
@@ -1064,6 +1072,7 @@ pub fn run_simulator_verification(seed: u64, num_ops: usize) -> SimulatorVerific
 
     let live_digest_hex = sb.live_ledger.state_digest_hex();
     let manifest = SessionManifest {
+        original_filename: None, captured_at_utc: None,
         session_id: "sim_random_prop".to_string(),
         process_id: "p_sim".to_string(),
         project: "PropTest".to_string(),
@@ -1110,4 +1119,62 @@ pub fn run_simulator_verification(seed: u64, num_ops: usize) -> SimulatorVerific
         replay_digest_hex,
         mid_stream_checkpoint_digest_matches: mid_ok,
     }
+}
+
+#[test]
+fn preload_integrates_new_binding_and_same_owner_demand() {
+    let session = build_boss_battle_verification_session("piecewise");
+    let mut b = SeqBuilder::new();
+    for event in &session.events {
+        if event.monotonic_ms > 200.0 { break; }
+        b.emit(event.monotonic_ms, event.frame_id, event.payload.clone());
+    }
+    b.emit(1200.0, 3, TraceEventPayload::AllocationAttached {
+        allocation_id: Id64(7777), binding_edge_id: Id64(8888), runtime_id: Id64(1003),
+        domain: MemoryDomain::CpuNative, bytes: 1024 * 1024, label: "aux".into(),
+    });
+    for event in &session.events {
+        if event.monotonic_ms != 180_000.0 { continue; }
+        let mut payload = event.payload.clone();
+        match &mut payload {
+            TraceEventPayload::RequestBegin { owner_id, .. } => *owner_id = Id64(10),
+            TraceEventPayload::EdgeAdded { source_id, request_id: Some(Id64(3)), .. } => *source_id = Id64(10),
+            TraceEventPayload::RequestEnd { request_id: Id64(3), .. } => (),
+            _ => continue,
+        }
+        b.emit(2200.0, 4, payload);
+    }
+    b.emit(3200.0, 5, TraceEventPayload::Marker { label: "done".into() });
+    let loaded = LoadedLifetimeSession::new(session.manifest, session.dictionary, session.baseline, b.events);
+    let report = analyze_preloads(&loaded, None);
+    let row = report.rows.iter().find(|r| r.runtime_id == Id64(1003)).unwrap();
+    assert_eq!(row.claim_status, "Claimed");
+    assert_eq!(row.attributed_bytes, 65 * 1024 * 1024);
+    assert_eq!(row.exclusive_preload_mib_seconds, 129.0);
+}
+
+#[test]
+fn release_by_edge_reports_other_holder() {
+    let session = build_boss_battle_verification_session("shared");
+    let seq = session.events.iter().rfind(|e| e.monotonic_ms <= 245_000.0).unwrap().seq;
+    let sim = simulate_release(&session, Some(seq), &[], &[Id64(105)]);
+    assert_eq!(sim.estimated_reclaimable_bytes, 2 * 1024 * 1024);
+    assert!(sim.still_blocked_assets.iter().any(|(name, _)| name.contains("BossAlbedo")));
+}
+
+#[test]
+fn destroyed_asset_loses_both_holds_but_keeps_allocation_evidence() {
+    let session = build_boss_battle_verification_session("destroy");
+    let seq = session.events.iter().rfind(|e| e.monotonic_ms <= 200.0).unwrap().seq;
+    let mut st = session.state_at(Some(seq));
+    let mut event = session.events[0].clone();
+    event.seq = seq + 1;
+    event.monotonic_ms = 201.0;
+    event.payload = TraceEventPayload::ObjectDestroyed { runtime_id: Id64(1001) };
+    st.apply_event(&event);
+    assert_eq!(st.edges[&Id64(101)].state, HoldState::RevokedDangling);
+    assert!(!st.edges[&Id64(101)].is_active_at(event.seq));
+    assert!(!st.active_hold(&st.edges[&Id64(2001)]));
+    assert_eq!(st.objects[&Id64(1002)].last_hold_released_seq, Some(event.seq));
+    assert!(st.edges[&Id64(8001)].is_active_at(event.seq));
 }

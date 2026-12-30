@@ -29,6 +29,8 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
@@ -120,6 +122,8 @@ pub struct IngestMetaInput {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SnapTier1Metrics {
+    #[serde(default)]
+    pub captured_at_utc: Option<DateTime<Utc>>,
     pub committed_bytes: u64,
     pub resident_bytes: u64,
     pub native_bytes: u64,
@@ -260,7 +264,7 @@ pub fn extract_artifact_summary(
     filename: &str,
     bytes: &[u8],
 ) -> Result<ArtifactSummary> {
-    extract_artifact_summary_with_budget(artifact_id, session_id, filename, bytes, None)
+    extract_artifact_summary_with_budget(artifact_id, session_id, filename, bytes, None, sha256_hex(bytes))
 }
 
 fn extract_artifact_summary_with_budget(
@@ -269,13 +273,13 @@ fn extract_artifact_summary_with_budget(
     filename: &str,
     bytes: &[u8],
     cpu_budget: Option<&ProjectConfig>,
+    sha: String,
 ) -> Result<ArtifactSummary> {
     let ext = Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    let sha = sha256_hex(bytes);
     let raw_size_bytes = bytes.len() as u64;
 
     match ext.as_str() {
@@ -329,6 +333,7 @@ fn extract_artifact_summary_with_budget(
                 platform: sum.platform.clone(),
                 health_score: adv.health_score,
                 payload: ArtifactSummaryPayload::Snap(SnapTier1Metrics {
+                    captured_at_utc: snap.raw.record_date,
                     committed_bytes: sum.total_committed,
                     resident_bytes: sum.total_resident,
                     native_bytes: cat_bytes("native"),
@@ -353,6 +358,7 @@ fn extract_artifact_summary_with_budget(
             let omem = ObjectMemorySnapshot::from_bytes(filename, bytes)?;
             let rep = omem.analyze();
             let deep = build_object_memory_deep_report(&omem, 5);
+            let values = SnapshotValues::from_capture(&omem)?;
             let duplicate_waste_bytes: u64 =
                 rep.duplicate_clusters.iter().map(|d| d.wasted_bytes).sum();
             let top_classes: Vec<(String, u64)> = rep
@@ -380,7 +386,6 @@ fn extract_artifact_summary_with_budget(
                 health_score: rep.health_score,
                 payload: ArtifactSummaryPayload::Omem(OmemTier1Metrics {
                     capture_device_model: None,
-                    workbench_values: Some(SnapshotValues::from_capture(&omem)?),
                     captured_at_utc: None,
                     total_tracked_bytes: rep.total_tracked_bytes,
                     unity_objects_bytes: rep.unity_objects_bytes,
@@ -390,7 +395,8 @@ fn extract_artifact_summary_with_budget(
                     managed_used_bytes: rep.managed_heap_used_bytes,
                     orphan_native_bytes: deep.orphan_native_assets_bytes,
                     duplicate_waste_bytes,
-                    serialized_files_bytes: deep.serialized_files_bytes,
+                    serialized_files_bytes: values.serialized_files.unwrap_or(0),
+                    workbench_values: Some(values),
                     top_classes,
                 }),
             })
@@ -500,32 +506,39 @@ impl UmpRepository {
         external_source_path: Option<&Path>,
     ) -> Result<(SessionRecord, ArtifactSummary)> {
         let now = Utc::now();
+        let sha = sha256_hex(bytes);
         let session_id = meta.session_id.clone().unwrap_or_else(|| {
             format!(
                 "s_{}_{}",
-                now.format("%Y%m%d_%H%M%S"),
-                &sha256_hex(bytes)[..6]
+                now.format("%Y%m%d_%H%M%S%9f"),
+                &sha[..6]
             )
         });
-        let sha = sha256_hex(bytes);
         let ext = Path::new(original_filename)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("bin")
             .to_lowercase();
-        let artifact_id = format!("a_{}_{}", &sha[..10], ext);
+        profiler_storage::check_id(&session_id)?;
+        profiler_storage::check_id(&ext)?;
+        let scope = sha256_hex(session_id.as_bytes());
+        let artifact_id = format!("a_{}_{}_{}", &sha[..20], &scope[..20], ext);
 
         // Reuse the RAW session already being parsed for ingestion. Listing/trends
         // never reload the original; historical captures require explicit reindex.
         let project_name = meta.project.as_deref().map(str::trim).filter(|p| !p.is_empty())
             .unwrap_or("UnityProject");
-        let cpu_config = if ext == "raw" { CpuBudgetConfig::load(&self.root_dir)? } else { CpuBudgetConfig::default() };
+        let cpu_config = if ext == "raw" { CpuBudgetConfig::load(&self.root_dir).unwrap_or_else(|err| {
+            // Retain measurements even if the optional project rules need repair.
+            eprintln!("CPU budget unavailable during import: {err:#}");
+            CpuBudgetConfig::default()
+        }) } else { CpuBudgetConfig::default() };
         let mut summary = extract_artifact_summary_with_budget(
             artifact_id.clone(),
             session_id.clone(),
             original_filename,
             bytes,
-            cpu_config.projects.get(project_name),
+            cpu_config.projects.get(project_name), sha.clone(),
         )?;
         if let Some(ref p) = meta.project {
             if !p.trim().is_empty() {
@@ -533,11 +546,32 @@ impl UmpRepository {
             }
         }
 
+        let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // A second import must not erase the recording clock of identical bytes.
+        let previous = self.load_summary(&format!("summaries/{artifact_id}.summary.json"))
+            .ok().filter(|s| s.sha256_hex == sha).and_then(|s| match s.payload {
+                ArtifactSummaryPayload::Raw(v) => v.captured_at_utc,
+                ArtifactSummaryPayload::Omem(v) => v.captured_at_utc,
+                ArtifactSummaryPayload::Snap(v) => v.captured_at_utc,
+            });
+        // Only the UTC start stamp adopted by this recorder is portable.
+        // Legacy live_*_YYYYMMDD_HHMMSS names were stamped after receiving data.
+        let prefix = match ext.as_str() {
+            "raw" => "live_cpu_", "omem" => "live_sample_", _ => "live_heap_",
+        };
+        let stamped = Path::new(original_filename).file_stem().and_then(|n| n.to_str())
+            .and_then(|s| s.strip_prefix(prefix)).filter(|s| s.len()==19)
+            .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y%m%dT%H%M%S%3fZ").ok())
+            .map(|d| d.and_utc());
+        let captured = previous.or(meta.captured_at_utc).or(stamped);
+        if let ArtifactSummaryPayload::Snap(snap) = &mut summary.payload {
+            snap.captured_at_utc = snap.captured_at_utc.or(captured);
+        }
         if let ArtifactSummaryPayload::Raw(raw) = &mut summary.payload {
-            raw.captured_at_utc = meta.captured_at_utc;
+            raw.captured_at_utc = captured;
         }
         if let ArtifactSummaryPayload::Omem(omem) = &mut summary.payload {
-            omem.captured_at_utc = meta.captured_at_utc;
+            omem.captured_at_utc = captured;
             omem.capture_device_model = meta.device_model.clone();
             if let Some(p) = meta.platform.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
                 summary.platform = crate::cpu::budget::normal_platform(p);
@@ -547,7 +581,7 @@ impl UmpRepository {
         // Persist Tier-1 lightweight summary JSON
         let summary_rel = format!("summaries/{artifact_id}.summary.json");
         let summary_abs = self.root_dir.join(&summary_rel);
-        fs::write(&summary_abs, serde_json::to_vec_pretty(&summary)?)?;
+        profiler_storage::atomic_write(&summary_abs, serde_json::to_vec_pretty(&summary)?)?;
 
         // Persist or link Tier-2 raw blob
         let blob_path = if meta.link_in_place {
@@ -561,7 +595,7 @@ impl UmpRepository {
             let blob_rel = format!("blobs/{sha}.{ext}");
             let blob_abs = self.root_dir.join(&blob_rel);
             if !blob_abs.exists() {
-                fs::write(&blob_abs, bytes)?;
+                profiler_storage::atomic_write(&blob_abs, bytes)?;
             }
             Some(blob_rel)
         };
@@ -582,7 +616,7 @@ impl UmpRepository {
                 app_version: meta
                     .app_version
                     .clone()
-                    .unwrap_or_else(|| "0.1.0".to_string()),
+                    .unwrap_or_default(),
                 unity_version: summary.unity_version.clone(),
                 platform: summary.platform.clone(),
                 device_model: meta
@@ -635,7 +669,7 @@ impl UmpRepository {
             blob_path,
         });
 
-        fs::write(&session_file, serde_json::to_vec_pretty(&session)?)?;
+        profiler_storage::atomic_write(&session_file, serde_json::to_vec_pretty(&session)?)?;
         Ok((session, summary))
     }
 
@@ -693,8 +727,12 @@ impl UmpRepository {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("capture");
+            let mut id = format!("auto_{ext}_{stem}");
+            if profiler_storage::check_id(&id).is_err() {
+                id = format!("auto_{ext}_{}", sha256_hex(fname.as_bytes()));
+            }
             let meta = IngestMetaInput {
-                session_id: Some(format!("auto_{ext}_{stem}")),
+                session_id: Some(id),
                 scene: Some(stem.to_string()),
                 tags: vec!["auto-indexed".to_string()],
                 link_in_place: true,
@@ -760,6 +798,7 @@ impl UmpRepository {
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<SessionRecord> {
+        profiler_storage::check_id(session_id)?;
         let p = self.sessions_dir().join(format!("{session_id}.json"));
         let txt = fs::read_to_string(&p)
             .with_context(|| format!("Session '{session_id}' not found in repository"))?;
@@ -774,6 +813,7 @@ impl UmpRepository {
         notes: Option<String>,
         scene: Option<String>,
     ) -> Result<SessionRecord> {
+        let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut rec = self.get_session(session_id)?;
         if let Some(pin) = pinned_baseline {
             rec.pinned_baseline = pin;
@@ -791,19 +831,19 @@ impl UmpRepository {
                 rec.scene = sc;
             }
         }
+        profiler_storage::check_id(session_id)?;
         let p = self.sessions_dir().join(format!("{session_id}.json"));
-        fs::write(&p, serde_json::to_vec_pretty(&rec)?)?;
+        profiler_storage::atomic_write(&p, serde_json::to_vec_pretty(&rec)?)?;
         Ok(rec)
     }
 
     pub fn load_summary(&self, artifact_id_or_rel: &str) -> Result<ArtifactSummary> {
-        let direct = self.root_dir.join(artifact_id_or_rel);
-        let path = if direct.exists() {
-            direct
-        } else {
-            self.summaries_dir()
-                .join(format!("{artifact_id_or_rel}.summary.json"))
+        let id = match artifact_id_or_rel.strip_prefix("summaries/") {
+            Some(name) => name.strip_suffix(".summary.json").context("Invalid summary name")?,
+            None => artifact_id_or_rel,
         };
+        profiler_storage::check_id(id)?;
+        let path = self.summaries_dir().join(format!("{id}.summary.json"));
         let txt = fs::read_to_string(&path)
             .with_context(|| format!("Summary file {} not found", path.display()))?;
         Ok(serde_json::from_str(&txt)?)
@@ -811,6 +851,7 @@ impl UmpRepository {
 
     /// Recompute a historical RAW budget summary only on explicit request.
     pub fn reindex_cpu_budget(&self, artifact_id: &str) -> Result<()> {
+        let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (session, art) = self.find_artifact_session(artifact_id)?;
         let mut summary = self.load_summary(&art.summary_rel_path)?;
         let ArtifactSummaryPayload::Raw(raw) = &mut summary.payload else {
@@ -821,20 +862,13 @@ impl UmpRepository {
         let config = CpuBudgetConfig::load(&self.root_dir)?;
         raw.cpu_budget = Some(CpuBudgetSummary::from_session(&parsed, config.projects.get(&session.project), artifact_id));
         let dest = self.root_dir.join(&art.summary_rel_path);
-        // Temp file in the same directory, unique even under concurrent HTTP requests.
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nonce = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dest.with_extension(format!("cpu-budget.{}.{nonce}.tmp", std::process::id()));
-        let bytes = serde_json::to_vec_pretty(&summary)?;
-        if let Err(err) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, &dest)) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err.into());
-        }
+        profiler_storage::atomic_write(dest, serde_json::to_vec_pretty(&summary)?)?;
         Ok(())
     }
 
     /// Rebuild only the immutable measurement inventory, retaining capture/device metadata.
     pub fn reindex_omem_budget(&self, artifact_id: &str) -> Result<()> {
+        let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_, art) = self.find_artifact_session(artifact_id)?;
         let mut summary = self.load_summary(&art.summary_rel_path)?;
         let ArtifactSummaryPayload::Omem(omem) = &mut summary.payload else {
@@ -842,16 +876,11 @@ impl UmpRepository {
         };
         let (_, blob) = self.resolve_artifact_blob(artifact_id)?;
         let parsed = ObjectMemorySnapshot::load_file(&blob)?;
-        omem.workbench_values = Some(SnapshotValues::from_capture(&parsed)?);
+        let values = SnapshotValues::from_capture(&parsed)?;
+        omem.serialized_files_bytes = values.serialized_files.unwrap_or(0);
+        omem.workbench_values = Some(values);
         let dest = self.root_dir.join(&art.summary_rel_path);
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nonce = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dest.with_extension(format!("omem-budget.{}.{nonce}.tmp", std::process::id()));
-        let bytes = serde_json::to_vec_pretty(&summary)?;
-        if let Err(err) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, &dest)) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err.into());
-        }
+        profiler_storage::atomic_write(dest, serde_json::to_vec_pretty(&summary)?)?;
         Ok(())
     }
 
@@ -950,6 +979,7 @@ impl UmpRepository {
 
     /// Prunes Tier-2 `blobs/` belonging to non-pinned sessions older than `keep_days`, while keeping all Tier-1 `.summary.json` files intact!
     pub fn prune_old_blobs(&self, keep_days: i64, dry_run: bool) -> Result<PruneReport> {
+        let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cutoff = Utc::now() - ChronoDuration::days(keep_days.max(0));
         let sessions = self.list_sessions(&SessionFilter::default())?;
         let scanned_sessions = sessions.len();
@@ -968,6 +998,7 @@ impl UmpRepository {
             }
         }
 
+        let mut counted = FxHashSet::default();
         let mut pruned_blobs_count = 0usize;
         let mut reclaimed_bytes = 0u64;
 
@@ -980,12 +1011,13 @@ impl UmpRepository {
                 if let Some(bp) = a.blob_path.clone() {
                     if bp.starts_with("blobs/") && !protected_rel_blobs.contains(&bp) {
                         let abs = self.root_dir.join(&bp);
-                        if abs.exists() {
+                        profiler_storage::check_id(&bp[6..])?;
+                        if counted.insert(bp.clone()) && abs.exists() {
                             let sz = fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
                             reclaimed_bytes += sz;
                             pruned_blobs_count += 1;
                             if !dry_run {
-                                let _ = fs::remove_file(&abs);
+                                fs::remove_file(&abs)?;
                             }
                         }
                         if !dry_run {
@@ -996,8 +1028,9 @@ impl UmpRepository {
                 }
             }
             if modified && !dry_run {
+                profiler_storage::check_id(&s.session_id)?;
                 let p = self.sessions_dir().join(format!("{}.json", s.session_id));
-                fs::write(&p, serde_json::to_vec_pretty(&s)?)?;
+                profiler_storage::atomic_write(&p, serde_json::to_vec_pretty(&s)?)?;
             }
         }
 
@@ -1123,7 +1156,7 @@ pub fn compute_format_trends(
             format!(
                 "{} ({})",
                 item.app_version,
-                &item.git_commit[..item.git_commit.len().min(7)]
+                item.git_commit.chars().take(7).collect::<String>()
             )
         } else {
             format!("{} ({})", item.scene, item.original_filename)
@@ -1232,7 +1265,7 @@ pub fn compute_historical_trends(
     for s in sessions {
         let mut pt = TrendPoint {
             label: if !s.git_commit.is_empty() {
-                format!("{} ({})", s.app_version, &s.git_commit[..s.git_commit.len().min(7)])
+                format!("{} ({})", s.app_version, s.git_commit.chars().take(7).collect::<String>())
             } else {
                 format!("{} [{}]", s.scene, s.session_id)
             },
@@ -1601,11 +1634,8 @@ pub fn evaluate_budget_gate(
                 if let Some(bm) = base_snap {
                     let delta_b = m.committed_bytes as i64 - bm.committed_bytes as i64;
                     let delta_mb = delta_b as f64 / (1024.0 * 1024.0);
-                    let delta_pct = if bm.committed_bytes > 0 {
-                        (delta_b as f64 / bm.committed_bytes as f64) * 100.0
-                    } else {
-                        0.0
-                    };
+                    let delta_pct = (bm.committed_bytes > 0)
+                        .then(|| delta_b as f64 / bm.committed_bytes as f64 * 100.0);
                     if let Some(lim_mb) = budget.max_committed_growth_mb {
                         let ok = delta_mb <= lim_mb;
                         if !ok {
@@ -1623,9 +1653,9 @@ pub fn evaluate_budget_gate(
                     if let Some(lim_pct) = budget.max_committed_growth_pct {
                         checks.push(GateCheckRow {
                             rule_name: "snap.delta_committed_pct".to_string(),
-                            actual: format!("{delta_pct:+.2}%"),
+                            actual: delta_pct.map(|p| format!("{p:+.2}%")).unwrap_or_else(|| "N/A (zero baseline)".into()),
                             threshold: format!("<= +{lim_pct:.2}%"),
-                            passed: delta_pct <= lim_pct,
+                            passed: delta_pct.is_some_and(|p| p <= lim_pct),
                         });
                     }
                 }
@@ -1776,7 +1806,10 @@ pub fn evaluate_budget_gate(
 
     let total_checks = checks.len();
     let failed_checks = checks.iter().filter(|c| !c.passed).count();
-    let passed = failed_checks == 0;
+    if checks.is_empty() {
+        blame_notes.push("No applicable budget checks for this input".into());
+    }
+    let passed = total_checks > 0 && failed_checks == 0;
 
     GateEvaluationReport {
         target_name: target_label.to_string(),

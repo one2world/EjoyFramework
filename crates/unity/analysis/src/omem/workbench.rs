@@ -36,7 +36,7 @@ fn included(e: &ObjectMemoryEntry) -> bool {
     e.kind != ObjectEntryKind::GcRootReference || e.byte_size() != 0
 }
 fn class(e: &ObjectMemoryEntry) -> &str {
-    if !e.class_name.is_empty() { &e.class_name } else if e.kind == ObjectEntryKind::RuntimeSummary { "RuntimeSummary" } else { "Object" }
+    e.display_class()
 }
 fn object_label(e: &ObjectMemoryEntry) -> String {
     if e.name.is_empty() { class(e).to_owned() } else { e.name.clone() }

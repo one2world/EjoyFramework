@@ -124,6 +124,16 @@ pub struct ObjectMemoryEntry {
 }
 
 impl ObjectMemoryEntry {
+    pub(crate) fn display_class(&self) -> &str {
+        if !self.class_name.is_empty() {
+            &self.class_name
+        } else if self.kind == ObjectEntryKind::RuntimeSummary {
+            "RuntimeSummary"
+        } else {
+            "Object"
+        }
+    }
+
     pub fn byte_size(&self) -> u64 {
         self.memory_size.max(0) as u64
     }

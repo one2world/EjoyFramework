@@ -521,6 +521,7 @@ public:
     }
 
     bool IsOpen() const noexcept { return file_.IsOpen(); }
+    void RecordDrop() noexcept { ++dropped_; }
     uint64_t DroppedEvents() const noexcept { return dropped_; }
 
     bool EmitRecord(uint8_t tag, uint8_t subkind, const void* payload1, uint16_t len1,
@@ -660,6 +661,7 @@ struct TrackerCoreState {
         LiveSlot displaced{};
         bool had_displaced = false;
         if (!live.Upsert(entry, &displaced, &had_displaced)) {
+            stream.RecordDrop();
             return;
         }
 

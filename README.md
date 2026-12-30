@@ -7,7 +7,7 @@
 3. **🔬 Memory Snapshot (`.snap` v8–v19)**：字节级兼容 Unity Memory Profiler `1.1.12` 至 Unity 6 (`6000.6`) 全 102 个章节；构建 Native + Managed 统一对象图与快速支配树（Retained Size），支持 2D Squarified 支配树热力图、OQL 结构化分页查询、C# 托管字段 `dumpobj` 检视、Eclipse MAT 多实例合并最短 GC 根路径、6 类内存浪费审计（重复字符串、稀疏集合、空数组、`Read/Write` 双份资产、Leaked Shells）、64-bit 虚拟地址驻留映射，以及 `.snap` 全量对比与 `A → B → A'` 泄漏交集定位。
 4. **🔗 Asset Lifetime Tracker (`.alt` 资源生命周期因果追踪)**：配套轻量无对象强引用的 Unity C# 接入 SDK（[sdk/unity/AssetLifetimeTracker](file:///Users/longyonggang/Documents/GitHub/unity-profiler/sdk/unity/AssetLifetimeTracker/README.md)，以接入方满足同步加载为前提），严格分离五类边语义（`Lease` / `Retention` / `Reference` / `CatalogDependency` / `MemoryBinding`）与三类内存口径，支持任意 `asOfSeq` 时间游标回放、不可变首次加载因溯源、六层“为何未卸载”诊断、`Reach(G,R) \ Reach(G-E',R)` 唯一分配去重释放模拟，以及分段精确积分的预加载提前驻留成本（`MiB·s`）。
 
-此外，工程在 `crates/platforms/{ios,android,third_party}` 预留了标准扩展槽位，便于后续无缝接入 iOS 原生（Instruments / MallocStackLogging）、Android 原生（Perfetto / Simpleperf）与第三方性能数据方案。详细分层说明见 [ARCHITECTURE.md](file:///Users/longyonggang/Documents/GitHub/unity-profiler/ARCHITECTURE.md)。
+Web 导航另有 iOS 和 Android 两个 [Malloc Stack Log 工作台](docs/native-memory-call-tree.md)，以及 [Android Simpleperf、Android System Trace 和 Apple Time Profiler](docs/platform-cpu-web.md) 三个平台 CPU 入口。
 
 ---
 
@@ -85,7 +85,7 @@ cargo build --release
 ### 4. 两级存储归档、远程推送、趋势与 CI 回归门禁
 ```bash
 # 归档采集包或推送至团队 Web 服务
-./target/release/unity-profiler ingest captures/live.snap --scene MainLobby --app-version 1.2.0 --pin
+./target/release/unity-profiler ingest captures/live.snap --scene MainLobby --version 1.2.0 --baseline
 ./target/release/unity-profiler push http://127.0.0.1:8080 captures/live.raw --scene BossFight
 
 # 查看跨版本历史趋势与自动退化归因，执行 CI 性能预算门禁（输出 PR Markdown）
@@ -93,7 +93,7 @@ cargo build --release
 ./target/release/unity-profiler gate captures/live.snap --baseline baseline.snap --markdown
 
 # 按保留天数清理旧版大体积原始包（永久保留 Tier-1 轻量摘要与 Pinned 基线）
-./target/release/unity-profiler prune --data-dir .unity-profiler --keep-days 14
+./target/release/unity-profiler sessions --data-dir .unity-profiler --prune-older-than-days 14
 ```
 
 ### 5. Asset Lifetime Tracker (`.alt` 资源生命周期因果追踪与释放模拟)

@@ -221,6 +221,10 @@ fn adb_send_request(stream: &mut TcpStream, cmd: &str) -> Result<()> {
     let header = format!("{:04x}{cmd}", cmd.len());
     stream.write_all(header.as_bytes())?;
     stream.flush()?;
+    adb_status(stream,cmd)
+}
+
+fn adb_status(stream: &mut impl Read,cmd:&str) -> Result<()> {
     let mut status = [0u8; 4];
     stream.read_exact(&mut status)?;
     if &status == b"OKAY" {
@@ -248,6 +252,10 @@ fn adb_send_request(stream: &mut TcpStream, cmd: &str) -> Result<()> {
 fn adb_host_command(cmd: &str) -> Result<String> {
     let mut sock = open_adb_daemon_socket(false)?;
     adb_send_request(&mut sock, cmd)?;
+    if cmd.contains(":forward:") || cmd.contains(":killforward:") {
+        adb_status(&mut sock,cmd)?;
+        return Ok(String::new());
+    }
     let mut len_hex = [0u8; 4];
     if sock.read_exact(&mut len_hex).is_err() {
         return Ok(String::new());
@@ -289,8 +297,9 @@ fn adb_discover_unity_sockets_for_device(serial: &str) -> Vec<String> {
                     && line.contains('/')
                 {
                     for token in line.split_whitespace() {
-                        if let Some((pkg, _act)) = token.split_once('/') {
-                            if pkg.contains('.') && !pkg.starts_with('{') {
+                        if let Some((pkg, act)) = token.split_once('/') {
+                            // A foreground launcher alone is not evidence of a Unity player.
+                            if act.contains("UnityPlayer") && pkg.contains('.') && !pkg.starts_with('{') {
                                 sockets.push(format!("Unity-{pkg}"));
                             }
                         }
@@ -302,6 +311,23 @@ fn adb_discover_unity_sockets_for_device(serial: &str) -> Vec<String> {
     sockets.sort();
     sockets.dedup();
     sockets
+}
+
+/// Recheck only the selected device using the same evidence as USB discovery.
+/// Never start ADB or substitute another device or Player during this check.
+pub fn verify_android_player(serial: &str, socket: &str) -> Result<()> {
+    let devices = adb_host_command("host:devices-l").context("无法核实 ADB 在线设备")?;
+    anyhow::ensure!(
+        parse_adb_devices_output(&devices).iter().any(|(id, _)| id == serial),
+        "所选 Android 设备已离线或未授权，请刷新设备"
+    );
+    let package = socket.strip_prefix("Unity-").unwrap_or(socket);
+    let expected = format!("Unity-{package}");
+    anyhow::ensure!(
+        adb_discover_unity_sockets_for_device(serial).contains(&expected),
+        "所选设备未发现匹配的 Unity Player，请刷新并重新选择目标"
+    );
+    Ok(())
 }
 
 /// Opens a direct cross-platform ADB stream (`127.0.0.1:5037` -> `host:transport` -> `localabstract:Unity-<pkg>`)
@@ -347,15 +373,7 @@ pub fn adb_connect_unity_player(
     };
 
     let mut stream = open_adb_daemon_socket(false)?;
-    let transport_cmd = if chosen_serial.is_empty() {
-        "host:transport-any".to_string()
-    } else {
-        format!("host:transport:{chosen_serial}")
-    };
-    adb_send_request(&mut stream, &transport_cmd)?;
-    adb_send_request(&mut stream, &format!("localabstract:{abstract_name}"))
-        .with_context(|| format!("Failed to open Android abstract socket @{abstract_name}"))?;
-
+    select_android_socket(&mut stream, &chosen_serial, &abstract_name)?;
     stream.set_read_timeout(Some(read_timeout))?;
     stream.set_write_timeout(Some(Duration::from_secs(15)))?;
     let _ = stream.set_nodelay(true);
@@ -616,7 +634,7 @@ pub fn usbmuxd_connect(
     let wanted = udid.filter(|s| !s.is_empty());
     let chosen = usb_devices
         .into_iter()
-        .find(|d| wanted.is_none_or(|u| d.serial == u))
+        .find(|d| wanted.is_none_or(|u| d.serial.eq_ignore_ascii_case(u)))
         .ok_or_else(|| UsbmuxConnectError::DeviceNotFound {
             wanted: wanted.unwrap_or_default().to_string(),
         })?;
@@ -642,7 +660,11 @@ pub fn usbmuxd_connect(
         .and_then(|s| s.parse::<i32>().ok())
         .unwrap_or(-1);
     if num != 0 {
+        // usbmuxd-proto.h: BADDEV = 2, CONNREFUSED = 3.
         if num == 2 {
+            return Err(UsbmuxConnectError::DeviceNotFound { wanted: chosen.serial.clone() });
+        }
+        if num == 3 {
             return Err(UsbmuxConnectError::PortRefused {
                 serial: chosen.serial.clone(),
                 device_id: chosen.device_id,
@@ -767,7 +789,7 @@ pub fn setup_ios_iproxy_tunnel(
     }
     cmd.arg(format!("{port}:{remote_port}"))
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
 
     let mut child = cmd
         .spawn()
@@ -787,4 +809,53 @@ pub fn setup_ios_iproxy_tunnel(
         adb_cleanup: None,
         iproxy_child: Some(child),
     })
+}
+
+fn select_android_socket(mut stream: &mut TcpStream, chosen_serial: &str, abstract_name: &str) -> Result<()> {
+    let transport_cmd = if chosen_serial.is_empty() {
+        "host:transport-any".to_string()
+    } else {
+        format!("host:transport:{chosen_serial}")
+    };
+    adb_send_request(&mut stream, &transport_cmd)?;
+    adb_send_request(&mut stream, &format!("localabstract:{abstract_name}"))
+        .with_context(|| format!("Failed to open Android abstract socket @{abstract_name}"))?;
+
+    Ok(())
+}
+
+#[test]
+fn missing_android_target_never_opens_another_socket() {
+    use std::net::TcpListener;
+    for fail_at in [0, 1] {
+        let adb = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = adb.local_addr().unwrap();
+        let check = std::thread::spawn(move || {
+            let (mut sock, _) = adb.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            for (i, expected) in ["host:transport:selected","localabstract:Unity-com.example.game"].iter().enumerate() {
+                let mut message = vec![0; 4 + expected.len()];
+                sock.read_exact(&mut message).unwrap();
+                assert_eq!(message, format!("{:04x}{expected}", expected.len()).as_bytes());
+                if i == fail_at {
+                    sock.write_all(b"FAIL0004gone").unwrap();
+                    let mut next=[0;1];
+                    assert_eq!(sock.read(&mut next).unwrap(),0);
+                    break;
+                }
+                sock.write_all(b"OKAY").unwrap();
+            }
+        });
+        let mut stream=TcpStream::connect(addr).unwrap();
+        assert!(select_android_socket(&mut stream, "selected", "Unity-com.example.game").is_err());
+        drop(stream);
+        check.join().unwrap();
+    }
+}
+
+#[test]
+fn adb_forward_status_requires_explicit_success() {
+    assert!(adb_status(&mut &b"OKAY"[..],"forward").is_ok());
+    assert!(adb_status(&mut &b"FAIL0004gone"[..],"forward").is_err());
+    assert!(adb_status(&mut &b""[..],"forward").is_err());
 }

@@ -378,8 +378,8 @@ impl LineSession {
         let before = &self.buf[..self.cursor];
         let trimmed_len = before.trim_end_matches(char::is_whitespace).len();
         let word_start = self.buf[..trimmed_len]
-            .rfind(char::is_whitespace)
-            .map(|i| i + 1)
+            .rmatch_indices(char::is_whitespace).next()
+            .map(|(i, space)| i + space.len())
             .unwrap_or(0);
         self.buf.drain(word_start..self.cursor);
         self.cursor = word_start;
@@ -778,5 +778,17 @@ mod tests {
         session.handle_key(key(KeyCode::Esc), &completer, &[]);
         assert!(session.menu.is_none());
         assert_eq!(session.buf, "s");
+    }
+}
+
+#[test]
+fn ctrl_w_preserves_unicode_boundary() {
+    for prefix in ["甲　","甲\u{a0}","a "] {
+        let mut line = LineSession::new();
+        line.buf = format!("{prefix}乙");
+        line.cursor = line.buf.len();
+        line.delete_prev_word();
+        assert_eq!(line.buf,prefix);
+        assert_eq!(line.cursor,prefix.len());
     }
 }

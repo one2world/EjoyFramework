@@ -95,7 +95,7 @@ pub fn query_overview(
     let active_holding_edges: Vec<&EdgeIntervalRecord> = st
         .edges
         .values()
-        .filter(|e| e.is_active_at(st.as_of_seq) && e.semantic.is_holding_edge())
+        .filter(|e| st.active_hold(e))
         .collect();
 
     let owners_with_leases: FxHashSet<Id64> = active_holding_edges
@@ -235,6 +235,12 @@ pub fn query_overview(
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 struct NodeKey(GraphNodeKind, Id64);
 
+fn active_binding(st:&LedgerState, e:&EdgeIntervalRecord) -> bool {
+    e.semantic==EdgeSemantic::MemoryBinding && e.source_kind==GraphNodeKind::Asset
+        && e.target_kind==GraphNodeKind::Allocation && e.is_active_at(st.as_of_seq)
+        && st.allocations.get(&e.target_id).is_some_and(|a| a.is_live())
+}
+
 fn build_active_holding_graph(
     st: &LedgerState,
     excluded_owners: &FxHashSet<Id64>,
@@ -247,7 +253,7 @@ fn build_active_holding_graph(
     let mut rev: FxHashMap<NodeKey, Vec<(NodeKey, EdgeIntervalRecord)>> = FxHashMap::default();
 
     for e in st.edges.values() {
-        if !e.is_active_at(st.as_of_seq) || !e.semantic.is_holding_edge() {
+        if !st.active_hold(e) {
             continue;
         }
         if excluded_edges.contains(&e.edge_id) {
@@ -379,20 +385,14 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
     let (roots, paths) =
         find_reaching_roots_and_paths(st, GraphNodeKind::Asset, obj.runtime_id, &empty, &empty);
 
-    // Check bound live allocations even if object is already destroyed! (Layer 5)
-    let live_allocs: Vec<&AllocationRecord> = st
-        .edges
-        .values()
-        .filter(|e| {
-            e.semantic == EdgeSemantic::MemoryBinding
-                && e.source_id == obj.runtime_id
-                && e.target_kind == GraphNodeKind::Allocation
-        })
-        .filter_map(|e| st.allocations.get(&e.target_id))
-        .filter(|a| a.is_live())
-        .collect();
-
     if !obj.is_alive() {
+        let mut bound = FxHashSet::default();
+        let mut shared = FxHashSet::default();
+        for e in st.edges.values().filter(|e| active_binding(st,e)) {
+            if e.source_id == obj.runtime_id { bound.insert(e.target_id); }
+            else if st.objects.get(&e.source_id).is_some_and(|o| o.is_alive()) { shared.insert(e.target_id); }
+        }
+        let live_allocs: Vec<_> = bound.difference(&shared).filter_map(|id| st.allocations.get(id)).collect();
         if !live_allocs.is_empty() {
             let bytes: u64 = live_allocs.iter().map(|a| a.bytes).sum();
             return WhyNotUnloadedVerdict {
@@ -427,7 +427,7 @@ pub fn explain_why_not_unloaded(st: &LedgerState, obj: &AssetObjectRecord) -> Wh
         .edges
         .values()
         .filter(|e| {
-            e.is_active_at(st.as_of_seq)
+            st.active_hold(e)
                 && e.target_kind == GraphNodeKind::Asset
                 && e.target_id == obj.runtime_id
                 && e.semantic == EdgeSemantic::Lease
@@ -722,11 +722,7 @@ pub fn query_asset_detail(
             && e.target_id == runtime_id
             && e.semantic.is_holding_edge()
         {
-            let src_alive = match e.source_kind {
-                GraphNodeKind::Asset => st.objects.get(&e.source_id).map_or(false, |a| a.is_alive()),
-                _ => true,
-            };
-            if obj.is_alive() && src_alive && e.state == HoldState::Active && e.is_active_at(st.as_of_seq) {
+            if st.active_hold(e) {
                 current_incoming_holds.push(e.clone());
             }
             historical_holds.push(e.clone());
@@ -922,7 +918,8 @@ pub fn simulate_release(
     let mut estimated_reclaimable_allocations = Vec::new();
     let mut estimated_reclaimable_bytes = 0u64;
     for (aid, bound_rids) in &alloc_bound_live_assets {
-        if !bound_rids.is_empty() && bound_rids.iter().all(|rid| lost_ids.contains(rid)) {
+        if !bound_rids.is_empty() && bound_rids.iter().all(|rid| lost_ids.contains(rid)
+            && !st.objects[rid].bundle_id.and_then(|id| st.bundles.get(&id)).is_some_and(|b| b.unloaded_with_false)) {
             if let Some(al) = st.allocations.get(aid) {
                 if al.is_live() {
                     estimated_reclaimable_bytes =
@@ -934,6 +931,16 @@ pub fn simulate_release(
     }
 
     // Also identify assets that were held by `drop_owner_ids` before, yet STILL remain reachable in `reach_after`!
+    // A removed edge can affect descendants even if another path keeps them alive.
+    let (forward,_) = build_active_holding_graph(&st,&empty_o,&empty_e);
+    let mut queue: VecDeque<_> = st.edges.values().filter(|e| drop_e.contains(&e.edge_id) && st.active_hold(e))
+        .map(|e| NodeKey(e.target_kind,e.target_id)).collect();
+    let mut affected = FxHashSet::default();
+    while let Some(key) = queue.pop_front() {
+        if affected.insert(key) {
+            if let Some(next)=forward.get(&key) { queue.extend(next.iter().map(|(k,_)| *k)); }
+        }
+    }
     let mut still_blocked_assets = Vec::new();
     for r in &all_rows {
         if reach_after.contains(&r.runtime_id) {
@@ -944,7 +951,7 @@ pub fn simulate_release(
                 &empty_o,
                 &empty_e,
             );
-            if roots_before.iter().any(|o| drop_o.contains(&o.owner_id)) {
+            if affected.contains(&NodeKey(GraphNodeKind::Asset,r.runtime_id)) || roots_before.iter().any(|o| drop_o.contains(&o.owner_id)) {
                 let (roots_after, _) = find_reaching_roots_and_paths(
                     &st,
                     GraphNodeKind::Asset,
@@ -1202,15 +1209,9 @@ pub fn analyze_preloads(
         .map(|o| o.runtime_id)
         .collect();
 
-    let preload_owner_ids: FxHashSet<Id64> = final_st
-        .requests
-        .values()
-        .filter(|r| r.intent == RequestIntent::Preload)
-        .map(|r| r.owner_id)
-        .collect();
-
+    let mut byte_seconds = FxHashMap::<Id64, f64>::default();
+    let mut peak = FxHashMap::<Id64, u64>::default();
     // Piecewise exact integration across event timestamps `[t_i, t_{i+1})`!
-    let mut exclusive_ms_accum: FxHashMap<Id64, f64> = FxHashMap::default();
     let mut first_demand_ms_map: FxHashMap<Id64, f64> = FxHashMap::default();
 
     let mut sim = session.baseline.clone();
@@ -1230,32 +1231,76 @@ pub fn analyze_preloads(
         };
         let dt_ms = (next_ms - ev.monotonic_ms).max(0.0);
 
-        // Check active root owners for each preloaded asset at `ev.seq`
-        let empty = FxHashSet::default();
+        // Traverse each intent once per interval. A request on the edge takes precedence
+        // over the historical role of its owner.
+        let (forward,_) = build_active_holding_graph(&sim,&FxHashSet::default(),&FxHashSet::default());
+        let mut queue = VecDeque::new();
+        let mut delivered = FxHashMap::default();
+        for r in sim.requests.values() {
+            if let Some(rid) = r.delivered_runtime_id {
+                let current = delivered.entry((r.owner_id, rid)).or_insert(r);
+                if r.begin_seq > current.begin_seq {
+                    *current = r;
+                }
+                if r.intent == RequestIntent::Demand {
+                    first_demand_ms_map.entry(rid).or_insert(ev.monotonic_ms);
+                }
+            }
+        }
+        for (key,children) in &forward {
+            if !matches!(key.0,GraphNodeKind::Owner|GraphNodeKind::UnknownRoot) { continue; }
+            for (next,e) in children {
+                let request = e.request_id.and_then(|id|sim.requests.get(&id));
+                let intent = request.or_else(|| delivered.get(&(key.1, next.1)).copied()).map(|r|r.intent);
+                let preload = intent == Some(RequestIntent::Preload);
+                let flag = if key.0==GraphNodeKind::UnknownRoot {4u8} else if preload {1} else {2};
+                queue.push_back((*next,flag));
+            }
+        }
+        let mut flags=FxHashMap::<NodeKey,u8>::default();
+        while let Some((key,flag))=queue.pop_front() {
+            let mask=flags.entry(key).or_default();
+            if *mask & flag != 0 { continue; }
+            *mask |= flag;
+            if let Some(children)=forward.get(&key) {
+                queue.extend(children.iter().map(|(next,_)| (*next,flag)));
+            }
+        }
+        let mut exclusive=FxHashSet::default();
         for &rid in &preload_rids {
-            let Some(obj) = sim.objects.get(&rid) else {
-                continue;
-            };
-            if obj.ready_seq.is_none() || !obj.is_alive() {
-                continue;
+            let Some(obj)=sim.objects.get(&rid) else {continue};
+            if obj.ready_seq.is_none() || !obj.is_alive() {continue;}
+            let flag=flags.get(&NodeKey(GraphNodeKind::Asset,rid)).copied().unwrap_or_default();
+            if flag & 2 != 0 { first_demand_ms_map.entry(rid).or_insert(ev.monotonic_ms); }
+            if flag==1 {
+                exclusive.insert(rid);
             }
-            let (roots, _) =
-                find_reaching_roots_and_paths(&sim, GraphNodeKind::Asset, rid, &empty, &empty);
-            if roots.is_empty() {
-                continue;
+        }
+        let mut bindings=FxHashMap::<Id64,FxHashSet<Id64>>::default();
+        let mut measured=FxHashSet::default();
+        for e in sim.edges.values().filter(|e|e.semantic==EdgeSemantic::MemoryBinding) {
+            measured.insert(e.source_id);
+            if active_binding(&sim,e) && sim.objects.get(&e.source_id).is_some_and(|o|o.is_alive()) {
+                bindings.entry(e.target_id).or_default().insert(e.source_id);
             }
-            let has_non_preload_demand = roots.iter().any(|r| {
-                !r.is_unknown_root && !preload_owner_ids.contains(&r.owner_id)
-            });
-            if has_non_preload_demand && !first_demand_ms_map.contains_key(&rid) {
-                first_demand_ms_map.insert(rid, ev.monotonic_ms);
+        }
+        let mut amounts=FxHashMap::<Id64,u64>::default();
+        for (aid,owners) in bindings {
+            if !owners.is_subset(&exclusive) {continue;}
+            let bytes=sim.allocations[&aid].bytes;
+            let mut owners:Vec<_>=owners.into_iter().collect();
+            owners.sort_by_key(|id|id.0);
+            let count=owners.len() as u64;
+            for (i,rid) in owners.into_iter().enumerate() {
+                *amounts.entry(rid).or_default() += bytes/count + u64::from((i as u64)<bytes%count);
             }
-            let exclusively_preload = roots
-                .iter()
-                .all(|r| !r.is_unknown_root && preload_owner_ids.contains(&r.owner_id));
-            if exclusively_preload && dt_ms > 0.0 {
-                *exclusive_ms_accum.entry(rid).or_insert(0.0) += dt_ms;
-            }
+        }
+        for rid in exclusive {
+            let bytes=if measured.contains(&rid) { amounts.get(&rid).copied().unwrap_or(0) }
+                else {sim.objects[&rid].total_estimated_bytes()};
+            *byte_seconds.entry(rid).or_default() += bytes as f64 * dt_ms / 1000.0;
+            let max=peak.entry(rid).or_default();
+            *max=(*max).max(bytes);
         }
     }
 
@@ -1275,18 +1320,8 @@ pub fn analyze_preloads(
         let first_demand = first_demand_ms_map.get(&rid).copied();
         let lead_time_ms = first_demand.map(|d| (d - ready_ms).max(0.0));
 
-        // Unique allocation bytes bound to this asset (falling back to estimated bytes if no explicit alloc event)
-        let alloc_bytes: u64 = final_st
-            .edges
-            .values()
-            .filter(|e| e.semantic == EdgeSemantic::MemoryBinding && e.source_id == rid)
-            .filter_map(|e| final_st.allocations.get(&e.target_id))
-            .map(|a| a.bytes)
-            .max()
-            .unwrap_or_else(|| obj.total_estimated_bytes());
-
-        let excl_sec = exclusive_ms_accum.get(&rid).copied().unwrap_or(0.0) / 1000.0;
-        let mib_s = (alloc_bytes as f64 / (1024.0 * 1024.0)) * excl_sec;
+        let alloc_bytes = peak.get(&rid).copied().unwrap_or(0);
+        let mib_s = byte_seconds.get(&rid).copied().unwrap_or(0.0) / (1024.0 * 1024.0);
         total_mib_s += mib_s;
 
         let claim_status = if first_demand.is_some() {

@@ -825,7 +825,7 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
     let ptr_sz = snap.raw.vm_info.pointer_size.max(4) as usize;
 
     // 1. Duplicate System.String literals & Empty T[] arrays & Sparse List/Dictionary/HashSet
-    let mut str_groups: FxHashMap<String, (usize, usize, u64, usize, u64)> = FxHashMap::default();
+    let mut str_groups: FxHashMap<&[u8], (usize, usize, u64, usize, u64)> = FxHashMap::default();
     let mut empty_arr_groups: FxHashMap<String, (usize, u64, usize)> = FxHashMap::default();
     let mut sparse_collections: Vec<SparseCollectionEntry> = Vec::new();
 
@@ -836,10 +836,10 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
         let nid = snap.graph.managed_to_node[m.index];
 
         // Duplicate strings
-        if let Some(ref s_val) = m.string_preview {
+        if let Some(s_val) = m.string_bytes(&snap.raw) {
             if !s_val.is_empty() && m.size >= 24 {
-                let entry = str_groups.entry(s_val.clone()).or_insert((
-                    s_val.chars().count(),
+                let entry = str_groups.entry(s_val).or_insert((
+                    s_val.len() / 2,
                     0,
                     m.size,
                     nid,
@@ -936,11 +936,9 @@ pub fn audit_memory_waste(snap: &AnalyzedSnapshot, top_n: usize) -> MemoryWasteR
             if wasted < 128 {
                 return None;
             }
-            let preview = if val.chars().count() > 80 {
-                format!("{}...", val.chars().take(80).collect::<String>())
-            } else {
-                val
-            };
+            let units = val.chunks_exact(2).take(80).map(|p| u16::from_le_bytes([p[0],p[1]])).collect::<Vec<_>>();
+            let mut preview = String::from_utf16_lossy(&units).replace('\n', "\\n");
+            if char_len > 80 { preview.push_str("..."); }
             Some(DuplicateStringGroup {
                 value_preview: preview,
                 char_length: char_len,
@@ -1346,7 +1344,7 @@ pub fn build_virtual_memory_map(snap: &AnalyzedSnapshot) -> VirtualMemoryMapRepo
             if nr.first_allocation_index >= 0 && nr.num_allocations > 0 {
                 let start = nr.first_allocation_index as usize;
                 let end = (start + nr.num_allocations as usize).min(snap.raw.native_allocations.len());
-                for a in &snap.raw.native_allocations[start..end] {
+                for a in snap.raw.native_allocations.get(start..end).unwrap_or_default() {
                     used = used.saturating_add(a.full_size());
                 }
             }
@@ -1537,13 +1535,7 @@ pub fn build_object_memory_deep_report(
             ObjectEntryKind::NativeSubsystemAllocation | ObjectEntryKind::RuntimeSummary => 4,
         };
 
-        let cname = if !e.class_name.is_empty() {
-            e.class_name.clone()
-        } else if e.kind == ObjectEntryKind::RuntimeSummary {
-            "RuntimeSummary".to_string()
-        } else {
-            "Object".to_string()
-        };
+        let cname = e.display_class().to_owned();
         buckets[root_idx].entry(cname).or_default().push(e.index);
 
         // Orphan native-only asset check (in-degree == 0)

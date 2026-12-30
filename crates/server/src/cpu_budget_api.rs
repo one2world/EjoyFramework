@@ -39,7 +39,7 @@ fn assemble<'a>(
     let parsed_identity = selected.map(|(session,_,_)| unity_analysis::cpu::budget::raw_device_identity(session));
     let identity: Option<&RawDeviceIdentity> = parsed_identity.as_ref().or_else(|| raw.cpu_budget.as_ref().map(|r| &r.identity));
     let mut device = resolve_device(project, &record.platform, &record.artifact_id, identity);
-    if device.captured_at_utc.is_none() { device.captured_at_utc = raw.captured_at_utc; }
+    device.captured_at_utc = raw.captured_at_utc.or(device.captured_at_utc);
     let (frame_count, mut metrics, series, accounting) = if let Some((session, start, end)) = selected {
         let frames: Vec<_> = session.frames.iter().filter(|f| start.is_none_or(|a| f.frame_index >= a)
             && end.is_none_or(|b| f.frame_index <= b)).collect();

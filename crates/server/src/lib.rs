@@ -1,6 +1,10 @@
+mod platform_cpu_api;
 mod cpu_budget_api;
 mod cpu_compare_api;
 mod omem_workbench_api;
+mod snap_references;
+mod snap_allocations;
+mod snap_budget;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -49,9 +53,12 @@ use profiler_transport::{
     UsbPlatform,
 };
 
+mod memgraph;
+mod memgraph_capture;
+mod operations;
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const STYLES_CSS: &str = include_str!("../assets/styles.css");
-const APP_JS: &str = include_str!("../assets/app.js");
+const APP_JS: &str = concat!(include_str!("../assets/platform_cpu.js"), "\n", include_str!("../assets/memgraph.js"), "\n", include_str!("../assets/lifetime.js"), "\n", include_str!("../assets/app.js"));
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -118,6 +125,9 @@ impl LruCacheState {
 }
 
 struct SharedAppState {
+    listener_addr: SocketAddr,
+    live_jobs: Mutex<HashMap<String, std::sync::Weak<LiveJob>>>,
+    operations: Arc<Mutex<operations::Registry>>,
     repo: UmpRepository,
     auto_scan_dir: Option<PathBuf>,
     cache: Mutex<LruCacheState>,
@@ -128,16 +138,24 @@ struct SharedAppState {
 impl SharedAppState {
     fn load_lifetime_session(&self, session_id: &str) -> Result<Arc<LoadedLifetimeSession>> {
         let store_guard = self.lifetime_store.lock().unwrap();
-        let loaded = store_guard.load_session(session_id)?;
-        drop(store_guard);
-        let rev = loaded.manifest.data_revision;
-        let mut c = self.lifetime_cache.lock().unwrap();
-        if let Some((cached_rev, arc_s)) = c.get(session_id) {
-            if *cached_rev == rev {
-                return Ok(Arc::clone(arc_s));
-            }
+        let rev = store_guard.revision(session_id)?;
+        if let Some((_, cached)) = self.lifetime_cache.lock().unwrap().get(session_id)
+            .filter(|(cached_rev, _)| *cached_rev == rev) {
+            return Ok(Arc::clone(cached));
         }
-        let arc = Arc::new(loaded);
+        let read = store_guard.prepare_read(session_id)?;
+        drop(store_guard);
+        let arc = Arc::new(read()?);
+        let store = self.lifetime_store.lock().unwrap();
+        if store.revision(session_id)? != rev {
+            // Appended chunks leave the frozen prefix valid. Reimports may have
+            // replaced chunks, so only publish a consistent snapshot.
+            return Ok(Arc::new(store.load_session(session_id)?));
+        }
+        let mut c = self.lifetime_cache.lock().unwrap();
+        if c.len() >= 8 {
+            if let Some(old) = c.keys().next().cloned() { c.remove(&old); }
+        }
         c.insert(session_id.to_string(), (rev, Arc::clone(&arc)));
         Ok(arc)
     }
@@ -223,6 +241,9 @@ pub fn start_server_background(config: ServerConfig) -> Result<RunningServerHand
         }
     }
     let state = Arc::new(SharedAppState {
+        listener_addr:local_addr,
+        live_jobs: Default::default(),
+        operations: Default::default(),
         repo,
         auto_scan_dir: config.auto_scan_dir,
         cache: Mutex::new(LruCacheState::new(config.max_cached_artifacts)),
@@ -242,10 +263,7 @@ pub fn start_server_background(config: ServerConfig) -> Result<RunningServerHand
                     let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(180)));
-                    let st = Arc::clone(&state);
-                    thread::spawn(move || {
-                        let _ = handle_connection(stream, st);
-                    });
+                    spawn_connection(stream, Arc::clone(&state));
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(15));
@@ -290,6 +308,9 @@ pub fn run_server_blocking(config: ServerConfig) -> Result<()> {
         }
     }
     let state = Arc::new(SharedAppState {
+        listener_addr:local_addr,
+        live_jobs: Default::default(),
+        operations: Default::default(),
         repo,
         auto_scan_dir: config.auto_scan_dir,
         cache: Mutex::new(LruCacheState::new(config.max_cached_artifacts)),
@@ -301,10 +322,7 @@ pub fn run_server_blocking(config: ServerConfig) -> Result<()> {
         if let Ok(stream) = incoming {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
-            let st = Arc::clone(&state);
-            thread::spawn(move || {
-                let _ = handle_connection(stream, st);
-            });
+            spawn_connection(stream, Arc::clone(&state));
         }
     }
     Ok(())
@@ -468,9 +486,28 @@ fn parse_query_map(qs: &str) -> HashMap<String, String> {
     map
 }
 
+fn validate_request_source(headers: &HashMap<String,String>, local: SocketAddr, path: &str) -> Result<()> {
+    let host = headers.get("host").context("Missing Host")?;
+    let local_name = if local.port() == 80 { "localhost".to_owned() } else { format!("localhost:{}",local.port()) };
+    anyhow::ensure!(host == &local.to_string() || (local.port()==80 && host == &local.ip().to_string())
+        || (local.ip().is_loopback() && host.eq_ignore_ascii_case(&local_name)), "Unexpected Host");
+    if let Some(origin) = headers.get("origin") {
+        anyhow::ensure!(origin == &format!("http://{host}"), "Unexpected Origin");
+    }
+    if let Some(site) = headers.get("sec-fetch-site") {
+        anyhow::ensure!(matches!(site.as_str(),"same-origin"|"none"), "Cross-site request denied");
+    }
+    // Explicit LAN listeners can still accept SDK heartbeats, batches and CLI uploads.
+    if path.starts_with("/api/capture/") || path.starts_with("/api/memgraph/capture/") || path == "/api/devices" {
+        anyhow::ensure!(local.ip().is_loopback(),"Device operations require a loopback connection");
+    }
+    Ok(())
+}
+
 fn read_one_request(reader: &mut BufReader<TcpStream>) -> Result<Option<HttpRequest>> {
     let mut req_line = String::new();
-    let n = reader.read_line(&mut req_line)?;
+    let n = reader.by_ref().take(8193).read_line(&mut req_line)?;
+    anyhow::ensure!(n <= 8192 && (n == 0 || req_line.ends_with('\n')), "Invalid request line");
     if n == 0 {
         return Ok(None);
     }
@@ -488,28 +525,32 @@ fn read_one_request(reader: &mut BufReader<TcpStream>) -> Result<Option<HttpRequ
     };
 
     let mut headers = HashMap::new();
+    let mut remaining = 64 * 1024;
     loop {
         let mut line = String::new();
-        let read_b = reader.read_line(&mut line)?;
-        if read_b == 0 || line == "\r\n" || line == "\n" {
-            break;
+        let n = reader.by_ref().take(remaining + 1).read_line(&mut line)? as u64;
+        anyhow::ensure!(n <= remaining && line.ends_with('\n'), "Invalid header size");
+        remaining -= n;
+        if line == "\r\n" || line == "\n" { break; }
+        let (k,v) = line.split_once(':').context("Malformed header")?;
+        anyhow::ensure!(k.trim() == k && !k.is_empty() && headers.len() < 128, "Invalid header");
+        let key = k.to_ascii_lowercase();
+        if matches!(key.as_str(),"host"|"content-length"|"origin"|"sec-fetch-site") {
+            anyhow::ensure!(!headers.contains_key(&key),"Duplicate header");
         }
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
-        }
+        headers.insert(key, v.trim().to_owned());
     }
-
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if content_len > 2 * 1024 * 1024 * 1024 {
-        bail!("Payload exceeds 2 GiB safety limit");
-    }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body)?;
-    }
+    validate_request_source(&headers, reader.get_ref().local_addr()?, &raw_path)?;
+    anyhow::ensure!(!headers.contains_key("transfer-encoding"), "Unsupported transfer encoding");
+    let content_len = headers.get("content-length").map(|v| v.parse::<u64>()).transpose()?.unwrap_or(0);
+    let limit = match raw_path.as_str() {
+        "/api/platform-cpu/import" | "/api/ingest" | "/api/lifetime/import" | "/api/memgraph/import" | "/api/memgraph/capture/android/import" => 2 * 1024 * 1024 * 1024u64,
+        _ => 16 * 1024 * 1024,
+    };
+    anyhow::ensure!(content_len <= limit, "Request body too large");
+    let mut body = Vec::new();
+    reader.by_ref().take(content_len).read_to_end(&mut body)?;
+    anyhow::ensure!(body.len() as u64 == content_len,"Incomplete request body");
 
     Ok(Some(HttpRequest {
         method,
@@ -537,7 +578,7 @@ fn write_http_response(
     };
     let conn_hdr = if keep_alive { "keep-alive" } else { "close" };
     let head = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Profiler-Filename\r\nCache-Control: no-store, no-cache, must-revalidate, max-age=0\r\nPragma: no-cache\r\nConnection: {conn_hdr}\r\n\r\n",
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store, no-cache, must-revalidate, max-age=0\r\nPragma: no-cache\r\nConnection: {conn_hdr}\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -546,13 +587,37 @@ fn write_http_response(
     Ok(())
 }
 
+fn spawn_connection(stream: TcpStream, state: Arc<SharedAppState>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) { ACTIVE.fetch_sub(1, Ordering::Relaxed); }
+    }
+    if ACTIVE.fetch_add(1, Ordering::Relaxed) >= 64 {
+        ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
+    let slot = Slot;
+    let _ = thread::Builder::new().spawn(move || {
+        let _slot = slot;
+        let _ = handle_connection(stream, state);
+    });
+}
+
 fn handle_connection(stream: TcpStream, state: Arc<SharedAppState>) -> Result<()> {
     let mut write_stream = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
 
     loop {
-        let Some(req) = read_one_request(&mut reader)? else {
-            break;
+        let req = match read_one_request(&mut reader) {
+            Ok(Some(req)) => req,
+            Ok(None) => break,
+            Err(err) => {
+                write_http_response(&mut write_stream, 400, "application/json",
+                    &serde_json::to_vec(&json!({"error":err.to_string()}))?, false)?;
+                break;
+            }
         };
         let want_close = req
             .headers
@@ -674,8 +739,30 @@ struct ArtifactGateEvalReq {
     budget: Option<PerformanceBudget>,
 }
 
+#[derive(Default)]
+struct LiveJob {
+    stoppable: AtomicBool,
+    stop: Arc<AtomicBool>,
+    progress: Mutex<(usize, Option<usize>)>,
+}
+impl LiveJob {
+    fn register(state: &SharedAppState, key: Option<String>) -> Result<Arc<Self>> {
+        let job = Arc::new(Self::default());
+        if let Some(key) = key {
+            anyhow::ensure!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()), "无效作业标识");
+            let mut jobs = state.live_jobs.lock().unwrap();
+            // Never recycle an external stop token within this server lifetime.
+            anyhow::ensure!(!jobs.contains_key(&key), "作业标识已使用，请重新发起");
+            jobs.insert(key, Arc::downgrade(&job));
+        }
+        Ok(job)
+    }
+}
+
 #[derive(Deserialize)]
 struct LiveRawCaptureReq {
+    timeout_secs: Option<u64>,
+    job: Option<String>,
     endpoint: String,
     frames: Option<usize>,
     duration_secs: Option<u64>,
@@ -692,6 +779,8 @@ struct LiveRawCaptureReq {
 
 #[derive(Deserialize)]
 struct LiveOmemCaptureReq {
+    timeout_secs: Option<u64>,
+    job: Option<String>,
     endpoint: String,
     #[serde(default = "default_true")]
     include_references: bool,
@@ -704,9 +793,12 @@ struct LiveOmemCaptureReq {
 
 #[derive(Deserialize)]
 struct LiveSnapCaptureReq {
+    timeout_secs: Option<u64>,
+    job: Option<String>,
     endpoint: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     force_gc: bool,
+    capture_flags: Option<u32>,
     scene: Option<String>,
     project: Option<String>,
     app_version: Option<String>,
@@ -716,6 +808,7 @@ struct LiveSnapCaptureReq {
 
 #[derive(Deserialize)]
 struct LifetimeStartRpcReq {
+    registration: Option<String>,
     process_id: String,
     command_id: String,
     session_id: String,
@@ -725,6 +818,7 @@ struct LifetimeStartRpcReq {
 
 #[derive(Deserialize)]
 struct LifetimeStopRpcReq {
+    registration: Option<String>,
     process_id: String,
     command_id: String,
     session_id: String,
@@ -738,6 +832,7 @@ struct LifetimeMarkerReq {
 
 #[derive(Deserialize)]
 struct LifetimeIngestBatchReq {
+    captured_at_utc: Option<chrono::DateTime<chrono::Utc>>,
     session_id: String,
     #[serde(default)]
     mark_complete: bool,
@@ -758,45 +853,26 @@ fn default_true() -> bool {
     true
 }
 
-fn parse_endpoint_spec(spec: &str) -> Result<TargetEndpoint> {
-    let s = spec.trim();
-    if s.is_empty() || s.eq_ignore_ascii_case("usb") || s.eq_ignore_ascii_case("usb:auto") {
-        return Ok(TargetEndpoint::UsbAuto { serial: None });
-    }
-    if let Some(rest) = s.strip_prefix("usb:") {
-        return Ok(TargetEndpoint::UsbAuto {
-            serial: (!rest.is_empty()).then(|| rest.to_string()),
-        });
-    }
-    if s.eq_ignore_ascii_case("ios") {
-        return Ok(TargetEndpoint::IosUsb {
-            udid: None,
-            remote_port: None,
-        });
-    }
-    if let Some(rest) = s.strip_prefix("ios:") {
-        return Ok(TargetEndpoint::IosUsb {
-            udid: (!rest.is_empty()).then(|| rest.to_string()),
-            remote_port: None,
-        });
-    }
-    if let Some(rest) = s.strip_prefix("android:") {
-        let mut parts = rest.splitn(2, ':');
-        let serial = parts.next().unwrap_or("");
-        let pkg = parts.next().unwrap_or("");
-        return Ok(TargetEndpoint::AndroidUsb {
-            serial: (!serial.is_empty()).then(|| serial.to_string()),
-            package_or_socket: (!pkg.is_empty()).then(|| pkg.to_string()),
-        });
-    }
-    let tcp_str = s.strip_prefix("tcp:").unwrap_or(s);
-    let addr: SocketAddr = tcp_str
-        .parse()
-        .with_context(|| format!("Invalid device endpoint '{s}' (expected 'usb', 'ios:<udid>', 'android:<serial>:<pkg>', or '<ip>:<port>')"))?;
-    Ok(TargetEndpoint::Tcp(addr))
+use profiler_transport::preflight::{omem_blocks, omem_key, omem_guard, parse_endpoint_spec, preflight};
+
+fn capture_timeout(value: Option<u64>, default: u64) -> Result<Duration> {
+    let seconds = value.unwrap_or(default);
+    anyhow::ensure!((1..=900).contains(&seconds), "读取超时需在 1 至 900 秒之间");
+    Ok(Duration::from_secs(seconds))
 }
 
 fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static str, Vec<u8>)> {
+    if req.path.starts_with("/api/platform-cpu/") {
+        return platform_cpu_api::serve(req, state);
+    }
+    if req.method=="GET" && req.path=="/api/capture/operations" {
+        anyhow::ensure!(state.listener_addr.ip().is_loopback() && req.headers.get("sec-fetch-site").is_some_and(|v|v=="same-origin"),"仅允许本机同源查询");
+        return json_ok(&state.operation_list());
+    }
+    if req.path.starts_with("/api/memgraph/capture/") {
+        return memgraph_capture::serve(req, &state.repo.root_dir, state, state.listener_addr);
+    }
+    if req.path.starts_with("/api/memgraph/") { return memgraph::serve(req, &state.repo.root_dir); }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
             Ok(("text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec()))
@@ -910,6 +986,9 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(650)
                 .clamp(150, 4000);
+            let rules = omem_blocks(&state.repo.root_dir);
+            let config_error = rules.as_ref().err().map(|e| format!("OMEM 配置不可用 · {e}"));
+            let blocks = rules.unwrap_or_default();
             let usb_targets = discover_usb_unity_targets();
             let lan_players =
                 discover_unity_players(Duration::from_millis(timeout_ms), &[]).unwrap_or_default();
@@ -925,6 +1004,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 targets.push(json!({
                     "endpoint": spec,
                     "transport": "USB",
+                    "omem_block": config_error.as_deref().or_else(||blocks.get(&omem_key(&spec)).map(String::as_str).or_else(|| parse_endpoint_spec(&spec).ok().as_ref().and_then(omem_guard))),
                     "platform": u.platform.label(),
                     "label": format!("[USB] {} ({}) · {}", u.device_model, u.device_serial, u.package_or_socket),
                     "device_model": u.device_model,
@@ -935,6 +1015,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 targets.push(json!({
                     "endpoint": spec,
                     "transport": "LAN",
+                    "omem_block": config_error.as_deref().or_else(|| blocks.get(&omem_key(&spec)).map(String::as_str)),
                     "platform": p.id,
                     "label": format!("[LAN] {} ({}:{}){}", p.id, p.ip, p.profiler_port, p.package_name.as_deref().map(|k| format!(" · {k}")).unwrap_or_default()),
                     "device_model": p.id,
@@ -947,22 +1028,53 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
             }))
         }
 
+        ("GET", "/api/capture/progress") | ("POST", "/api/capture/stop") => {
+            let key = req.query.get("job").context("缺少作业标识")?;
+            let job = state.live_jobs.lock().unwrap().get(key).and_then(std::sync::Weak::upgrade);
+            let Some(job) = job else { return json_ok(&json!({"running":false})); };
+            if req.method == "POST" {
+                let host = req.headers.get("host").context("缺少 Host")?;
+                anyhow::ensure!(req.headers.get("origin")==Some(&format!("http://{host}")), "需要同源请求");
+                anyhow::ensure!(job.stoppable.load(Ordering::Acquire), "该任务不支持停止并保存或已结束采集");
+                job.stop.store(true, Ordering::Relaxed);
+            }
+            let (bytes, count) = *job.progress.lock().unwrap();
+            json_ok(&json!({"running":true, "bytes":bytes, "count":count, "stopping":job.stop.load(Ordering::Relaxed)}))
+        }
         ("POST", "/api/capture/raw") => {
             let body: LiveRawCaptureReq = serde_json::from_slice(&req.body)?;
             let endpoint = parse_endpoint_spec(&body.endpoint)?;
+            let lease = state.unity_lease(&endpoint, "CPU Profiler", body.job.as_deref())?;
+            let run=body.job.clone().unwrap_or_else(memgraph_capture::job_id);
+            let job = LiveJob::register(state, body.job)?;
+            job.stoppable.store(true,Ordering::Release);
+            let frames = body.frames.unwrap_or(120);
+            let seconds = body.duration_secs.unwrap_or(10);
+            anyhow::ensure!(frames <= 5000 && (1..=120).contains(&seconds), "录制帧数或时长越界");
             let opts = ProfilerCaptureOptions {
-                max_frames: body.frames.unwrap_or(120).clamp(5, 5000),
-                duration: Duration::from_secs(body.duration_secs.unwrap_or(10).clamp(1, 120)),
+                read_timeout: capture_timeout(body.timeout_secs, 20)?,
+                stop: Some(job.stop.clone()),
+                max_frames: frames,
+                duration: Duration::from_secs(seconds),
                 deep_profiler: body.deep,
                 memory_record_mode: u32::from(body.alloc_stacks),
                 ..Default::default()
             };
-            let captured_at = chrono::Utc::now();
-            let (desc, bytes) = capture_profiler_from_endpoint(&endpoint, &opts, |_, _, _| {})?;
-            let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+            preflight(&endpoint, None)?;
+            // First callback follows a successful request on the connected player.
+            let mut capture_start = None;
+            let (desc, bytes) = capture_profiler_from_endpoint(&endpoint, &opts, |b,n,_| {
+                if capture_start.is_none(){lease.phase("采集中");}
+                capture_start.get_or_insert_with(chrono::Utc::now);
+                *job.progress.lock().unwrap() = (b, Some(n));
+            })?;
+            job.stoppable.store(false,Ordering::Release);
+            lease.phase("解析与入库");
+            let captured_at = capture_start.context("Missing Unity capture start")?;
+            let ts = captured_at.format("%Y%m%dT%H%M%S%3fZ");
             let fname = format!("live_cpu_{ts}.raw");
             let meta = IngestMetaInput {
-                session_id: Some(format!("raw_{ts}")),
+                session_id: Some(format!("raw_{ts}_{run}")),
                 project: body.project.filter(|s| !s.is_empty()),
                 app_version: body.app_version.filter(|s| !s.is_empty()),
                 scene: body
@@ -985,16 +1097,29 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         ("POST", "/api/capture/omem") => {
             let body: LiveOmemCaptureReq = serde_json::from_slice(&req.body)?;
             let endpoint = parse_endpoint_spec(&body.endpoint)?;
+            let lease = state.unity_lease(&endpoint, "Object Memory", body.job.as_deref())?;
+            let run=body.job.clone().unwrap_or_else(memgraph_capture::job_id);
+            let job = LiveJob::register(state, body.job)?;
             let opts = ObjectMemoryCaptureOptions {
+                timeout: capture_timeout(body.timeout_secs, 90)?,
                 include_object_references: body.include_references,
                 ..Default::default()
             };
-            let captured_at = chrono::Utc::now();
-            let (desc, bytes) = capture_object_memory_from_endpoint(&endpoint, &opts, |_, _| {})?;
-            let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+            preflight(&endpoint, Some(&state.repo.root_dir))?;
+            // First callback follows a successful request on the connected player.
+            let mut capture_start = None;
+            *job.progress.lock().unwrap() = (0, Some(0));
+            let (desc, bytes) = capture_object_memory_from_endpoint(&endpoint, &opts, |b,_| {
+                if capture_start.is_none(){lease.phase("采集中");}
+                capture_start.get_or_insert_with(chrono::Utc::now);
+                *job.progress.lock().unwrap() = (b, None);
+            })?;
+            lease.phase("解析与入库");
+            let captured_at = capture_start.context("Missing Unity capture start")?;
+            let ts = captured_at.format("%Y%m%dT%H%M%S%3fZ");
             let fname = format!("live_sample_{ts}.omem");
             let meta = IngestMetaInput {
-                session_id: Some(format!("omem_{ts}")),
+                session_id: Some(format!("omem_{ts}_{run}")),
                 project: body.project.filter(|s| !s.is_empty()),
                 app_version: body.app_version.filter(|s| !s.is_empty()),
                 scene: body
@@ -1022,15 +1147,39 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         ("POST", "/api/capture/snap") => {
             let body: LiveSnapCaptureReq = serde_json::from_slice(&req.body)?;
             let endpoint = parse_endpoint_spec(&body.endpoint)?;
+            let lease = state.unity_lease(&endpoint, "Memory Snapshot", body.job.as_deref())?;
+            let run=body.job.clone().unwrap_or_else(memgraph_capture::job_id);
+            let job = LiveJob::register(state, body.job)?;
+            anyhow::ensure!(!body.force_gc, "当前快照协议不支持强制 GC");
+            let flags = body.capture_flags.unwrap_or(31);
+            anyhow::ensure!(matches!(flags, 3 | 7 | 15 | 31), "无效快照范围");
             let opts = CaptureOptions {
-                force_gc_collect: body.force_gc,
+                capture_flags: unity_snap_format::CaptureFlags::from_bits(flags).context("无效快照标志")?,
+                timeout: capture_timeout(body.timeout_secs, 120)?,
+                force_gc_collect: false,
                 ..Default::default()
             };
-            let (desc, bytes) = capture_snapshot_from_endpoint(&endpoint, &opts, |_, _, _| {})?;
-            let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+            preflight(&endpoint, None)?;
+            // First callback follows a successful request on the connected player.
+            let mut capture_start = None;
+            let (desc, bytes) = capture_snapshot_from_endpoint(&endpoint, &opts, |b,n,_| {
+                if capture_start.is_none(){lease.phase("采集中");}
+                capture_start.get_or_insert_with(chrono::Utc::now);
+                *job.progress.lock().unwrap() = (b, n);
+            })?;
+            lease.phase("解析与入库");
+            let requested_at = capture_start.context("Missing Unity capture start")?;
+            // Match the snapshot clock used by the archive even when the host clock differs.
+            let bytes: std::sync::Arc<[u8]> = bytes.into();
+            let captured_at = unity_snap_format::SnapshotReader::from_bytes(bytes.clone())?
+                .read_single_i64(unity_snap_format::EntryType::Metadata_RecordDate)?
+                .and_then(unity_snap_format::dotnet_ticks_to_utc)
+                .unwrap_or(requested_at);
+            let ts = captured_at.format("%Y%m%dT%H%M%S%3fZ");
             let fname = format!("live_heap_{ts}.snap");
             let meta = IngestMetaInput {
-                session_id: Some(format!("snap_{ts}")),
+                session_id: Some(format!("snap_{ts}_{run}")),
+                captured_at_utc: Some(captured_at),
                 project: body.project.filter(|s| !s.is_empty()),
                 app_version: body.app_version.filter(|s| !s.is_empty()),
                 scene: body
@@ -1328,6 +1477,27 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         }
 
         // ---------------- Phase ① `.snap` Deep Endpoints ----------------
+        ("GET", "/api/snap/budget") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            json_ok(&snap_budget::report(state, id)?)
+        }
+        ("GET", "/api/snap/allocations") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let snap = state.load_snap(id)?;
+            let (_, path) = state.repo.resolve_artifact_blob(id)?;
+            let reader = unity_snap_format::SnapshotReader::open(path)?;
+            json_ok(&snap_allocations::report(&snap.raw, &reader)?)
+        }
+        ("GET", "/api/snap/dominators") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let snap = state.load_snap(id)?;
+            json_ok(&snap_references::dominators(&snap)?)
+        }
+        ("GET", "/api/snap/references") => {
+            let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
+            let snap = state.load_snap(id)?;
+            json_ok(&snap_references::build(&snap)?)
+        }
         ("GET", "/api/snap/overview") => {
             let id = req.query.get("id").ok_or_else(|| anyhow!("Missing ?id="))?;
             let snap = state.load_snap(id)?;
@@ -1639,7 +1809,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 let _ = store.auto_import_loose_archives(sd);
             }
             let sessions = store.list_sessions()?;
-            let mut agents: Vec<_> = store.agents.values().cloned().collect();
+            let mut agents: Vec<_> = store.agents.values().filter(|a| a.online()).cloned().collect();
             agents.sort_by(|a, b| b.last_heartbeat_utc.cmp(&a.last_heartbeat_utc));
             json_ok(&json!({
                 "sessions": sessions,
@@ -1651,7 +1821,8 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
             let agent_in: ConnectedLifetimeAgent = serde_json::from_slice(&req.body)?;
             let mut store = state.lifetime_store.lock().unwrap();
             let pid = agent_in.process_id.clone();
-            let updated = store.register_or_heartbeat(agent_in);
+            let mut updated = store.register_or_heartbeat(agent_in);
+            updated.pending_commands.clear();
             let pending = store.take_pending_commands(&pid);
             json_ok(&json!({
                 "agent": updated,
@@ -1662,6 +1833,11 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         ("POST", "/api/lifetime/start") => {
             let body: LifetimeStartRpcReq = serde_json::from_slice(&req.body)?;
             let mut store = state.lifetime_store.lock().unwrap();
+            if let Some(expected)=body.registration.as_deref(){
+                anyhow::ensure!(store.agents.get(&body.process_id).is_some_and(|a|a.online()&&a.registration==expected),
+                    "SDK 进程已更换或离线，请刷新进程列表");
+            }
+            state.check_sdk_start(&store,&body.process_id)?;
             let resp = store.request_start_trace(
                 &body.process_id,
                 &body.command_id,
@@ -1674,6 +1850,10 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         ("POST", "/api/lifetime/stop") => {
             let body: LifetimeStopRpcReq = serde_json::from_slice(&req.body)?;
             let mut store = state.lifetime_store.lock().unwrap();
+            if let Some(expected)=body.registration.as_deref(){
+                anyhow::ensure!(store.agents.get(&body.process_id).is_some_and(|a|a.online()&&a.registration==expected),
+                    "SDK 进程已更换或离线，请刷新进程列表");
+            }
             let resp =
                 store.request_stop_trace(&body.process_id, &body.command_id, &body.session_id)?;
             state.lifetime_cache.lock().unwrap().remove(&body.session_id);
@@ -1691,7 +1871,7 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
         ("POST", "/api/lifetime/ingest-batch") => {
             let body: LifetimeIngestBatchReq = serde_json::from_slice(&req.body)?;
             let mut store = state.lifetime_store.lock().unwrap();
-            let m = store.ingest_event_batch(&body.session_id, body.events, body.mark_complete)?;
+            let m = store.ingest_timed_batch(&body.session_id, body.events, body.mark_complete, body.captured_at_utc)?;
             state.lifetime_cache.lock().unwrap().remove(&body.session_id);
             json_ok(&m)
         }
@@ -1711,7 +1891,8 @@ fn route_request(req: &HttpRequest, state: &SharedAppState) -> Result<(&'static 
                 bail!("Empty .alt.json import body");
             }
             let mut store = state.lifetime_store.lock().unwrap();
-            let m = store.import_portable_archive_bytes(&req.body)?;
+            let captured = req.query.get("captured_at_utc").map(|v| v.parse::<chrono::DateTime<chrono::Utc>>()).transpose()?;
+            let m = store.import_named_archive(&req.body, req.query.get("filename").map(String::as_str), captured)?;
             state.lifetime_cache.lock().unwrap().remove(&m.session_id);
             json_ok(&m)
         }
@@ -1974,4 +2155,62 @@ mod tests {
         srv.stop();
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+}
+
+#[test]
+fn capture_requires_explicit_endpoint() {
+    for ambiguous in ["","usb","usb:auto","usb:serial","android:","android::Unity-app","android:one","android:one:Unity-","ios","ios:"] {
+        assert!(parse_endpoint_spec(ambiguous).is_err(), "{ambiguous}");
+    }
+    assert!(matches!(parse_endpoint_spec("android:one:Unity-com.example.game").unwrap(),
+        TargetEndpoint::AndroidUsb { serial:Some(id),package_or_socket:Some(pkg) }
+            if id=="one" && pkg=="Unity-com.example.game"));
+}
+
+#[cfg(test)]
+fn operation_fixture(dir: &std::path::Path) -> SharedAppState {
+    SharedAppState {
+        listener_addr:"127.0.0.1:8000".parse().unwrap(),
+        live_jobs: Default::default(), operations: Default::default(),
+        repo: UmpRepository::open_or_init(dir).unwrap(),auto_scan_dir:None,
+        cache:Mutex::new(LruCacheState::new(1)),
+        lifetime_store:Mutex::new(LifetimeTraceStore::open_or_init(dir).unwrap()),
+        lifetime_cache: Default::default(),
+    }
+}
+
+#[test]
+fn request_source_and_device_identity() {
+    let local = "127.0.0.1:8111".parse().unwrap();
+    let mut h = HashMap::from([("host".to_owned(),"localhost:8111".to_owned())]);
+    assert!(validate_request_source(&h,local,"/api/devices").is_ok());
+    h.insert("origin".into(),"https://example.org".into());
+    assert!(validate_request_source(&h,local,"/api/ingest").is_err());
+    assert_eq!(omem_key("ios:ABC"), omem_key("ios:abc"));
+    assert_eq!(omem_key("tcp:127.0.0.1:55"), omem_key("127.0.0.1:55"));
+}
+
+#[test]
+fn blocked_omem_never_connects_and_releases_target() -> Result<()> {
+    let dir=std::env::temp_dir().join(format!("up-guard-{}",std::process::id()));
+    let state=operation_fixture(&dir);
+    let listener=std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let addr=listener.local_addr()?;
+    std::fs::write(dir.join("omem-blocked-targets.json"),
+        json!({format!("tcp:{addr}"):"fixture", "ios:AbC-123":"offline test"}).to_string())?;
+    for (endpoint,reason) in [(addr.to_string(),"fixture"),("ios:abc-123".into(),"offline test"),
+        ("android:simulated:Unity-com.EjoyGame.EjoyMoba.sysfirst".into(),"SysFirst")] {
+        let request=HttpRequest{method:"POST".into(),path:"/api/capture/omem".into(),
+            query:Default::default(), headers:Default::default(),body:json!({"endpoint":endpoint}).to_string().into_bytes()};
+        assert!(route_request(&request,&state).unwrap_err().to_string().contains(reason));
+        assert_eq!(state.operation_list()["active"], json!([]));
+    }
+    assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
+    std::fs::write(dir.join("omem-blocked-targets.json"),"{")?;
+    let target=TargetEndpoint::Tcp(addr);
+    assert!(preflight(&target,Some(&dir)).is_err());
+    preflight(&target,None)?;
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }

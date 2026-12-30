@@ -400,7 +400,7 @@ impl EdgeIntervalRecord {
     pub fn is_active_at(&self, seq: u64) -> bool {
         self.valid_from_seq <= seq
             && self.valid_to_seq.map_or(true, |end| seq < end)
-            && matches!(self.state, HoldState::Active | HoldState::Pending | HoldState::RevokedDangling)
+            && matches!(self.state, HoldState::Active | HoldState::Pending)
     }
 }
 
@@ -490,6 +490,9 @@ pub enum TraceEventPayload {
         succeeded: bool,
     },
     ObjectBorn {
+        /// Complete load-time call stack in root-to-leaf order, when actually captured.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        load_stack: Vec<String>,
         runtime_id: Id64,
         content_id: Id64,
         asset_key: String,
@@ -611,6 +614,10 @@ pub struct TraceEvent {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionManifest {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub original_filename: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub captured_at_utc: Option<DateTime<Utc>>,
     pub session_id: String,
     pub process_id: String,
     pub project: String,

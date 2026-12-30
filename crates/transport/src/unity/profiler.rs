@@ -20,6 +20,9 @@ const PD3U_BLOCK_FOOTER_SIG: u32 = 0xB10C_F007;
 pub struct ProfilerCaptureOptions {
     /// Stop once at least this many complete frames have been captured (`0` = rely on `duration` only).
     pub max_frames: usize,
+    /// Cooperatively finish at the next complete frame block.
+    #[serde(skip)]
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Maximum wall-clock capture duration before gracefully disabling the remote profiler.
     pub duration: Duration,
     /// Enable Unity Deep Profiler (`kProfilerSetDeepProfilerMode`, instruments all C# method calls).
@@ -36,6 +39,7 @@ impl Default for ProfilerCaptureOptions {
     fn default() -> Self {
         Self {
             max_frames: 120,
+            stop: None,
             duration: Duration::from_secs(10),
             deep_profiler: false,
             memory_record_mode: 0,
@@ -66,6 +70,8 @@ struct LivePd3uScanner {
     block_cursor: usize,
     seen_frames: HashSet<u32>,
     valid_blocks: usize,
+    main_boundary: Option<(u32, u64)>,
+    main_advanced: bool,
 }
 
 impl LivePd3uScanner {
@@ -77,6 +83,8 @@ impl LivePd3uScanner {
             block_cursor: 0,
             seen_frames: HashSet::new(),
             valid_blocks: 0,
+            main_boundary: None,
+            main_advanced: false,
         }
     }
 
@@ -291,6 +299,13 @@ impl LivePd3uScanner {
                 let fidx = self.read_u32(&payload[2..6]);
                 if fidx != u32::MAX {
                     self.seen_frames.insert(fidx);
+                    if thread_id == self.read_u64(&buf[28..36]) {
+                        let ticks = self.read_u64(&payload[6..14]);
+                        if let Some((prev, time)) = self.main_boundary {
+                            self.main_advanced |= fidx > prev && ticks > time;
+                        }
+                        self.main_boundary = Some((fidx, ticks));
+                    }
                 }
             }
 
@@ -304,6 +319,37 @@ impl LivePd3uScanner {
     }
 }
 
+/// A connected player can still be inside InitializeEngineNoGraphics.
+/// Only accept advancing main-thread frame boundaries from complete PD3U
+/// blocks. PlayerInfo, global metadata and worker frames aren't sufficient.
+pub(super) fn wait_for_main_loop<S: Read + Write>(
+    conn: &mut UnityGeneralConnection<S>,
+    deadline: Instant,
+) -> Result<()> {
+    let data = string_to_unity_guid(UNITY_GUID_PROFILER_DATA).unwrap();
+    let stale = string_to_unity_guid(crate::UNITY_GUID_OBJECT_MEMORY_DATA).unwrap();
+    let mut scanner = LivePd3uScanner::new();
+    let mut raw = Vec::new();
+    while Instant::now() < deadline {
+        let (guid, packet) = conn.recv_in_session()?;
+        if guid == stale {
+            bail!("收到非本次请求的 Object Memory 数据");
+        }
+        if guid != data {
+            continue;
+        }
+        if raw.len() + packet.len() > 64 * 1024 * 1024 {
+            bail!("帧流已达 64 MiB，仍未确认主线程推进");
+        }
+        raw.extend_from_slice(&packet);
+        scanner.advance(&raw);
+        if scanner.main_advanced && Instant::now() < deadline {
+            return Ok(());
+        }
+    }
+    bail!("等待 Unity 主线程帧超时")
+}
+
 /// Captures a live Unity `PD3U` (`.raw`) CPU/Frame Profiler stream over an active `GeneralConnection`.
 pub fn capture_profiler_via_stream<S, F>(
     stream: S,
@@ -314,9 +360,13 @@ where
     S: Read + Write,
     F: FnMut(usize, usize, &str),
 {
+    anyhow::ensure!(!options.stop.as_ref().is_some_and(|s|s.load(std::sync::atomic::Ordering::Relaxed)),
+        "Capture stopped before starting");
     let mut conn = UnityGeneralConnection::new(stream);
     let data_guid = string_to_unity_guid(UNITY_GUID_PROFILER_DATA).unwrap();
 
+    let disconnect_guid = string_to_unity_guid(crate::connection::UNITY_GUID_DISCONNECT).unwrap();
+    let result = (|| -> Result<(Vec<u8>,usize)> {
     if options.deep_profiler {
         conn.send_u32(UNITY_GUID_PROFILER_SET_DEEP_PROFILER, 1)
             .context("Failed to send kProfilerSetDeepProfilerMode")?;
@@ -354,20 +404,27 @@ where
     let started = Instant::now();
 
     loop {
+        let stopped = options.stop.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        if stopped || started.elapsed() >= options.duration + Duration::from_secs(3) {
+            if scanner.valid_blocks == 0 { bail!("Capture stopped before a complete profiler block"); }
+            raw_pd3u.truncate(scanner.block_cursor);
+            break;
+        }
         let (guid, pkt) = match conn.recv_next() {
             Ok(frame) => frame,
-            Err(e) if !raw_pd3u.is_empty() && started.elapsed() >= options.duration => {
-                // Timeout reached after collecting frames
-                let _ = e;
+            Err(e) if scanner.valid_blocks > 0
+                && (started.elapsed() >= options.duration || options.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)))
+                && matches!(e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+                raw_pd3u.truncate(scanner.block_cursor);
                 break;
             }
             Err(e) => {
-                let _ = conn.send_u32(UNITY_GUID_PROFILER_ENABLE_CAPTURE, 0);
-                let _ = conn.disconnect();
                 return Err(e).context("Error receiving kProfilerDataMessage from Unity Player");
             }
         };
 
+        if guid == disconnect_guid { bail!("Unity Player disconnected during capture"); }
         if guid == data_guid && !pkt.is_empty() {
             raw_pd3u.extend_from_slice(&pkt);
             scanner.advance(&raw_pd3u);
@@ -380,7 +437,8 @@ where
 
             let reached_frames = options.max_frames > 0 && frame_cnt >= options.max_frames;
             let reached_time = started.elapsed() >= options.duration && frame_cnt >= 1;
-            if (reached_frames || reached_time)
+            let stop = options.stop.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+            if (reached_frames || reached_time || (stop && frame_cnt > 0))
                 && scanner.is_at_clean_block_boundary(raw_pd3u.len())
             {
                 break;
@@ -395,13 +453,21 @@ where
         }
     }
 
-    // Gracefully disable profiling on the remote Player and disconnect
+    Ok((raw_pd3u, scanner.seen_frames.len()))
+    })();
+
+    // Apply the same cleanup on failed setup, cancellation and receive errors.
     let _ = conn.send_u32(UNITY_GUID_PROFILER_ENABLE_CAPTURE, 0);
     if options.deep_profiler {
         let _ = conn.send_u32(UNITY_GUID_PROFILER_SET_DEEP_PROFILER, 0);
     }
+    if options.memory_record_mode > 0 {
+        let _ = conn.send_u32(UNITY_GUID_PROFILER_SET_MEMORY_RECORD_MODE, 0);
+    }
     let _ = conn.disconnect();
+    let (raw_pd3u, frame_count) = result?;
 
+    anyhow::ensure!(frame_count > 0, "No complete CPU frames captured");
     if raw_pd3u.len() < 36 {
         bail!(
             "Captured empty or truncated PD3U profiler stream ({} bytes)",
@@ -411,10 +477,41 @@ where
 
     on_progress(
         raw_pd3u.len(),
-        scanner.seen_frames.len(),
+        frame_count,
         "Completed Unity CPU Profiler capture and disabled remote overhead",
     );
     Ok(raw_pd3u)
+}
+
+// Poll inside Read so a short socket timeout cannot lose half of a message header.
+struct CaptureStream<'a, S> {
+    inner: S,
+    options: &'a ProfilerCaptureOptions,
+    started: Instant,
+}
+
+impl<S: Read> Read for CaptureStream<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        let wait = Instant::now();
+        loop {
+            if self.options.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+                || self.started.elapsed() >= self.options.duration + Duration::from_secs(3)
+            {
+                return Err(std::io::Error::new(TimedOut, "Profiler capture stopped"));
+            }
+            match self.inner.read(buf) {
+                Err(e) if matches!(e.kind(), TimedOut | WouldBlock)
+                    && wait.elapsed() < self.options.read_timeout => continue,
+                result => return result,
+            }
+        }
+    }
+}
+
+impl<S: Write> Write for CaptureStream<'_, S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.inner.write(buf) }
+    fn flush(&mut self) -> std::io::Result<()> { self.inner.flush() }
 }
 
 /// Connects to any `TargetEndpoint` (Wi-Fi TCP, Android ADB USB, iOS `iproxy` USB, or LAN multicast)
@@ -428,6 +525,13 @@ where
     F: FnMut(usize, usize, &str),
 {
     connect_to_unity_target(endpoint, options.read_timeout, |_addr, stream, _desc| {
+        use crate::connection::UnityTransportStream;
+        let poll = options.read_timeout.min(Duration::from_millis(250));
+        match &stream {
+            UnityTransportStream::Tcp(s) => s.set_read_timeout(Some(poll))?,
+            UnityTransportStream::Usbmux(s) => s.set_timeouts(poll, Duration::from_secs(15))?,
+        }
+        let stream = CaptureStream { inner: stream, options, started: Instant::now() };
         capture_profiler_via_stream(stream, options, &mut on_progress)
     })
 }
@@ -436,6 +540,53 @@ where
 mod tests {
     use super::*;
     use byteorder::{LittleEndian, WriteBytesExt};
+
+    #[test]
+    fn stalled_connection_can_stop_without_losing_partial_reads() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut writer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let reader = listener.accept().unwrap().0;
+        reader.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let opts = ProfilerCaptureOptions { stop: Some(stop.clone()), ..Default::default() };
+        let mut stream = CaptureStream { inner: reader, options: &opts, started: Instant::now() };
+        writer.write_all(&[1]).unwrap();
+        let peer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            writer.write_all(&[2]).unwrap();
+            std::thread::sleep(Duration::from_millis(80));
+            stop.store(true, Ordering::Relaxed);
+            writer
+        });
+        let mut buf = [0; 2];
+        stream.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, [1, 2]);
+        assert_eq!(stream.read(&mut buf).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        let _ = peer.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires local PD3U captures in OMEM_REPLAY_DIR"]
+    fn replay_main_loop_gate() {
+        let mut count = 0;
+        for entry in std::fs::read_dir(std::env::var_os("OMEM_REPLAY_DIR").unwrap()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "raw") { continue; }
+            let mut input = std::fs::File::open(&path).unwrap();
+            let mut buf = Vec::new();
+            let mut scanner = LivePd3uScanner::new();
+            while !scanner.main_advanced && buf.len() < 64 * 1024 * 1024 {
+                let n = Read::by_ref(&mut input).take(65536).read_to_end(&mut buf).unwrap();
+                if n == 0 { break; }
+                scanner.advance(&buf);
+            }
+            assert!(scanner.main_advanced, "no frame progression: {:?}", path);
+            eprintln!("{:?} ready after {} bytes", path.file_name(), buf.len());
+            count += 1;
+        }
+        assert!(count > 0);
+    }
 
     #[test]
     fn live_pd3u_scanner_counts_frame_info_after_metadata_in_session_block() {

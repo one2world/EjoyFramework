@@ -785,7 +785,8 @@ pub fn calculate_modules(
             // Same-start siblings/children: shallow samples are visited first. Actual
             // parent ID + nesting/time protect against a prior sibling at the same depth.
             let mut samples: Vec<_> = lane.samples.iter().collect();
-            samples.sort_by_key(|s| (s.start_ns, s.depth, std::cmp::Reverse(s.duration_ns)));
+            // An instantaneous sibling at the same tick cannot contain the next span.
+            samples.sort_by_key(|s| (s.start_ns, s.depth, s.duration_ns != 0));
             #[derive(Clone, Copy)]
             enum Owner { Module(usize), BudgetedWait(usize), None, Conflict, Wait, Pacing, Overhead }
             let mut stack = Vec::<(_, Owner)>::new();
@@ -816,8 +817,8 @@ pub fn calculate_modules(
                     || marker.is_some_and(|m| is_profiler_overhead_name(&m.name)) { Owner::Overhead }
                     else if matches!(inherited, Owner::Pacing)
                         || marker.is_some_and(|m| matches!(m.name.as_str(), "WaitForTargetFPS" | "Idle" | "Sleep")) { Owner::Pacing }
-                    else if waits.len() > 1 {
-                        for &i in &waits { ambiguous[i] = true; }
+                    else if !waits.is_empty() && matches.len() > 1 {
+                        for &i in &matches { ambiguous[i] = true; }
                         if let Owner::BudgetedWait(i) = inherited { ambiguous[i] = true; }
                         Owner::Conflict
                     } else if let Some(&i) = waits.first() { Owner::BudgetedWait(i) }
@@ -833,7 +834,7 @@ pub fn calculate_modules(
                         if let Owner::Module(i) = inherited { ambiguous[i] = true; }
                         Owner::Conflict
                     } else if let Some(i) = matches.first() {
-                        if matches!(inherited, Owner::Wait) { inherited } else { Owner::Module(*i) }
+                        Owner::Module(*i)
                     } else if matches!(inherited, Owner::BudgetedWait(_)) {
                         // A job executed inline while completing a fence is work,
                         // not wait. Only an explicit module can claim it.
@@ -1077,6 +1078,18 @@ mod tests {
         assert_eq!(m["gpu"].values.get(Statistic::Mean),Some(1.5));
         assert_eq!(m["unknown"].complete_frames,0);
         assert_eq!((acc.attributed_ms,acc.wait_ms,acc.unattributed_ms),(20.0,10.0,2.0));
+    }
+
+    #[test]
+    fn inline_work_without_wait_budget_and_simultaneous_siblings() {
+        let mut s = session(vec![frame(1,vec![
+            sample(1,None,0,0,16,6), sample(5,Some(1),1,1,6,2),
+            sample(4,Some(1),1,1,0,0), sample(2,Some(5),2,2,2,0)
+        ])]);
+        s.markers.insert(5,ProfilerMarker{id:5,name:"WaitForJobGroupID".into(),flags:0,category_id:0,metadata_descs:vec![]});
+        let c = config(r#"{"projects":{"Game":{"metrics":[{"id":"job","label":"Job","markers":[{"name":"B","thread":"main"}]}]}}}"#);
+        let (_, series, _) = calculate_modules(&s,&s.frames.iter().collect::<Vec<_>>(),c.projects.get("Game"),true);
+        assert_eq!(series[0].values[0].value,Some(2.0));
     }
 
     #[test]

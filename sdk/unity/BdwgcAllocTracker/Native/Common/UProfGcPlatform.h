@@ -27,6 +27,10 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <errno.h>
+#if defined(__arm64e__)
+#include <ptrauth.h>
+#endif
 
 #if defined(_WIN32) || defined(_WIN64)
   #ifndef WIN32_LEAN_AND_MEAN
@@ -160,7 +164,8 @@ inline uint64_t MonotonicMicros() noexcept {
     }();
     LARGE_INTEGER now;
     ::QueryPerformanceCounter(&now);
-    return static_cast<uint64_t>((now.QuadPart * 1000000ULL) / freq.QuadPart);
+    return static_cast<uint64_t>(now.QuadPart / freq.QuadPart) * 1000000ULL
+        + static_cast<uint64_t>(now.QuadPart % freq.QuadPart) * 1000000ULL / freq.QuadPart;
 #elif defined(__APPLE__)
     static mach_timebase_info_data_t tb = []() {
         mach_timebase_info_data_t info;
@@ -282,6 +287,7 @@ private:
         size_t rem = len;
         while (rem > 0) {
             ssize_t w = ::write(fd_, p, rem);
+            if (w < 0 && errno == EINTR) continue;
             if (w <= 0) return false;
             p += static_cast<size_t>(w);
             rem -= static_cast<size_t>(w);
@@ -409,9 +415,8 @@ inline uint16_t CaptureFastBacktrace(uint64_t* out_frames, uint16_t max_frames, 
         const uintptr_t* frame = reinterpret_cast<const uintptr_t*>(fp);
         const uintptr_t next_fp = frame[0];
         uintptr_t pc = frame[1];
-  #if defined(__aarch64__)
-        // Strip arm64e PAC (Pointer Authentication Code) high bits on modern iOS devices
-        pc &= 0x0000007FFFFFFFFFULL;
+  #if defined(__arm64e__)
+        pc = reinterpret_cast<uintptr_t>(ptrauth_strip(reinterpret_cast<void*>(pc), ptrauth_key_return_address));
   #endif
         if (pc < 0x1000u) break;
         if (skipped < skip) {

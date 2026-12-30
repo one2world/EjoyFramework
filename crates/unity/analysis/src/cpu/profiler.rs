@@ -399,6 +399,7 @@ struct PartialMetadata {
 struct ThreadParseState {
     thread_id: u64,
     current_frame_index: Option<u32>,
+    explicit_frame: bool,
     open_stack: Vec<OpenSample>,
     pending_meta: PendingMetadataContinuation,
 }
@@ -408,6 +409,7 @@ impl ThreadParseState {
         Self {
             thread_id,
             current_frame_index: None,
+            explicit_frame: false,
             open_stack: Vec::with_capacity(32),
             pending_meta: PendingMetadataContinuation::default(),
         }
@@ -850,7 +852,8 @@ impl CpuProfileSession {
                                     }
                                 }
                             }
-                            if frame_idx != u32::MAX {
+                            state.explicit_frame = frame_idx != u32::MAX;
+                            if state.explicit_frame {
                                 state.current_frame_index = Some(frame_idx);
                                 let f = frames_map.entry(frame_idx).or_insert_with(|| ProfilerFrame {
                                     frame_index: frame_idx,
@@ -1173,7 +1176,8 @@ fn handle_begin_or_point_sample<F>(
 where
     F: Fn(u64) -> Option<u32>,
 {
-    if state.current_frame_index.is_none() {
+    // Re-evaluate each top-level worker span, keeping nested samples with their parent.
+    if !state.explicit_frame && state.open_stack.is_empty() {
         state.current_frame_index = lookup_frame_by_ns(ts_ns);
     }
     if has_end {
@@ -2689,4 +2693,18 @@ mod tests_sample_metadata {
             m.slot == 1 && matches!(m.value, SampleMetadataValue::Int64(15))
         }));
     }
+}
+
+#[test]
+fn worker_points_follow_time_but_explicit_lanes_keep_their_frame() {
+    let mut state = ThreadParseState::new(7);
+    let mut frames = BTreeMap::new();
+    for ts in [1, 11, 21] {
+        handle_begin_or_point_sample(&mut state, &mut frames, &|ns| Some((ns/10) as u32), 1, ts, None, false);
+        record_gc_alloc(&mut state,&mut frames,8);
+    }
+    assert_eq!(frames.len(),3);
+    state.explicit_frame = true;
+    handle_begin_or_point_sample(&mut state, &mut frames, &|_| Some(3),1,31,None,false);
+    assert_eq!(frames[&2].threads[&7].samples.len(),2);
 }

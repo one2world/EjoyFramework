@@ -1,3 +1,4 @@
+mod platform_cpu;
 pub mod completer;
 pub mod editor;
 pub mod i18n;
@@ -83,6 +84,10 @@ enum ExportFormat {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Android Simpleperf offline event weights and call chains.
+    Simpleperf(platform_cpu::OfflineCpu),
+    /// Android Perfetto offline scheduling and thread states.
+    SystemTrace(platform_cpu::OfflineCpu),
     /// ★ Audit memory health score, rank actionable Unity optimizations by MB saved, and optionally export HTML report
     Advise {
         snapshot: PathBuf,
@@ -206,15 +211,19 @@ enum Commands {
         serial: Option<String>,
         #[arg(short, long)]
         output: PathBuf,
-        #[arg(long)]
+        /// Unsupported by the native snapshot request. Rejected before connecting.
+        #[arg(long, hide = true)]
         no_gc: bool,
         /// Immediately run `advise` & `summary` diagnostics after saving the `.snap` file
         #[arg(long)]
         analyze: bool,
     },
-    /// ★ Capture a live Unity `ObjectMemory` ("Take Sample" `.omem` v3) snapshot directly from a Unity真机
+    /// ★ Capture a live Unity `ObjectMemory` ("Take Sample" `.omem`) snapshot directly from a Unity真机
     #[command(visible_alias = "ocap")]
     ObjectCapture {
+        /// Workbench directory containing omem-blocked-targets.json
+        #[arg(long, default_value=".unity-profiler")]
+        data_dir: PathBuf,
         /// Target `<ip>:<port>` over Wi-Fi/TCP (omit when using `--usb`, `--android`, or `--ios`)
         addr: Option<SocketAddr>,
         /// Auto-discover USB-connected Android/iOS Unity Development Player and tunnel automatically
@@ -336,7 +345,7 @@ enum Commands {
         #[arg(long)]
         sandwich: Option<String>,
         /// Include aggregated Main Thread hierarchical Call Tree
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["frames", "thread", "category", "parent", "exclude", "inverted", "sandwich"])]
         calltree: bool,
         /// Export a standalone HTML5 CPU Profiler & Frame Histogram report
         #[arg(long)]
@@ -610,6 +619,8 @@ fn main() -> Result<()> {
     let lang = cli.lang.unwrap_or_else(Lang::detect_default);
 
     match cli.command {
+        Some(Commands::Simpleperf(args)) => args.run("simpleperf"),
+        Some(Commands::SystemTrace(args)) => args.run("system-trace"),
         None => {
             let mut engine = ReplEngine::with_lang(lang);
             run_interactive_repl(&mut engine)
@@ -987,11 +998,11 @@ fn main() -> Result<()> {
             no_gc,
             analyze,
         }) => {
+            anyhow::ensure!(!no_gc, "This capture implementation does not support --no-gc");
             let endpoint = resolve_cli_endpoint(addr, usb, android, ios, serial)?;
-            let opts = CaptureOptions {
-                force_gc_collect: !no_gc,
-                ..Default::default()
-            };
+            let (endpoint, _lease) = profiler_transport::device_lock::claim_capture(endpoint, "Memory Snapshot")?;
+            profiler_transport::preflight::preflight(&endpoint, None)?;
+            let opts = CaptureOptions::default();
             let (desc, bytes) = capture_snapshot_from_endpoint(&endpoint, &opts, |rx, total, msg| {
                 if let Some(tot) = total {
                     eprint!(
@@ -1026,6 +1037,7 @@ fn main() -> Result<()> {
         }
 
         Some(Commands::ObjectCapture {
+            data_dir,
             addr,
             usb,
             android,
@@ -1037,6 +1049,8 @@ fn main() -> Result<()> {
             html,
         }) => {
             let endpoint = resolve_cli_endpoint(addr, usb, android, ios, serial)?;
+            let (endpoint, _lease) = profiler_transport::device_lock::claim_capture(endpoint, "Object Memory")?;
+            profiler_transport::preflight::preflight(&endpoint, Some(data_dir.as_path()))?;
             let opts = ObjectMemoryCaptureOptions {
                 include_object_references: !no_refs,
                 ..Default::default()
@@ -1053,7 +1067,7 @@ fn main() -> Result<()> {
             ensure_parent_dir(&output)?;
             fs::write(&output, &bytes)?;
             println!(
-                "Saved live Unity ObjectMemory v3 sample from {desc} ({}) to {}",
+                "Saved live Unity ObjectMemory sample from {desc} ({}) to {}",
                 format_bytes(bytes.len() as u64),
                 output.display()
             );
@@ -1102,7 +1116,15 @@ fn main() -> Result<()> {
                 eprintln!("Exported HTML5 ObjectMemory Report to {}", hp.display());
             }
             if let Some(ref_q) = refs {
-                repl::print_object_refs(&omem, &ref_q, 6, lang, &mut std::io::stdout())?;
+                if json {
+                    let idx=omem.find_entry(&ref_q).ok_or_else(|| anyhow::anyhow!("Object not found"))?;
+                    println!("{}",serde_json::to_string_pretty(&serde_json::json!({
+                        "index":idx, "incoming":omem.incoming_refs[idx],
+                        "paths":omem.find_retention_paths(idx,6,8)
+                    }))?);
+                } else {
+                    repl::print_object_refs(&omem, &ref_q, 6, lang, &mut std::io::stdout())?;
+                }
             } else if json {
                 let rep = omem.analyze();
                 let deep = build_object_memory_deep_report(&omem, 40);
@@ -1152,6 +1174,8 @@ fn main() -> Result<()> {
             html,
         }) => {
             let endpoint = resolve_cli_endpoint(addr, usb, android, ios, serial)?;
+            let (endpoint, _lease) = profiler_transport::device_lock::claim_capture(endpoint, "CPU Profiler")?;
+            profiler_transport::preflight::preflight(&endpoint, None)?;
             let opts = ProfilerCaptureOptions {
                 max_frames: frames,
                 duration: Duration::from_secs(duration_secs.max(1)),
@@ -1648,7 +1672,7 @@ fn main() -> Result<()> {
             Ok(())
         }
 
-        Some(Commands::Lifetime { action }) => run_lifetime_cli(action),
+        Some(Commands::Lifetime { action }) => run_lifetime_cli(action, lang),
 
         Some(Commands::GcTrace {
             gca_file,
@@ -1681,7 +1705,20 @@ fn load_cli_lifetime_session(target: &str, data_dir: &Path) -> Result<LoadedLife
     }
 }
 
-fn run_lifetime_cli(action: LifetimeCliAction) -> Result<()> {
+// Match the workbench's fmtByteSeconds display thresholds.
+fn format_preload_cost(mib_s: f64) -> String {
+    if mib_s == 0.0 {
+        "0 B·s".into()
+    } else if mib_s >= 0.1 {
+        format!("{mib_s:.2} MiB·s")
+    } else if mib_s * 1024.0 >= 0.05 {
+        format!("{:.2} KiB·s", mib_s * 1024.0)
+    } else {
+        format!("{:.0} B·s", (mib_s * 1048576.0).round().max(1.0))
+    }
+}
+
+fn run_lifetime_cli(action: LifetimeCliAction, lang: Lang) -> Result<()> {
     match action {
         LifetimeCliAction::Demo { output, data_dir } => {
             let sid = "alt_boss_demo";
@@ -1785,7 +1822,7 @@ fn run_lifetime_cli(action: LifetimeCliAction) -> Result<()> {
                 println!("  Ownership Mode   : {}", det.ownership_mode);
                 println!(
                     "  Why Not Unloaded : [{}] {}",
-                    det.why_not_unloaded.layer, det.why_not_unloaded.summary_zh
+                    det.why_not_unloaded.layer, lang.pick(&det.why_not_unloaded.summary_zh, &det.why_not_unloaded.summary_en)
                 );
                 for p in &det.active_root_paths {
                     println!("    Path: {}", p.join(" "));
@@ -1837,17 +1874,17 @@ fn run_lifetime_cli(action: LifetimeCliAction) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             } else {
-                println!("⚠ {}", rep.experimental_sync_mode_warning_zh);
+                println!("⚠ {}", lang.pick(&rep.experimental_sync_mode_warning_zh, &rep.experimental_sync_mode_warning_en));
                 println!(
-                    "Preloaded: {} (Claimed {}, Unclaimed {}) | Total Exclusive Cost: {:.1} MiB·s",
+                    "Preloaded: {} (Claimed {}, Unclaimed {}) | Total Exclusive Cost: {}",
                     rep.total_preloaded_assets,
                     rep.claimed_count,
                     rep.unclaimed_count,
-                    rep.total_exclusive_preload_mib_seconds
+                    format_preload_cost(rep.total_exclusive_preload_mib_seconds)
                 );
                 for r in &rep.rows {
                     println!(
-                        "  - {} [{}] | {} | Size={} | Lead={} | Cost={:.1} MiB·s",
+                        "  - {} [{}] | {} | Size={} | Lead={} | Cost={}",
                         r.name,
                         r.asset_type,
                         r.claim_status,
@@ -1855,7 +1892,7 @@ fn run_lifetime_cli(action: LifetimeCliAction) -> Result<()> {
                         r.lead_time_ms
                             .map(|m| format!("{:.1}s", m / 1000.0))
                             .unwrap_or_else(|| "-".to_string()),
-                        r.exclusive_preload_mib_seconds
+                        format_preload_cost(r.exclusive_preload_mib_seconds)
                     );
                 }
             }
@@ -1892,7 +1929,7 @@ fn run_lifetime_cli(action: LifetimeCliAction) -> Result<()> {
                         d.severity,
                         d.rule_id,
                         format_bytes(d.estimated_impact_bytes),
-                        d.title_zh,
+                        lang.pick(&d.title_zh, &d.title_en),
                         d.evidence
                     );
                 }
@@ -2059,6 +2096,8 @@ fn resolve_cli_endpoint(
     ios: bool,
     serial: Option<String>,
 ) -> Result<TargetEndpoint> {
+    anyhow::ensure!([addr.is_some(),usb,android.is_some(),ios].into_iter().filter(|v| *v).count()==1
+        && !(addr.is_some() && serial.is_some()), "请选择唯一的采集目标");
     if let Some(explicit_addr) = addr {
         Ok(TargetEndpoint::Tcp(explicit_addr))
     } else if let Some(pkg) = android {

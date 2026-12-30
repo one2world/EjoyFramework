@@ -1,4 +1,4 @@
-use crate::backtrace::shortest_root_path;
+use crate::backtrace::{path_from_parents, root_parents};
 use crate::crawler::{EdgeKind, NodeKind, ObjectGraph};
 use crate::dominator::{DominatorTree, IgnoredBackref};
 use crate::snapshot::{MemorySectionKind, RawSnapshotData};
@@ -825,6 +825,7 @@ pub fn find_leaked_managed_shells(
     dom: &DominatorTree,
     ignored: &[IgnoredBackref],
 ) -> Vec<LeakedShellEntry> {
+    let mut parents = None;
     let mut list = Vec::new();
     for m in &graph.managed_objects {
         if !m.is_leaked_shell {
@@ -835,7 +836,8 @@ pub fn find_leaked_managed_shells(
         if dom.idom[nid].is_none() {
             continue;
         }
-        let path_steps = shortest_root_path(nid, graph, dom, raw, ignored);
+        let tree = parents.get_or_insert_with(|| root_parents(graph, raw, ignored, None));
+        let path_steps = path_from_parents(nid, graph, dom, raw, tree);
         if path_steps.is_empty() {
             continue;
         }

@@ -345,7 +345,7 @@ impl GcaSession {
                 }
                 4 => {
                     // UPROF_REC_ALLOC
-                    if payload_len < 44 {
+                    if payload_len < 48 {
                         continue;
                     }
                     let seq = p.read_u64::<LittleEndian>()?;
@@ -1092,6 +1092,18 @@ pub fn build_synthetic_gca_bytes(mode: GcaTrackMode) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_allocations_do_not_hide_following_records() {
+        for len in 44..48 {
+            let mut raw = build_synthetic_gca_bytes(GcaTrackMode::PlanAIl2CppMarkBit);
+            let mut record = vec![4, 0, len, 0];
+            record.resize(4 + usize::from(len), 0);
+            raw.splice(32..32, record);
+            let session = GcaSession::from_bytes(&raw).unwrap();
+            assert_eq!(analyze_gca_session(&session, None, None, None, 10).total_alloc_count, 5);
+        }
+    }
 
     #[test]
     fn roundtrip_synthetic_gca_and_verify_exact_malloc_free_pairing() {

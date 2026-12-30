@@ -382,13 +382,14 @@ void SELF_GC_CALLBACK OnIl2CppAllocation(
     uint8_t kind = UPROF_ALLOC_MANAGED_OBJECT;
     if (klass && api.p_class_get_name) {
         const char* cname = api.p_class_get_name(klass);
-        if (cname && strchr(cname, '[') != nullptr) {
+        const size_t len = cname ? strlen(cname) : 0;
+        if (len >= 2 && cname[len-2] == '[' && cname[len-1] == ']' && slot_sz >= sizeof(OpaqueIl2CppArray)) {
             kind = UPROF_ALLOC_MANAGED_VECTOR;
             if (api.p_array_element_size) {
                 uint32_t elem_sz = api.p_array_element_size(klass);
                 const OpaqueIl2CppArray* arr = reinterpret_cast<const OpaqueIl2CppArray*>(obj);
                 uint64_t calc = sizeof(OpaqueIl2CppArray) + static_cast<uint64_t>(arr->max_length) * elem_sz;
-                if (calc <= slot_sz && calc <= 0xFFFFFFFFULL) {
+                if (elem_sz && arr->max_length <= (slot_sz - sizeof(OpaqueIl2CppArray)) / elem_sz && calc <= 0xFFFFFFFFULL) {
                     req_size = static_cast<uint32_t>(calc);
                 }
             }
@@ -540,35 +541,17 @@ void SELF_GC_CALLBACK ChainedBdwgcEventCallback(int32_t event_type) noexcept {
 void SELF_GC_CALLBACK EnumerateReachableVisitor(void* obj, size_t bytes, void* /*client_data*/) noexcept {
     if (!obj || bytes == 0) return;
     uprof_gc::TrackerCoreState& core = uprof_gc::GlobalTracker();
-    RuntimeApiTable& api = Api();
-
+    // Enumeration includes untyped GC blocks. Only allocation callbacks
+    // provide a trustworthy class. Preserve the baseline as untyped slot bytes.
     const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj));
-    if (core.live.Find(addr, nullptr)) {
-        return; // Already tracked
-    }
-
-    // Attempt safe `Il2CppObject->klass` classification if the first word points to a valid non-heap metadata address
-    OpaqueIl2CppObject* mobj = static_cast<OpaqueIl2CppObject*>(obj);
-    OpaqueIl2CppClass* klass = nullptr;
-    if (bytes >= sizeof(OpaqueIl2CppObject) && mobj->klass != nullptr) {
-        bool first_word_in_gc_heap = api.p_il2cpp_is_heap_ptr
-            ? api.p_il2cpp_is_heap_ptr(mobj->klass)
-            : (api.p_GC_base && api.p_GC_base(mobj->klass) != nullptr);
-        // `Il2CppClass*` metadata always lives in native/global memory, NEVER inside the BDWGC heap!
-        if (!first_word_in_gc_heap) {
-            klass = static_cast<OpaqueIl2CppClass*>(mobj->klass);
-        }
-    }
-
     uprof_gc::ScopedSpinLock guard(core.lock);
-    uint32_t inst_sz = 0;
-    uint32_t type_id = klass ? InternIl2CppClassLocked(core, klass, &inst_sz) : 0;
-    uint32_t req_sz  = (inst_sz > 0 && inst_sz <= bytes) ? inst_sz : static_cast<uint32_t>(bytes);
+    if (!core.active.load(std::memory_order_relaxed) || core.live.Find(addr, nullptr)) return;
+    if (bytes > UINT32_MAX) { core.stream.RecordDrop(); return; }
     core.RecordAllocLocked(
         addr,
-        req_sz,
         static_cast<uint32_t>(bytes),
-        type_id,
+        static_cast<uint32_t>(bytes),
+        /*type_id=*/0,
         /*stack_id=*/0,
         CurrentGcNo(),
         UPROF_ALLOC_BASELINE_LIVE);

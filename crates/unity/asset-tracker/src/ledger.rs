@@ -24,6 +24,52 @@ pub struct LedgerState {
 }
 
 impl LedgerState {
+    pub fn active_hold(&self, e: &EdgeIntervalRecord) -> bool {
+        let alive = |kind, id| kind != GraphNodeKind::Asset || self.objects.get(&id).is_some_and(|o| o.is_alive());
+        e.semantic.is_holding_edge() && e.is_active_at(self.as_of_seq)
+            && alive(e.source_kind,e.source_id) && alive(e.target_kind,e.target_id)
+    }
+
+    fn destroy_asset(&mut self, rid: Id64, ev: &TraceEvent) {
+        if let Some(obj) = self.objects.get_mut(&rid) {
+            obj.state = ObjectLifecycleState::Destroyed;
+            obj.destroyed_seq = Some(ev.seq);
+            obj.destroyed_time_ms = Some(ev.monotonic_ms);
+        }
+        let mut released = Vec::new();
+        for e in self.edges.values_mut().filter(|e| e.semantic.is_holding_edge() && e.valid_to_seq.is_none()) {
+            let incoming = e.target_kind==GraphNodeKind::Asset && e.target_id==rid;
+            let outgoing = e.source_kind==GraphNodeKind::Asset && e.source_id==rid;
+            if incoming && e.source_kind!=GraphNodeKind::UnknownRoot {
+                e.state=HoldState::RevokedDangling;
+            } else if incoming || outgoing {
+                e.state=HoldState::Released;
+                e.valid_to_seq=Some(ev.seq);
+                e.valid_to_ms=Some(ev.monotonic_ms);
+                if outgoing && e.target_kind==GraphNodeKind::Asset { released.push(e.target_id); }
+            }
+        }
+        for target in released { self.check_last_hold(target,ev); }
+    }
+
+    fn check_last_hold(&mut self, rid: Id64, ev: &TraceEvent) {
+        let any_remaining = self.edges.values().any(|e| {
+            e.target_kind == GraphNodeKind::Asset
+                && e.target_id == rid
+                && e.semantic.is_holding_edge()
+                && e.is_active_at(ev.seq)
+        });
+        if !any_remaining {
+            if let Some(obj) = self.objects.get_mut(&rid) {
+                obj.last_hold_released_seq = Some(ev.seq);
+                obj.last_hold_released_time_ms = Some(ev.monotonic_ms);
+                if obj.unload_stage == UnloadStage::None && obj.is_alive() {
+                    obj.unload_stage = UnloadStage::UnloadEligible;
+                }
+            }
+        }
+    }
+
     pub fn new() -> Self {
         let mut st = Self::default();
         // Always register the conservative `UnknownRoot` sentinel owner (Section 5.3 & 12.2)
@@ -190,6 +236,7 @@ impl LedgerState {
             }
 
             TraceEventPayload::ObjectBorn {
+                load_stack: _,
                 runtime_id,
                 content_id,
                 asset_key,
@@ -321,28 +368,7 @@ impl LedgerState {
             }
 
             TraceEventPayload::ObjectDestroyed { runtime_id } => {
-                if let Some(obj) = self.objects.get_mut(runtime_id) {
-                    obj.state = ObjectLifecycleState::Destroyed;
-                    obj.destroyed_seq = Some(ev.seq);
-                    obj.destroyed_time_ms = Some(ev.monotonic_ms);
-                }
-                // Any still-active holding edge pointing to a force-destroyed object becomes `RevokedDangling`
-                // rather than silently cleared! (Section 4.3)
-                for e in self.edges.values_mut() {
-                    if e.target_kind == GraphNodeKind::Asset
-                        && e.target_id == *runtime_id
-                        && e.valid_to_seq.is_none()
-                        && e.semantic.is_holding_edge()
-                    {
-                        if e.source_kind == GraphNodeKind::UnknownRoot {
-                            e.state = HoldState::Released;
-                            e.valid_to_seq = Some(ev.seq);
-                            e.valid_to_ms = Some(ev.monotonic_ms);
-                        } else {
-                            e.state = HoldState::RevokedDangling;
-                        }
-                    }
-                }
+                self.destroy_asset(*runtime_id, ev);
             }
 
             TraceEventPayload::UnloadStageChanged {
@@ -399,22 +425,7 @@ impl LedgerState {
                         .filter(|o| o.bundle_id == Some(*bundle_id) && o.is_alive())
                         .map(|o| o.runtime_id)
                         .collect();
-                    for rid in member_ids {
-                        if let Some(obj) = self.objects.get_mut(&rid) {
-                            obj.state = ObjectLifecycleState::Destroyed;
-                            obj.destroyed_seq = Some(ev.seq);
-                            obj.destroyed_time_ms = Some(ev.monotonic_ms);
-                        }
-                        for e in self.edges.values_mut() {
-                            if e.target_kind == GraphNodeKind::Asset
-                                && e.target_id == rid
-                                && e.valid_to_seq.is_none()
-                                && e.semantic.is_holding_edge()
-                            {
-                                e.state = HoldState::RevokedDangling;
-                            }
-                        }
-                    }
+                    for rid in member_ids { self.destroy_asset(rid, ev); }
                 }
             }
 
@@ -432,6 +443,7 @@ impl LedgerState {
                 site_id,
                 slot,
             } => {
+                let mut replaced = Vec::new();
                 // Slot replacement rule (Section 2.2): if `slot` is non-empty on the same `(source, slot)`, close prior active slot edge first!
                 if let Some(ref slot_name) = slot {
                     if !slot_name.is_empty() {
@@ -441,6 +453,9 @@ impl LedgerState {
                                 && prior.slot.as_deref() == Some(slot_name.as_str())
                                 && prior.valid_to_seq.is_none()
                             {
+                                if prior.target_kind == GraphNodeKind::Asset && prior.semantic.is_holding_edge() {
+                                    replaced.push(prior.target_id);
+                                }
                                 prior.state = HoldState::Released;
                                 prior.valid_to_seq = Some(ev.seq);
                                 prior.valid_to_ms = Some(ev.monotonic_ms);
@@ -473,6 +488,7 @@ impl LedgerState {
                         valid_to_ms: None,
                     },
                 );
+                for rid in replaced { self.check_last_hold(rid, ev); }
             }
 
             TraceEventPayload::EdgeTransferred {
@@ -534,21 +550,7 @@ impl LedgerState {
                     }
                 }
                 if let Some(rid) = target_asset_to_check {
-                    let any_remaining = self.edges.values().any(|e| {
-                        e.target_kind == GraphNodeKind::Asset
-                            && e.target_id == rid
-                            && e.semantic.is_holding_edge()
-                            && e.valid_to_seq.is_none()
-                    });
-                    if !any_remaining {
-                        if let Some(obj) = self.objects.get_mut(&rid) {
-                            obj.last_hold_released_seq = Some(ev.seq);
-                            obj.last_hold_released_time_ms = Some(ev.monotonic_ms);
-                            if obj.unload_stage == UnloadStage::None && obj.is_alive() {
-                                obj.unload_stage = UnloadStage::UnloadEligible;
-                            }
-                        }
-                    }
+                    self.check_last_hold(rid, ev);
                 }
             }
 

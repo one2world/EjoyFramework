@@ -3,7 +3,7 @@ use crate::editor::{ReadOutcome, SmartEditor};
 use crate::i18n::{
     find_command_spec, CommandCategory, CommandSpec, Lang, COMMAND_SPECS,
 };
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -207,7 +207,7 @@ pub fn eval_u64_expr(expr: &str) -> Result<u64> {
             if chars.next() != Some(')') {
                 bail!("Expected closing ')'");
             }
-            return Ok(if neg { -val } else { val });
+            return Ok(if neg { val.checked_neg().context("Arithmetic overflow")? } else { val });
         }
         let mut buf = String::new();
         while let Some(&c) = chars.peek() {
@@ -240,7 +240,7 @@ pub fn eval_u64_expr(expr: &str) -> Result<u64> {
             match chars.peek().copied() {
                 Some('*') => {
                     chars.next();
-                    lhs *= parse_atom(chars)?;
+                    lhs = lhs.checked_mul(parse_atom(chars)?).context("Arithmetic overflow")?;
                 }
                 Some('/') => {
                     chars.next();
@@ -248,7 +248,7 @@ pub fn eval_u64_expr(expr: &str) -> Result<u64> {
                     if rhs == 0 {
                         bail!("Division by zero");
                     }
-                    lhs /= rhs;
+                    lhs = lhs.checked_div(rhs).context("Arithmetic overflow")?;
                 }
                 _ => break,
             }
@@ -265,11 +265,11 @@ pub fn eval_u64_expr(expr: &str) -> Result<u64> {
             match chars.peek().copied() {
                 Some('+') => {
                     chars.next();
-                    lhs += parse_mul_div(chars)?;
+                    lhs = lhs.checked_add(parse_mul_div(chars)?).context("Arithmetic overflow")?;
                 }
                 Some('-') => {
                     chars.next();
-                    lhs -= parse_mul_div(chars)?;
+                    lhs = lhs.checked_sub(parse_mul_div(chars)?).context("Arithmetic overflow")?;
                 }
                 _ => break,
             }
@@ -287,7 +287,7 @@ pub fn eval_u64_expr(expr: &str) -> Result<u64> {
     if v < 0 {
         bail!("Expression evaluated to negative address: {v}");
     }
-    Ok(v as u64)
+    u64::try_from(v).context("Address exceeds u64")
 }
 
 pub struct ReplEngine {
@@ -726,6 +726,8 @@ impl ReplEngine {
             "capture" | "snap" => {
                 let replace = cmd.has_flag("replace");
                 let endpoint = resolve_repl_endpoint(&cmd, lang, "capture")?;
+                let (endpoint, _lease) = profiler_transport::device_lock::claim_capture(endpoint, "Memory Snapshot")?;
+                profiler_transport::preflight::preflight(&endpoint, None)?;
                 let opts = CaptureOptions::default();
                 writeln!(
                     out,
@@ -787,6 +789,8 @@ impl ReplEngine {
             "objcapture" | "ocap" => {
                 let replace = cmd.has_flag("replace");
                 let endpoint = resolve_repl_endpoint(&cmd, lang, "objcapture")?;
+                let (endpoint, _lease) = profiler_transport::device_lock::claim_capture(endpoint, "Object Memory")?;
+                profiler_transport::preflight::preflight(&endpoint, Some(std::path::Path::new(cmd.get_opt("data-dir").unwrap_or(".unity-profiler"))))?;
                 writeln!(
                     out,
                     "{}",
@@ -910,6 +914,8 @@ impl ReplEngine {
 
             "cpucapture" | "pcap" | "profcap" => {
                 let endpoint = resolve_repl_endpoint(&cmd, lang, "cpucapture")?;
+                let (endpoint, _lease) = profiler_transport::device_lock::claim_capture(endpoint, "CPU Profiler")?;
+                profiler_transport::preflight::preflight(&endpoint, None)?;
                 let max_frames: usize = cmd
                     .get_opt("frames")
                     .and_then(|v| v.parse().ok())
@@ -2075,14 +2081,10 @@ impl ReplEngine {
             }
 
             other => {
-                writeln!(
-                    out,
-                    "{}",
-                    match lang {
+                return Err(anyhow!(match lang {
                         Lang::Zh => format!("未知命令 '{other}'。输入 `help` 查看命令列表，或按 <Tab> 自动补全。"),
                         Lang::En => format!("Unknown command '{other}'. Type `help` for commands or press <Tab> to autocomplete."),
-                    }
-                )?;
+                    }));
             }
         }
         Ok(true)
@@ -2327,8 +2329,14 @@ fn split_semicolons(line: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
-    for c in line.chars() {
-        if c == '"' {
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if in_quotes && c == '\\' {
+            cur.push(c);
+            if let Some(next) = chars.next() {
+                cur.push(next);
+            }
+        } else if c == '"' {
             in_quotes = !in_quotes;
             cur.push(c);
         } else if c == ';' && !in_quotes {
@@ -2354,21 +2362,24 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
 }
 
 fn resolve_repl_endpoint(cmd: &ParsedCommand, lang: Lang, cname: &str) -> Result<TargetEndpoint> {
+    anyhow::ensure!(cmd.positional.len() + ["android","ios","usb"].iter().filter(|k|cmd.has_flag(k)).count()==1,
+        "请选择唯一的采集目标");
     if let Some(addr_str) = cmd.positional.first() {
         let a: std::net::SocketAddr = addr_str.parse()?;
         Ok(TargetEndpoint::Tcp(a))
-    } else if let Some(pkg) = cmd.get_opt("android") {
+    } else if cmd.has_flag("android") {
+        let pkg = cmd.get_opt("android").unwrap_or_default();
         Ok(TargetEndpoint::AndroidUsb {
-            serial: None,
+            serial: cmd.get_opt("serial").map(str::to_owned),
             package_or_socket: (!pkg.is_empty()).then(|| pkg.to_string()),
         })
     } else if cmd.has_flag("ios") {
         Ok(TargetEndpoint::IosUsb {
-            udid: None,
+            udid: cmd.get_opt("serial").map(str::to_owned),
             remote_port: None,
         })
     } else if cmd.has_flag("usb") {
-        Ok(TargetEndpoint::UsbAuto { serial: None })
+        Ok(TargetEndpoint::UsbAuto { serial: cmd.get_opt("serial").map(str::to_owned) })
     } else {
         bail!(
             "{}",
@@ -3007,9 +3018,8 @@ pub fn run_interactive_repl(engine: &mut ReplEngine) -> Result<()> {
     println!(
         "{}",
         engine.lang.pick(
-            "Custom Unity Memory Profiler 交互终端 v0.1.0\n  • 快速开始: 输入 `advise` 自动体检并给出优化方案 | 输入 `advise 1` 一键下钻根因 | 输入 `guide` 查看五步排查方法论\n  • 智能补全: <Tab>/<Shift+Tab>/↑↓ 循环切换候选 | Enter/→/空格 选定并可继续按 <Tab> 向后补全 | `lang en` 切换英文",
-            "Custom Unity Memory Profiler REPL v0.1.0\n  • Quick Start: Run `advise` for ranked fixes | `advise 1` to auto-drill down | `guide` for the 5-step playbook\n  • Smart Tab: <Tab>/<Shift+Tab>/↑↓ cycle candidates | Enter/→/Space confirm & press <Tab> for next arg | `lang zh` for Chinese"
-        )
+            concat!("Custom Unity Memory Profiler 交互终端 v",env!("CARGO_PKG_VERSION"),"\n  • 快速开始: 输入 `advise` 自动体检并给出优化方案 | 输入 `advise 1` 一键下钻根因 | 输入 `guide` 查看五步排查方法论\n  • 智能补全: <Tab>/<Shift+Tab>/↑↓ 循环切换候选 | Enter/→/空格 选定并可继续按 <Tab> 向后补全 | `lang en` 切换英文"),
+            concat!("Custom Unity Memory Profiler REPL v",env!("CARGO_PKG_VERSION"),"\n  • Quick Start: Run `advise` for ranked fixes | `advise 1` to auto-drill down | `guide` for the 5-step playbook\n  • Smart Tab: <Tab>/<Shift+Tab>/↑↓ cycle candidates | Enter/→/Space confirm & press <Tab> for next arg | `lang zh` for Chinese"))
     );
     if let Some(snap) = engine.contexts.get(&engine.active_context) {
         let _ = print_post_load_hint(snap, engine.lang, &mut std::io::stdout());
@@ -3171,4 +3181,31 @@ mod tests {
         assert!(suite_text.contains("TMP_Text.GenerateTextMesh"));
         assert!(suite_text.contains("Update.ScriptRunBehaviourUpdate"));
     }
+}
+
+#[test]
+fn escaped_quotes_android_and_address_limits() {
+    let parts = split_semicolons(r#"query "a\";b"; summary"#);
+    assert_eq!(parts.len(), 2);
+    let cmd = ParsedCommand::parse("capture 'android").unwrap().unwrap();
+    assert!(matches!(resolve_repl_endpoint(&cmd, Lang::En, "capture").unwrap(),
+        TargetEndpoint::AndroidUsb { package_or_socket: None, .. }));
+    assert!(eval_u64_expr("18446744073709551616").is_err());
+    assert!(eval_u64_expr("18446744073709551616 * 18446744073709551616").is_err());
+}
+
+#[test]
+fn repl_omem_blocks_before_connecting() -> Result<()> {
+    let dir=std::env::temp_dir().join(format!("up-repl-policy-{}",std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let listener=std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let addr=listener.local_addr()?;
+    std::fs::write(dir.join("omem-blocked-targets.json"), format!(r#"{{"tcp:{addr}":"blocked fixture"}}"#))?;
+    let mut engine=ReplEngine::new();
+    let cmd=format!("ocap {addr} 'data-dir \"{}\"",dir.display());
+    assert!(engine.execute_line(&cmd,&mut Vec::new()).unwrap_err().to_string().contains("blocked fixture"));
+    assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }

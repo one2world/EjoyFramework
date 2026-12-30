@@ -1,3 +1,5 @@
+pub mod preflight;
+pub mod device_lock;
 pub mod connection;
 pub mod discovery;
 pub mod unity;
@@ -188,6 +190,13 @@ mod tests {
         }
         write_general_connection_message(&mut server_wire, &end_guid, &[]).unwrap();
 
+        // Even after the full payload, a missing end marker must fail and disconnect.
+        let mut cut = DuplexMock {
+            rx: Cursor::new(server_wire[..server_wire.len()-24].to_vec()), tx: Vec::new()
+        };
+        assert!(capture_via_native_unity_player(&mut cut, &CaptureOptions::default(),
+            &mut |_,_,_| {}).is_err());
+        assert_eq!(cut.tx.len(), 28+24);
         let mut duplex = DuplexMock {
             rx: Cursor::new(server_wire),
             tx: Vec::new(),
@@ -247,6 +256,49 @@ mod tests {
     }
 
     #[test]
+    fn object_sample_rejects_reproduced_mobile_build_before_any_write() {
+        let info = string_to_unity_guid(UNITY_GUID_PROFILER_PLAYER_INFO).unwrap();
+        for (platform, patch, blocked) in [(8, 5, true), (11, 5, true), (8, 6, false), (2, 5, false)] {
+            let mut hello = vec![2, 0, 0, 0, 0, 0, 1];
+            for word in [platform, 6000u32, 6, patch, 2, 1] {
+                hello.extend_from_slice(&word.to_le_bytes());
+            }
+            let mut wire = vec![];
+            write_general_connection_message(&mut wire, &info, &hello).unwrap();
+            let mut duplex = DuplexMock { rx: Cursor::new(wire), tx: vec![] };
+            let err = capture_object_memory_via_stream(
+                &mut duplex,
+                &ObjectMemoryCaptureOptions::default(),
+                |_, _| panic!("unexpected request"),
+            ).unwrap_err();
+            assert_eq!(err.to_string().contains("6000.6.5f1"), blocked);
+            assert_eq!(duplex.tx.is_empty(), blocked);
+        }
+    }
+
+    #[test]
+    fn object_sample_waits_for_player_info_before_any_write() {
+        for (kind, bytes) in [
+            (UNITY_GUID_PROFILER_PLAYER_INFO, &[2u8, 0, 0][..]),
+            (UNITY_GUID_PROFILER_PLAYER_INFO, &[2, 0, 0, 0][..]),
+            (UNITY_GUID_PROFILER_PLAYER_INFO, &[2, 0, 0, 0, 1, 0, 1][..]),
+            (UNITY_GUID_PROFILER_DATA, &b"PD3U"[..]),
+            (UNITY_GUID_OBJECT_MEMORY_DATA, &[0; 20][..]),
+            (UNITY_GUID_DISCONNECT, &[][..]),
+        ] {
+            let mut wire = vec![];
+            write_general_connection_message(&mut wire, &string_to_unity_guid(kind).unwrap(), bytes)
+                .unwrap();
+            let mut duplex = DuplexMock { rx: Cursor::new(wire), tx: vec![] };
+            let result = capture_object_memory_via_stream(
+                &mut duplex, &ObjectMemoryCaptureOptions::default(), |_, _| panic!("early capture"),
+            );
+            assert!(result.is_err());
+            assert!(duplex.tx.is_empty(), "{kind}");
+        }
+    }
+
+    #[test]
     fn multiplexed_object_memory_and_pd3u_profiler_wire_capture() {
         // 1. Test `capture_object_memory_via_stream` with unsolicited `kProfilerPlayerInfoMessage`
         let mut fake_omem = Vec::new();
@@ -259,22 +311,102 @@ mod tests {
         let mut omem_wire = Vec::new();
         let info_guid = string_to_unity_guid(UNITY_GUID_PROFILER_PLAYER_INFO).unwrap();
         let omem_data_guid = string_to_unity_guid(UNITY_GUID_OBJECT_MEMORY_DATA).unwrap();
-        write_general_connection_message(&mut omem_wire, &info_guid, &[2, 0, 0, 0, 1, 2, 3]).unwrap();
-        write_general_connection_message(&mut omem_wire, &omem_data_guid, &fake_omem).unwrap();
-
-        let mut duplex = DuplexMock {
-            rx: Cursor::new(omem_wire),
-            tx: Vec::new(),
-        };
-        let got_omem = capture_object_memory_via_stream(
-            &mut duplex,
-            &ObjectMemoryCaptureOptions::default(),
-            |_, _| {},
-        )
-        .expect("capture omem");
-        assert_eq!(got_omem, fake_omem);
-        // Request (24+4=28B) + Disconnect (24B)
-        assert_eq!(duplex.tx.len(), 52);
+        let mut hello = [0; 31];
+        hello[0] = 2;
+        hello[7] = 2; // desktop Player
+        write_general_connection_message(&mut omem_wire, &info_guid, &hello).unwrap();
+        // A hello from Unity is also sent during initialization. No sample
+        // must leave the client before main-thread frame boundaries advance.
+        let prof_data_guid = string_to_unity_guid(UNITY_GUID_PROFILER_DATA).unwrap();
+        let wire_id = |id| string_to_unity_guid(id).unwrap();
+        let mut pd = vec![0u8; 56];
+        pd[..5].copy_from_slice(b"PD3U\x01");
+        pd[8..12].copy_from_slice(&0x2025_0101u32.to_le_bytes());
+        pd[28..36].copy_from_slice(&7u64.to_le_bytes());
+        for (thread, frame, ticks) in [(8u64,1u32,1u64),(8,2,2),(7,3,3),(7,3,3),(7,4,4)] {
+            pd.extend_from_slice(&0xB10C_7EADu32.to_le_bytes());
+            pd.extend_from_slice(&frame.to_le_bytes());
+            pd.extend_from_slice(&thread.to_le_bytes());
+            pd.extend_from_slice(&14u32.to_le_bytes());
+            pd.extend_from_slice(&0x22u16.to_le_bytes());
+            pd.extend_from_slice(&frame.to_le_bytes());
+            pd.extend_from_slice(&ticks.to_le_bytes());
+            pd.extend_from_slice(&42u32.to_le_bytes());
+            pd.extend_from_slice(&0xB10C_F007u32.to_le_bytes());
+        }
+        // Buffered data following a session boundary must not trigger a request
+        // or be accepted as the response to an earlier request.
+        for (boundary, payload) in [
+            (wire_id(UNITY_GUID_DISCONNECT), &[][..]),
+            (info_guid, &hello[..]),
+        ] {
+            for after_request in [false, true] {
+                let mut wire = omem_wire.clone();
+                let split = if after_request { pd.len() } else { pd.len() - 42 };
+                write_general_connection_message(&mut wire, &prof_data_guid, &pd[..split]).unwrap();
+                write_general_connection_message(&mut wire, &boundary, payload).unwrap();
+                let stop = wire.len();
+                if !after_request {
+                    write_general_connection_message(&mut wire, &prof_data_guid, &pd[split..]).unwrap();
+                }
+                write_general_connection_message(&mut wire, &omem_data_guid, &fake_omem).unwrap();
+                let mut duplex = DuplexMock { rx: Cursor::new(wire), tx: vec![] };
+                let mut progress = vec![];
+                let result = capture_object_memory_via_stream(
+                    &mut duplex,
+                    &ObjectMemoryCaptureOptions::default(),
+                    |n, _| progress.push(n),
+                );
+                assert!(result.is_err());
+                assert_eq!(duplex.rx.position() as usize, stop);
+                assert_eq!(progress, vec![0; usize::from(after_request)]);
+                let mut sent = Cursor::new(duplex.tx);
+                let mut requests = 0;
+                while sent.position() < sent.get_ref().len() as u64 {
+                    let (guid, _) = read_general_connection_message(&mut sent).unwrap();
+                    if guid == wire_id(UNITY_GUID_OBJECT_MEMORY_REQUEST) {
+                        requests += 1;
+                    }
+                }
+                assert_eq!(requests, usize::from(after_request));
+            }
+        }
+        for len in [0, 56 + 84, pd.len()-42, pd.len()-1, pd.len()] {
+            let mut wire = omem_wire.clone();
+            for chunk in pd[..len].chunks(37) {
+                write_general_connection_message(&mut wire, &prof_data_guid, chunk).unwrap();
+            }
+            write_general_connection_message(&mut wire, &omem_data_guid, &fake_omem).unwrap();
+            for refs in [false, true] {
+                let mut duplex = DuplexMock { rx: Cursor::new(wire.clone()), tx: vec![] };
+                let opts = ObjectMemoryCaptureOptions { include_object_references: refs, ..Default::default() };
+                let mut progress = vec![];
+                let got = capture_object_memory_via_stream(&mut duplex, &opts, |n,_| progress.push(n));
+                let mut sent = Cursor::new(duplex.tx);
+                let enable = wire_id(UNITY_GUID_PROFILER_ENABLE_CAPTURE);
+                assert_eq!(read_general_connection_message(&mut sent).unwrap(), (enable,1u32.to_le_bytes().to_vec()));
+                if len == pd.len() {
+                    assert_eq!(got.unwrap(), fake_omem);
+                    assert_eq!(progress, [0, fake_omem.len()]);
+                    // Independent wire fixture, not a round trip through the same GUID
+                    // converter. Editor 6000.6.5f1 sends the bool as a 4-byte word.
+                    // The header here is from the workbench loopback, not an Editor trace.
+                    let mut sample = [0u8; 28];
+                    sent.read_exact(&mut sample).unwrap();
+                    assert_eq!(sample, [
+                        0x8f, 0x4e, 0xa5, 0x67,
+                        0x41, 0x74, 0x63, 0x49, 0xbe, 0xa0, 0x94, 0x36,
+                        0x78, 0xa0, 0xaa, 0x6b, 0xe3, 0xbf, 0x57, 0x70,
+                        4, 0, 0, 0, u8::from(refs), 0, 0, 0,
+                    ]);
+                } else {
+                    assert!(got.is_err() && progress.is_empty());
+                }
+                assert_eq!(read_general_connection_message(&mut sent).unwrap(), (enable,0u32.to_le_bytes().to_vec()));
+                assert_eq!(read_general_connection_message(&mut sent).unwrap(), (wire_id(UNITY_GUID_DISCONNECT),vec![]));
+                assert_eq!(sent.position() as usize, sent.get_ref().len());
+            }
+        }
 
         // 2. Test `capture_profiler_via_stream` stopping cleanly after `max_frames = 2`
         let mut pd3u_stream = Vec::new();

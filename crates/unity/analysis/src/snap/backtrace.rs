@@ -83,34 +83,48 @@ pub fn shortest_root_path(
     raw: &RawSnapshotData,
     ignored: &[IgnoredBackref],
 ) -> Vec<PathStep> {
-    let n = graph.nodes.len();
+    let parents = root_parents(graph, raw, ignored, Some(target));
+    path_from_parents(target, graph, dom, raw, &parents)
+}
+
+// Store edge indices so labels are allocated only for paths we actually display.
+pub(crate) fn root_parents(
+    graph: &ObjectGraph,
+    raw: &RawSnapshotData,
+    ignored: &[IgnoredBackref],
+    stop: Option<usize>,
+) -> Vec<Option<(usize, usize)>> {
     let root = graph.virtual_root_id;
-    let mut visited = vec![false; n];
-    let mut prev: Vec<Option<(usize, String)>> = vec![None; n];
-    let mut queue = VecDeque::new();
-
-    visited[root] = true;
-    queue.push_back(root);
-
+    let mut prev = vec![None; graph.nodes.len()];
+    let mut queue = VecDeque::from([root]);
     while let Some(u) = queue.pop_front() {
-        if u == target {
+        if Some(u) == stop {
             break;
         }
-        for edge in &graph.nodes[u].outgoing {
+        for (idx, edge) in graph.nodes[u].outgoing.iter().enumerate() {
             let v = edge.target;
-            let lbl = edge.kind.display_label();
-            if is_edge_ignored(u, v, &lbl, ignored, graph, raw) {
+            if v == root || prev[v].is_some() {
                 continue;
             }
-            if !visited[v] {
-                visited[v] = true;
-                prev[v] = Some((u, lbl));
-                queue.push_back(v);
+            if !ignored.is_empty() && is_edge_ignored(u, v, &edge.kind.display_label(), ignored, graph, raw) {
+                continue;
             }
+            prev[v] = Some((u, idx));
+            queue.push_back(v);
         }
     }
+    prev
+}
 
-    if !visited[target] {
+pub(crate) fn path_from_parents(
+    target: usize,
+    graph: &ObjectGraph,
+    dom: &DominatorTree,
+    raw: &RawSnapshotData,
+    prev: &[Option<(usize, usize)>],
+) -> Vec<PathStep> {
+    let root = graph.virtual_root_id;
+    if target != root && prev[target].is_none() {
         return Vec::new();
     }
 
@@ -122,10 +136,10 @@ pub fn shortest_root_path(
         if cur == root {
             break;
         }
-        let Some((p, lbl)) = prev[cur].clone() else {
+        let Some((p, idx)) = prev[cur] else {
             break;
         };
-        next_edge = Some(lbl);
+        next_edge = Some(graph.nodes[p].outgoing[idx].kind.display_label());
         cur = p;
     }
     rev_chain.reverse();

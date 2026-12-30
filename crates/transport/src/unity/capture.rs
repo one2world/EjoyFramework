@@ -159,7 +159,7 @@ where
         "Connected to Unity GeneralConnection; sent kMessageSnapshotRequest...",
     );
 
-    let snap_bytes = {
+    let result = (|| -> Result<Vec<u8>> {
         let mut chunk_reader = NativeChunkStreamReader {
             stream,
             on_progress,
@@ -180,14 +180,17 @@ where
         let mut drain = [0u8; 256];
         while !chunk_reader.finished {
             match chunk_reader.read(&mut drain) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
+                Err(e) => return Err(e).context("Snapshot ended without confirmation"),
                 Ok(_) => {}
             }
         }
-        snap
-    };
+        anyhow::ensure!(chunk_reader.finished, "Missing snapshot end message");
+        Ok(snap)
+    })();
 
     let _ = write_general_connection_message(stream, &guid_disconnect, &[]);
+    let snap_bytes = result?;
 
     on_progress(
         snap_bytes.len(),

@@ -18,7 +18,7 @@
 
 --- a/reclaim.c
 +++ b/reclaim.c
-@@ -17,6 +17,8 @@
+@@ -17,4 +17,6 @@
  #include "private/gc_priv.h"
 +#include "uprof_bdwgc_hook.h"
 +#include "uprof_bdwgc_hook_stub.c"
@@ -41,7 +41,7 @@
              obj_link(p) = list;
              list = p;
          }
-@@ -470,6 +474,9 @@ STATIC void GC_reclaim_block(struct hblk *hbp, word report_if_found)
+@@ -470,9 +474,12 @@ STATIC void GC_reclaim_block(struct hblk *hbp, word report_if_found)
          if( IS_PTRFREE(hhdr) ) {
              GC_atomic_in_use += sz;
          } else {
@@ -57,30 +57,30 @@
 
 --- a/malloc.c
 +++ b/malloc.c
-@@ -17,6 +17,7 @@
+@@ -17,4 +17,5 @@
  #include "private/gc_priv.h"
- #include "private/ specific.h"
+ #include "private/specific.h"
 +#include "uprof_bdwgc_hook.h"
  
  /* Allocate lb bytes of data of kind k.  Should not be used to allocate */
-@@ -196,6 +197,7 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_malloc_kind_global(size_t lb, int k)
+@@ -196,3 +197,4 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_malloc_kind_global(size_t lb, int k)
      result = GC_generic_malloc(lb, k);
 +    UPROF_BDWGC_ON_ALLOC(result, lb, (result ? GC_size(result) : 0), k, NULL, (uint32_t)GC_gc_no);
      return result;
  }
-@@ -455,6 +457,7 @@ GC_API void GC_CALL GC_free(void * p)
+@@ -455,2 +457,3 @@ GC_API void GC_CALL GC_free(void * p)
      hhdr = HDR(p);
 +    UPROF_BDWGC_ON_EXPLICIT_FREE(p, (size_t)hhdr -> hb_sz, (uint32_t)GC_gc_no);
      sz = hhdr -> hb_sz;
 
 --- a/gcj_mlc.c
 +++ b/gcj_mlc.c
-@@ -26,6 +26,7 @@
+@@ -26,3 +26,4 @@
  #include "private/gc_pmark.h"  /* includes gc_priv.h */
 +#include "uprof_bdwgc_hook.h"
  
  #ifdef GC_GCJ_SUPPORT
-@@ -162,6 +163,7 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_gcj_malloc(size_t lb,
+@@ -162,4 +163,5 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_gcj_malloc(size_t lb,
      UNLOCK();
      GC_clear_stack(0);
 +    UPROF_BDWGC_ON_ALLOC(op, lb, (op ? GC_size(op) : 0), UPROF_BDWGC_KIND_GCJ, ptr_to_struct_containing_descr, (uint32_t)GC_gc_no);
@@ -89,12 +89,12 @@
 
 --- a/vector_mlc.c
 +++ b/vector_mlc.c
-@@ -18,6 +18,7 @@
+@@ -18,3 +18,4 @@
  #include "private/gc_pmark.h"  /* includes gc_priv.h */
 +#include "uprof_bdwgc_hook.h"
  
  #ifdef GC_GCJ_SUPPORT
-@@ -122,6 +123,7 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_gcj_vector_malloc(size_t lb,
+@@ -122,4 +123,5 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_gcj_vector_malloc(size_t lb,
      UNLOCK();
      GC_clear_stack(0);
 +    UPROF_BDWGC_ON_ALLOC(op, lb, (op ? GC_size(op) : 0), UPROF_BDWGC_KIND_GCJ_VECTOR, ptr_to_struct_containing_descr, (uint32_t)GC_gc_no);
@@ -103,25 +103,25 @@
 
 --- a/thread_local_alloc.c
 +++ b/thread_local_alloc.c
-@@ -18,6 +18,7 @@
+@@ -18,3 +18,4 @@
  #include "private/gc_priv.h"
 +#include "uprof_bdwgc_hook.h"
  
  #if defined(THREAD_LOCAL_ALLOC)
-@@ -180,6 +181,7 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_malloc_kind(size_t bytes, int kind)
+@@ -180,1 +181,2 @@ GC_API GC_ATTR_MALLOC void * GC_CALL GC_malloc_kind(size_t bytes, int kind)
      /* Fast thread-local freelist hit or fallback slow path both converge before return */
 +    UPROF_BDWGC_ON_ALLOC(result, bytes, (result ? GC_size(result) : 0), kind, NULL, (uint32_t)GC_gc_no);
 
 --- a/alloc.c
 +++ b/alloc.c
-@@ -19,6 +19,7 @@
+@@ -19,1 +19,2 @@
  #include "private/gc_priv.h"
 +#include "uprof_bdwgc_hook.h"
-@@ -534,6 +535,7 @@ STATIC GC_bool GC_try_to_collect_general(GC_stop_func stop_func,
+@@ -534,2 +535,3 @@ STATIC GC_bool GC_try_to_collect_general(GC_stop_func stop_func,
 +    UPROF_BDWGC_ON_CYCLE_BEGIN((uint32_t)GC_gc_no, (int)GC_is_full_gc);
      if (GC_on_collection_event)
        GC_on_collection_event(GC_EVENT_START);
-@@ -1157,6 +1159,7 @@ STATIC void GC_finish_collection(void)
+@@ -1157,2 +1159,3 @@ STATIC void GC_finish_collection(void)
      if (GC_on_collection_event)
        GC_on_collection_event(GC_EVENT_RECLAIM_END);
 +    UPROF_BDWGC_ON_RECLAIM_END((uint32_t)GC_gc_no, (int)GC_is_full_gc, (size_t)GC_heapsize, (size_t)GC_large_free_bytes);

@@ -674,6 +674,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "profiler-storage"
+version = "0.2.0"
+
+[[package]]
 name = "profiler-transport"
 version = "0.2.0"
 dependencies = [
@@ -1055,6 +1059,7 @@ dependencies = [
  "bitflags",
  "byteorder",
  "chrono",
+ "profiler-storage",
  "rayon",
  "rustc-hash",
  "serde",
@@ -1069,6 +1074,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "profiler-storage",
  "rustc-hash",
  "serde",
  "serde_json",

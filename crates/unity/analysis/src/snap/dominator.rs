@@ -90,7 +90,7 @@ impl DominatorTree {
             if *idx < graph.nodes[cur].outgoing.len() {
                 let edge = &graph.nodes[cur].outgoing[*idx];
                 *idx += 1;
-                if is_edge_ignored(cur, edge.target, &edge.kind.display_label(), ignored, graph, raw)
+                if !ignored.is_empty() && is_edge_ignored(cur, edge.target, &edge.kind.display_label(), ignored, graph, raw)
                 {
                     continue;
                 }
@@ -122,7 +122,7 @@ impl DominatorTree {
                 if rpo_v == usize::MAX {
                     continue;
                 }
-                if is_edge_ignored(u, v, &edge.kind.display_label(), ignored, graph, raw) {
+                if !ignored.is_empty() && is_edge_ignored(u, v, &edge.kind.display_label(), ignored, graph, raw) {
                     continue;
                 }
                 rpo_preds[rpo_v].push(rpo_u);

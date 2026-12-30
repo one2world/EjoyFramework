@@ -396,6 +396,29 @@ impl ObjectGraph {
             }
         }
         let mut grouped_native_root_nodes: FxHashMap<(String, String), usize> = FxHashMap::default();
+        // Index only high-degree sources. Ordinary objects keep their small linear lists.
+        let indexed = std::cell::RefCell::new(FxHashMap::<usize, FxHashSet<(usize, EdgeKind)>>::default());
+        let add_edge = |nodes: &mut [GraphNode], from: usize, to: usize, kind: EdgeKind| {
+            if from == to {
+                return;
+            }
+            let edges = &mut nodes[from].outgoing;
+            if edges.len() < 32 {
+                if edges.iter().any(|e| e.target == to && e.kind == kind) {
+                    return;
+                }
+            } else {
+                let mut index = indexed.borrow_mut();
+                let seen = index.entry(from).or_insert_with(|| {
+                    edges.iter().map(|e| (e.target, e.kind.clone())).collect()
+                });
+                if !seen.insert((to, kind.clone())) {
+                    return;
+                }
+            }
+            edges.push(GraphEdge { target: to, kind: kind.clone() });
+            nodes[to].incoming.push(ReverseEdge { source: from, kind });
+        };
         let mut ensure_native_root_node =
             |root_idx: usize, nodes: &mut Vec<GraphNode>| -> usize {
                 let nr = &raw.native_roots[root_idx];
@@ -781,24 +804,6 @@ fn push_node(nodes: &mut Vec<GraphNode>, kind: NodeKind, shallow_size: u64) -> u
     id
 }
 
-fn add_edge(nodes: &mut [GraphNode], from: usize, to: usize, kind: EdgeKind) {
-    if from == to {
-        return;
-    }
-    if nodes[from]
-        .outgoing
-        .iter()
-        .any(|e| e.target == to && e.kind == kind)
-    {
-        return;
-    }
-    nodes[from].outgoing.push(GraphEdge {
-        target: to,
-        kind: kind.clone(),
-    });
-    nodes[to].incoming.push(ReverseEdge { source: from, kind });
-}
-
 fn dfs_postorder(
     start: usize,
     nodes: &[GraphNode],
@@ -955,7 +960,7 @@ fn parse_managed_object(
             return None;
         }
         let char_len = char_len as usize;
-        let byte_end = header_size + 4 + char_len.saturating_mul(2);
+        let byte_end = (header_size + 4).checked_add(char_len.checked_mul(2)?)?;
         if byte_end > slice.len() {
             return None;
         }
@@ -977,9 +982,9 @@ fn parse_managed_object(
         }
         let bounds_off = raw.vm_info.array_bounds_offset_in_header as usize;
         let size_off = raw.vm_info.array_size_offset_in_header as usize;
-        let bounds_ptr = raw.read_ptr(&slice[bounds_off..]).unwrap_or(0);
+        let bounds_ptr = raw.read_ptr(slice.get(bounds_off..)?)?;
         let total_elems: usize = if bounds_ptr == 0 {
-            let len = i32::from_le_bytes(slice[size_off..size_off + 4].try_into().ok()?);
+            let len = i32::from_le_bytes(slice.get(size_off..size_off.checked_add(4)?)?.try_into().ok()?);
             if len < 0 {
                 return None;
             }
@@ -1061,4 +1066,40 @@ fn parse_managed_object(
         string_preview,
         array_length,
     })
+}
+
+impl CrawledManagedObject {
+    /// The UI preview is truncated and escaped. Group by the original UTF-16 payload.
+    pub(crate) fn string_bytes<'a>(&self, raw: &'a RawSnapshotData) -> Option<&'a [u8]> {
+        self.string_preview.as_ref()?;
+        let (_, bytes) = raw.find_heap_slice(self.address)?;
+        let data = bytes.get(raw.vm_info.object_header_size as usize..)?;
+        let count = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
+        data.get(4..)?.get(..count.checked_mul(2)?)
+    }
+}
+
+#[test]
+fn long_strings_use_the_payload_beyond_the_preview() {
+    let mut snap = crate::AnalyzedSnapshot::from_bytes(
+        "strings.snap", unity_snap_format::build_synthetic_unity_snapshot(false)).unwrap();
+    let mut section = snap.raw.heap_sections.last().unwrap().clone();
+    section.start_address = section.end_address() + 4096;
+    section.bytes.clear();
+    let mut objects = Vec::new();
+    for suffix in [65u16, 66, 65] {
+        let mut obj = snap.graph.managed_objects[0].clone();
+        obj.string_preview = Some("x".repeat(80));
+        obj.address = section.start_address + section.bytes.len() as u64;
+        section.bytes.extend(vec![0; snap.raw.vm_info.object_header_size as usize]);
+        section.bytes.extend(81u32.to_le_bytes());
+        for unit in std::iter::repeat_n(120u16, 80).chain([suffix]) {
+            section.bytes.extend(unit.to_le_bytes());
+        }
+        objects.push(obj);
+    }
+    snap.raw.heap_sections.push(section);
+    let values: Vec<_> = objects.iter().map(|o| o.string_bytes(&snap.raw).unwrap()).collect();
+    assert_ne!(values[0], values[1]);
+    assert_eq!(values[0], values[2]);
 }

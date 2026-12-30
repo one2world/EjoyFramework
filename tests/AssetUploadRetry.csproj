@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><EnableDefaultCompileItems>false</EnableDefaultCompileItems><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><NuGetAudit>false</NuGetAudit></PropertyGroup>
+<ItemGroup><Compile Include="../sdk/unity/AssetLifetimeTracker/Runtime/*.cs"/><Compile Include="AssetUploadRetry.cs"/></ItemGroup>
+</Project>

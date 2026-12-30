@@ -350,6 +350,9 @@ UPROF_GC_API int32_t UPROF_GC_CALL uprof_gc_plan_b_install_hooks(void) {
 }
 
 UPROF_GC_API void UPROF_GC_CALL uprof_gc_plan_b_uninstall_hooks(void) {
+    auto& core = uprof_gc::GlobalTracker();
+    if (core.active.load(std::memory_order_acquire)) return;
+    core.mode.store(UPROF_GCA_MODE_PLAN_A, std::memory_order_release);
 #if !defined(UPROF_BDWGC_EXTERNAL_SINK_ONLY)
     uprof_bdwgc_register_sink(nullptr);
 #endif

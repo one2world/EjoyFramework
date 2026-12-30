@@ -1,6 +1,6 @@
 use crate::i18n::Lang;
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -160,19 +160,22 @@ pub fn run_tui(
     compare: Option<AnalyzedSnapshot>,
     lang: Lang,
 ) -> Result<()> {
+    struct RestoreTerminal;
+    impl Drop for RestoreTerminal {
+        fn drop(&mut self) {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        }
+    }
     enable_raw_mode()?;
+    let _restore = RestoreTerminal;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = TuiApp::new(snap, compare, lang);
-    let res = event_loop(&mut terminal, &mut app);
-
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    res
+    event_loop(&mut terminal, &mut app)
 }
 
 fn event_loop(
@@ -184,8 +187,11 @@ fn event_loop(
 
         if event::poll(Duration::from_millis(120))? {
             if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
+                if key.kind == KeyEventKind::Release {
                     continue;
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                    return Ok(());
                 }
                 if app.filter_mode {
                     match key.code {
@@ -834,6 +840,12 @@ fn draw_dominators_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
     f.render_widget(inspector, cols[1]);
 }
 
+fn draw_selection(f: &mut Frame, table: Table<'_>, area: Rect, index: Option<usize>) {
+    let mut state = TableState::default().with_selected(index);
+    let table = table.row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    f.render_stateful_widget(table, area, &mut state);
+}
+
 fn draw_leaks_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
     let vert = Layout::default()
         .direction(Direction::Vertical)
@@ -879,7 +891,9 @@ fn draw_leaks_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
         " Leaked Managed Shells ({}) — Destroyed C++ Objects Still Referenced in C# ",
         app.leaks.len()
     )));
-    f.render_widget(leak_table, vert[0]);
+    let cursor = app.cursor[4];
+    let split = app.leaks.len();
+    draw_selection(f, leak_table, vert[0], (cursor < split).then_some(cursor));
 
     let dup_rows: Vec<Row> = app
         .duplicates
@@ -921,7 +935,7 @@ fn draw_leaks_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
         " Potential Duplicate Assets ({}) ",
         app.duplicates.len()
     )));
-    f.render_widget(dup_table, vert[1]);
+    draw_selection(f, dup_table, vert[1], cursor.checked_sub(split));
 }
 
 fn draw_all_memory_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
@@ -969,7 +983,9 @@ fn draw_all_memory_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
             .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
     )
     .block(Block::default().borders(Borders::ALL).title(sys_title));
-    f.render_widget(sys_table, vert[0]);
+    let cursor = app.cursor[5];
+    let split = app.snap.raw.system_regions.len();
+    draw_selection(f, sys_table, vert[0], (cursor < split).then_some(cursor));
 
     let alloc_rows: Vec<Row> = app
         .snap
@@ -1005,7 +1021,7 @@ fn draw_all_memory_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
             .borders(Borders::ALL)
             .title(" Unity Native Allocators (v14) "),
     );
-    f.render_widget(alloc_table, vert[1]);
+    draw_selection(f, alloc_table, vert[1], cursor.checked_sub(split));
 }
 
 fn draw_diff_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
@@ -1067,7 +1083,6 @@ fn draw_diff_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
     let mt_rows: Vec<Row> = diff
         .managed_types
         .iter()
-        .take(50)
         .map(|t| {
             let color = if t.delta_retained > 0 {
                 Color::LightRed
@@ -1111,5 +1126,5 @@ fn draw_diff_tab(f: &mut Frame, app: &TuiApp, area: Rect) {
             .borders(Borders::ALL)
             .title(" Retained Size Diff by Unified Type "),
     );
-    f.render_widget(mt_table, vert[1]);
+    draw_selection(f, mt_table, vert[1], Some(app.cursor[6]));
 }

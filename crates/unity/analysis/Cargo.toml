@@ -6,6 +6,7 @@ license.workspace = true
 description = "Unity CPU Profiler (.raw PD3U), ObjectMemory (.omem v3), and Memory Snapshot (.snap) analysis, comparison, and two-tier store"
 
 [dependencies]
+profiler-storage.workspace = true
 unity-snap-format.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

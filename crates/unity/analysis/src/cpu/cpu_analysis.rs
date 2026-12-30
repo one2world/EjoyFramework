@@ -900,7 +900,7 @@ pub fn build_left_heavy_flamegraph(
                     stack_ids.truncate(d);
                 }
                 stack_ids.push(s.marker_id);
-                if d >= max_depth {
+                if max_depth == 0 || (d >= max_depth && !recompute_from_kept_work) {
                     continue;
                 }
 
@@ -928,16 +928,20 @@ pub fn build_left_heavy_flamegraph(
 
                 // Walk `stack_ids` down into `thread_roots` (creating intermediate ancestors if needed so path stays connected)
                 let mut cur_map = &mut *thread_roots;
-                let last_idx = stack_ids.len() - 1;
-                for (lvl, &mid) in stack_ids.iter().enumerate() {
+                let visible = &stack_ids[..stack_ids.len().min(max_depth)];
+                let last_idx = visible.len() - 1;
+                for (lvl, &mid) in visible.iter().enumerate() {
                     let node = cur_map.entry(mid).or_insert_with(|| RawTrieNode {
                         marker_id: mid,
                         ..Default::default()
                     });
                     if lvl == last_idx {
-                        node.total_ns = node.total_ns.saturating_add(s.duration_ns);
+                        // Fold hidden work into the last visible frame without inventing calls.
+                        if d < max_depth {
+                            node.total_ns = node.total_ns.saturating_add(s.duration_ns);
+                            node.calls += 1;
+                        }
                         node.self_ns = node.self_ns.saturating_add(s.self_ns());
-                        node.calls += 1;
                         node.gc_bytes = node.gc_bytes.saturating_add(s.gc_alloc_bytes);
                         root_gc = root_gc.saturating_add(s.gc_alloc_bytes);
                     }
@@ -1339,15 +1343,14 @@ pub fn build_timeline_swimlanes(
                     .min()
             })
         })
-        .min()
-        .unwrap_or(0);
+        .min();
 
     let mut boundaries = Vec::with_capacity(selected.len());
     let mut running_offset_ms = 0.0;
     for f in &selected {
         let start_ms = f
-            .session_start_ns
-            .map(|ns| ns.saturating_sub(origin_ns) as f64 / 1_000_000.0)
+            .session_start_ns.zip(origin_ns)
+            .map(|(ns, origin)| ns.saturating_sub(origin) as f64 / 1_000_000.0)
             .unwrap_or(running_offset_ms);
         let dur_ms = f.frame_ms();
         boundaries.push(FrameBoundaryTick {
@@ -1395,7 +1398,7 @@ pub fn build_timeline_swimlanes(
                 if lane.spans.len() > 12_000 && s.duration_ns < 2_000 && s.depth > 3 {
                     continue;
                 }
-                let start_ms = if origin_ns > 0 && s.start_ns >= origin_ns {
+                let start_ms = if let Some(origin_ns) = origin_ns.filter(|origin| s.start_ns >= *origin) {
                     (s.start_ns - origin_ns) as f64 / 1_000_000.0
                 } else {
                     fallback_f_start_ms
@@ -1543,4 +1546,16 @@ pub fn analyze_cpu_deep(
         inverted_hierarchy,
         counters,
     }
+}
+
+#[test]
+fn truncating_filtered_flamegraph_preserves_work() {
+    use crate::profiler::build_synthetic_pd3u_stream;
+    let session = CpuProfileSession::from_bytes("depth", &build_synthetic_pd3u_stream(5)).unwrap();
+    let filter = CpuQueryFilter { exclude_wait_and_overhead: true, ..Default::default() };
+    let frames = select_frames(&session, &filter);
+    let full = build_left_heavy_flamegraph(&session, &frames, &filter, 20);
+    let folded = build_left_heavy_flamegraph(&session, &frames, &filter, 1);
+    assert!(full.total_ms > 0.0);
+    assert!((full.total_ms - folded.total_ms).abs() < 1e-6);
 }

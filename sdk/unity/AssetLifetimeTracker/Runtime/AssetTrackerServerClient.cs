@@ -1,6 +1,9 @@
 using System;
 using System.Net.Http;
 using System.Text;
+using System.IO;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -26,7 +29,7 @@ namespace UnityProfiler.AssetLifetime
             _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
             _serverBaseUrl = (serverBaseUrl ?? "http://127.0.0.1:8080").TrimEnd('/');
             _platform = platform ?? "UnityPlayer";
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            _http = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
         }
 
         public void StartBackgroundTransport()
@@ -56,11 +59,15 @@ namespace UnityProfiler.AssetLifetime
 
         public async Task<bool> SendHeartbeatAsync(CancellationToken ct = default)
         {
-            var activeSessionJson = string.IsNullOrEmpty(_ledger.ActiveSessionId)
+            string hb;
+            lock (_ledger.SyncRoot)
+            {
+                var activeSessionJson = string.IsNullOrEmpty(_ledger.ActiveSessionId)
                 ? "null"
                 : $"\"{AssetLifetimeLedgerCore.Escape(_ledger.ActiveSessionId)}\"";
-            var hb = $"{{\"process_id\":\"{AssetLifetimeLedgerCore.Escape(_ledger.ProcessId)}\",\"project\":\"{AssetLifetimeLedgerCore.Escape(_ledger.ProjectName)}\",\"build_id\":\"{AssetLifetimeLedgerCore.Escape(_ledger.BuildId)}\",\"catalog_revision\":\"{AssetLifetimeLedgerCore.Escape(_ledger.CatalogRevision)}\",\"platform\":\"{AssetLifetimeLedgerCore.Escape(_platform)}\",\"sync_prerequisite\":\"{_ledger.SyncPrerequisite}\",\"policy_revision\":{_ledger.PolicyRevision},\"agent_state\":\"{_ledger.State}\",\"active_session_id\":{activeSessionJson},\"last_seq\":{_ledger.LastSeq},\"async_bypass_count\":{_ledger.AsyncBypassCount}}}";
+                hb = $"{{\"process_id\":\"{AssetLifetimeLedgerCore.Escape(_ledger.ProcessId)}\",\"project\":\"{AssetLifetimeLedgerCore.Escape(_ledger.ProjectName)}\",\"build_id\":\"{AssetLifetimeLedgerCore.Escape(_ledger.BuildId)}\",\"catalog_revision\":\"{AssetLifetimeLedgerCore.Escape(_ledger.CatalogRevision)}\",\"platform\":\"{AssetLifetimeLedgerCore.Escape(_platform)}\",\"sync_prerequisite\":\"{_ledger.SyncPrerequisite}\",\"policy_revision\":{_ledger.PolicyRevision},\"agent_state\":\"{_ledger.State}\",\"active_session_id\":{activeSessionJson},\"last_seq\":{_ledger.LastSeq},\"async_bypass_count\":{_ledger.AsyncBypassCount}}}";
 
+            }
             using var content = new StringContent(hb, Encoding.UTF8, "application/json");
             using var resp = await _http.PostAsync($"{_serverBaseUrl}/api/lifetime/heartbeat", content, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return false;
@@ -80,20 +87,20 @@ namespace UnityProfiler.AssetLifetime
             uint frameId,
             CancellationToken ct = default)
         {
-            await SendHeartbeatAsync(ct).ConfigureAwait(false);
+            await SendHeartbeatAsync(ct);
 
             var cmdId = "cmd_start_" + Guid.NewGuid().ToString("N").Substring(0, 8);
             var reqBody = $"{{\"process_id\":\"{AssetLifetimeLedgerCore.Escape(_ledger.ProcessId)}\",\"command_id\":\"{cmdId}\",\"session_id\":\"{AssetLifetimeLedgerCore.Escape(sessionId)}\",\"scene_label\":\"{AssetLifetimeLedgerCore.Escape(sceneLabel ?? "LiveSession")}\"}}";
             using var content = new StringContent(reqBody, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync($"{_serverBaseUrl}/api/lifetime/start", content, ct).ConfigureAwait(false);
-            var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var resp = await _http.PostAsync($"{_serverBaseUrl}/api/lifetime/start", content, ct);
+            var text = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
             {
                 return (false, text);
             }
 
             // Drain any pending StartTrace command queued by the server and activate deterministically
-            await SendHeartbeatAsync(ct).ConfigureAwait(false);
+            await SendHeartbeatAsync(ct);
             _ledger.BeginRecordingAtSafePoint(sessionId, frameId);
             return (true, text);
         }
@@ -103,19 +110,34 @@ namespace UnityProfiler.AssetLifetime
         /// </summary>
         public async Task<int> FlushPendingBatchesAsync(CancellationToken ct = default)
         {
-            var sid = _ledger.ActiveSessionId;
+            await _upload.WaitAsync(ct).ConfigureAwait(false);
+            try { return await FlushCoreAsync(ct).ConfigureAwait(false); }
+            finally { _upload.Release(); }
+        }
+
+        private readonly SemaphoreSlim _upload = new SemaphoreSlim(1, 1);
+
+        private async Task<int> FlushCoreAsync(CancellationToken ct)
+        {
+            string sid, captured;
+            lock (_ledger.SyncRoot)
+            {
+                sid = _ledger.ActiveSessionId;
+                captured = _ledger.CaptureStartedUtc;
+            }
             if (string.IsNullOrEmpty(sid)) return 0;
 
             int totalSent = 0;
             while (true)
             {
-                var batch = _ledger.DrainBatchJson(512, out bool sessionFinished);
+                var batch = _ledger.PrepareUpload(512, out bool sessionFinished);
                 if (batch.Count == 0 && !sessionFinished) break;
 
-                var body = $"{{\"session_id\":\"{AssetLifetimeLedgerCore.Escape(sid)}\",\"mark_complete\":{(sessionFinished ? "true" : "false")},\"events\":[{string.Join(",", batch)}]}}";
+                var body = $"{{\"session_id\":\"{AssetLifetimeLedgerCore.Escape(sid)}\",\"captured_at_utc\":\"{captured}\",\"mark_complete\":{(sessionFinished ? "true" : "false")},\"events\":[{string.Join(",", batch)}]}}";
                 using var content = new StringContent(body, Encoding.UTF8, "application/json");
                 using var resp = await _http.PostAsync($"{_serverBaseUrl}/api/lifetime/ingest-batch", content, ct).ConfigureAwait(false);
                 resp.EnsureSuccessStatusCode();
+                _ledger.AcknowledgeUpload(batch);
                 totalSent += batch.Count;
 
                 if (sessionFinished || batch.Count == 0) break;
@@ -152,40 +174,36 @@ namespace UnityProfiler.AssetLifetime
             return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
         }
 
-        private void ParsePendingCommands(string json)
+        [DataContract]
+        private sealed class Heartbeat
         {
-            if (string.IsNullOrEmpty(json)) return;
-            if (json.IndexOf("\"pending_commands\":[{", StringComparison.Ordinal) < 0) return;
-
-            if (json.IndexOf("\"method\":\"StartTrace\"", StringComparison.Ordinal) >= 0)
-            {
-                var sid = ExtractJsonStringField(json, "session_id") ?? ("alt_" + DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                var cid = ExtractJsonStringField(json, "command_id") ?? "cmd_start";
-                _ledger.EnqueueRemoteCommand(cid, "StartTrace", sid);
-            }
-            if (json.IndexOf("\"method\":\"StopTrace\"", StringComparison.Ordinal) >= 0)
-            {
-                var sid = ExtractJsonStringField(json, "session_id") ?? (_ledger.ActiveSessionId ?? "");
-                var cid = ExtractJsonStringField(json, "command_id") ?? "cmd_stop";
-                _ledger.EnqueueRemoteCommand(cid, "StopTrace", sid);
-            }
-            if (json.IndexOf("\"method\":\"InsertMarker\"", StringComparison.Ordinal) >= 0)
-            {
-                var sid = ExtractJsonStringField(json, "session_id") ?? (_ledger.ActiveSessionId ?? "");
-                var cid = ExtractJsonStringField(json, "command_id") ?? "cmd_marker";
-                var lbl = ExtractJsonStringField(json, "label") ?? "RemoteMarker";
-                _ledger.EnqueueRemoteCommand(cid, "InsertMarker", sid, lbl);
-            }
+            [DataMember(Name = "pending_commands")] public Command[] Commands { get; set; }
+        }
+        [DataContract]
+        private sealed class Command
+        {
+            [DataMember(Name = "command_id")] public string Id { get; set; }
+            [DataMember(Name = "method")] public string Method { get; set; }
+            [DataMember(Name = "session_id")] public string Session { get; set; }
+            [DataMember(Name = "payload")] public Payload Data { get; set; }
+        }
+        [DataContract]
+        private sealed class Payload
+        {
+            [DataMember(Name = "label")] public string Label { get; set; }
         }
 
-        private static string ExtractJsonStringField(string json, string key)
+        private void ParsePendingCommands(string json)
         {
-            var needle = $"\"{key}\":\"";
-            var idx = json.IndexOf(needle, StringComparison.Ordinal);
-            if (idx < 0) return null;
-            var start = idx + needle.Length;
-            var end = json.IndexOf('"', start);
-            return end > start ? json.Substring(start, end - start) : null;
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+            var reply = (Heartbeat)new DataContractJsonSerializer(typeof(Heartbeat)).ReadObject(stream);
+            if (reply?.Commands == null) return;
+            foreach (var command in reply.Commands)
+            {
+                if (string.IsNullOrEmpty(command?.Id) || string.IsNullOrEmpty(command.Session)) continue;
+                if (command.Method == "StartTrace" || command.Method == "StopTrace" || command.Method == "InsertMarker")
+                    _ledger.EnqueueRemoteCommand(command.Id, command.Method, command.Session, command.Data?.Label);
+            }
         }
 
         public void Dispose()

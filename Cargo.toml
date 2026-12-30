@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/storage",
     "crates/transport",
     "crates/unity/snap-format",
     "crates/unity/analysis",
@@ -17,6 +18,7 @@ license = "MIT OR Apache-2.0"
 authors = ["Unity Profiler Contributors"]
 
 [workspace.dependencies]
+profiler-storage = { path = "crates/storage" }
 anyhow = "1.0"
 thiserror = "2.0"
 bitflags = "2.6"

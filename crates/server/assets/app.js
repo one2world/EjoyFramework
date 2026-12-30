@@ -1,10 +1,10 @@
 // ============================================================================
-// Unity Profiler — Three Independent Workspaces: CPU Profiler (.raw) | Object Memory (.omem) | Memory Snapshot (.snap)
+// Unity Profiler — Unity, native memory and platform CPU workspaces
 // ============================================================================
 
 const STATE = {
   lang: "zh",
-  module: "raw", // "raw" | "omem" | "snap"
+  module: "raw",
   captureModalTab: "file", // "live" | "file"
   discoveredDevices: [],
 
@@ -14,8 +14,8 @@ const STATE = {
     view: "archive", // "archive" | "analyze" | "compare" | "trend"
     flameMode: "left_heavy", // "left_heavy" | "swimlanes" | "inverted" | "sandwich"
     frameRange: "",
-    threadFilter: "",
-    categoryFilter: "",
+
+
     parentFilter: "",
     flameSearch: "",
     sortCol: "self_mean_ms",
@@ -57,7 +57,7 @@ const STATE = {
   snap: {
     artifacts: [],
     activeId: "",
-    view: "summary", // "summary" | "query" | "waste_memmap" | "compare" | "archive"
+    view: "archive", // "trend" | "summary" | "query" | "waste_memmap" | "compare" | "archive"
     query: "size:>256KB",
     offset: 0,
     limit: 80,
@@ -76,11 +76,14 @@ const STATE = {
     filterScene: "",
   },
 
+  ...Object.fromEntries(Object.keys(platformCpu).map(cpuSource=>[cpuSource,{cpuSource,items:[],view:"archive",filters:{}}])),
+  android:{items:[],view:"archive"},
+  native: {items:[],view:"archive",activeId:""},
   alt: {
     sessions: [],
     agents: [],
     activeId: "",
-    view: "overview", // "overview" | "assets" | "owners" | "bundles" | "preload" | "diagnostics" | "compare"
+    view: "archive", // "archive" | "trend" | "overview" | "assets" | "owners" | "bundles" | "preload" | "diagnostics" | "compare"
     seq: null,
     assetSearch: "",
     includeDestroyed: false,
@@ -146,6 +149,7 @@ function localizeBackendText(s) {
     .replace(/总内存/g, "Total Memory")
     .replace(/帧耗时/g, "Frame Time");
 }
+function eventValue(v) { return esc(JSON.stringify(v ?? "")); }
 function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
 function fmtBytes(b) {
   const neg = Number(b || 0) < 0 ? "-" : "";
@@ -170,10 +174,17 @@ function fmtByteSeconds(mibS) {
   return neg + Math.max(1, Math.round(v * 1048576)) + " B·s";
 }
 
+async function responseJson(res) {
+  if(!/\bjson\b/i.test(res.headers.get("content-type")||""))
+    throw Error("HTTP "+res.status+" · "+t("响应不是 JSON","Expected JSON"));
+  const data = await res.json();
+  if(!res.ok)throw Error(data?.error || "HTTP "+res.status);
+  return data;
+}
+
 async function apiGet(url) {
   const res = await fetch(url);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  const data = await responseJson(res);
   return data;
 }
 async function apiPost(url, bodyObj) {
@@ -182,8 +193,7 @@ async function apiPost(url, bodyObj) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyObj),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  const data = await responseJson(res);
   return data;
 }
 
@@ -191,12 +201,130 @@ const tipEl = document.getElementById("tooltip");
 function showTip(ev, text) {
   tipEl.textContent = text;
   tipEl.style.display = "block";
-  const x = Math.min(ev.clientX + 14, window.innerWidth - 430);
-  const y = Math.min(ev.clientY + 14, window.innerHeight - 170);
+  const x = Math.min(ev.clientX + 14, window.innerWidth - tipEl.offsetWidth - 8);
+  const y = Math.min(ev.clientY + 14, window.innerHeight - tipEl.offsetHeight - 8);
   tipEl.style.left = Math.max(8, x) + "px";
   tipEl.style.top = Math.max(8, y) + "px";
 }
 function hideTip() { tipEl.style.display = "none"; }
+
+let operationReading=false, operationVersion="";
+async function refreshOperations(){
+  if(operationReading||document.hidden)return;
+  operationReading=true;
+  const button=document.getElementById("operationStatus"),dialog=document.getElementById("operationDialog");
+  const rows=document.getElementById("operationRows");
+  try{
+    const {active}=await apiGet("/api/capture/operations");
+    button.textContent=t("任务","Jobs")+" · "+active.length;
+    button.classList.toggle("busy",active.length>0);
+    button.title=active.map(r=>[r.kind,r.device,r.app,r.phase].join(" · ")).join("\n");
+    if(!dialog.open)return;
+    const notice=document.getElementById("operationMessage");
+    if(notice.dataset.job&&!active.some(r=>r.job===notice.dataset.job)){
+      notice.textContent=t("该任务已结束。保存结果请查看原录制页面或文件列表。","Job ended. Check the recording page or file list for the result.");
+      delete notice.dataset.job;
+    }
+    const version=JSON.stringify(active);
+    if(version===operationVersion)return;
+    operationVersion=version;
+    if(!active.length){rows.textContent=t("当前工作台没有运行中的采集或启动任务。","No active capture or launch jobs on this workbench.");return;}
+    rows.replaceChildren(...active.map(r=>{
+      const line=document.createElement("article"),details=document.createElement("div");
+      const title=document.createElement("strong"),target=document.createElement("div"),phase=document.createElement("div");
+      title.textContent=r.kind+" · "+r.app;
+      target.className=phase.className="sub";
+      target.textContent=r.device;
+      phase.textContent=r.phase+(r.since?" · "+new Date(r.since).toLocaleTimeString():"")+(r.job?" · "+r.job.slice(-8):"");
+      details.append(title,target,phase);line.append(details);
+      if(r.cancel){
+        const stop=document.createElement("button");
+        stop.className="btn";stop.textContent=r.kind==="CPU Profiler"?t("停止并保存","Stop and save"):t("取消采集","Cancel capture");
+        stop.onclick=async()=>{
+          if(!confirm([stop.textContent,r.kind,r.device,r.app,r.job].join(" · ")+"?"))return;
+          stop.disabled=true;
+          const msg=document.getElementById("operationMessage");
+          const requested=r.job;
+          msg.dataset.job=requested;
+          try{
+            const path=r.kind==="CPU Profiler"?"/api/capture/stop?job="+encodeURIComponent(r.job):"/api/memgraph/capture/"+(r.kind.startsWith("Android")?"android/":"")+"cancel";
+            await apiPost(path,{job:r.job});
+            if(msg.dataset.job!==requested)return;
+            msg.textContent=t("已发送停止请求，等待任务结束。","Stop requested. Waiting for completion.");
+          }catch(e){if(msg.dataset.job===requested){delete msg.dataset.job;msg.textContent=e.message;}stop.disabled=false;}
+          operationVersion="";refreshOperations();
+        };
+        line.append(stop);
+      }
+      return line;
+    }));
+  }catch(e){
+    button.textContent=t("任务 · 未知","Jobs · Unknown");button.title=e.message;
+    operationVersion="";rows.textContent=e.message;
+  }finally{operationReading=false;}
+}
+let inventoryGeneration=0;
+async function refreshInventory(){
+  const revision=++inventoryGeneration;
+  const button=document.getElementById("operationRefresh"),area=document.getElementById("operationInventory");
+  button.disabled=true;
+  area.textContent="正在核实设备、Player 连接和授权应用…";
+  const results=await Promise.allSettled(["/api/devices?timeout_ms=650","/api/memgraph/capture/targets","/api/memgraph/capture/android/targets"].map(url=>apiGet(url)));
+  if(revision!==inventoryGeneration)return;
+  button.disabled=false;
+  const [connections,ios,android]=results.map(r=>r.value||{});
+  const rows=new Map();
+  function add(key,line){
+    if(!rows.has(key))rows.set(key,new Set());
+    rows.get(key).add(line);
+  }
+  for(const id of android.serials||[])add("Android · "+id,"ADB 在线");
+  for(const d of connections.usb_targets||[]){
+    const iphone=d.platform==="IosIproxy", key=(iphone?"iOS":"Android")+" · "+d.device_serial;
+    add(key,iphone?"USB 在线 · 前台 App 未核实":"Player 连接 · "+d.package_or_socket);
+    const block=connections.targets?.find(r=>r.endpoint===(iphone?"ios:"+d.device_serial:"android:"+d.device_serial+":"+d.package_or_socket))?.omem_block;
+    if(block)add(key,"Object Memory · "+block);
+  }
+  for(const d of connections.targets||[])if(d.transport==="LAN")add(d.endpoint,d.label);
+  for(const [key] of rows){
+    const iosDevice=key.startsWith("iOS · ");
+    if(!iosDevice&&!key.startsWith("Android · "))continue;
+    const platform=iosDevice?ios:android;
+    if(!platform.targets){add(key,"授权应用状态未知");continue;}
+    const apps=platform.targets.filter(t=>key===(iosDevice?"iOS · "+t.udid:"Android · "+t.serial));
+    if(!apps.length)add(key,"未匹配已安装的授权应用");
+    for(const t of apps){
+      const mode=iosDevice?"Malloc Stack Logging":t.system?"系统映射":t.package?"Perfetto":"独立探针";
+      const ready=iosDevice?ios.installed:t.system?android.system_ready:!t.package||android.perfetto;
+      add(key,[t.bundle||t.package||"UP Allocation Probe",t.build?.slice(0,12),mode+(ready?" · 工具已检测":" · 工具缺失")].filter(Boolean).join(" · "));
+    }
+  }
+  for(const warning of android.warnings||[])add("Android 采集检查",warning);
+  results.forEach((r,i)=>{if(r.status==="rejected")add(["设备发现","iOS","Android"][i]+" · 核验失败",r.reason.message);});
+  area.replaceChildren();
+  for(const [key,values] of rows){
+    const article=document.createElement("article"),title=document.createElement("strong");
+    title.textContent=key;article.append(title);
+    for(const text of values){const line=document.createElement("div");line.textContent=text;article.append(line);}
+    area.append(article);
+  }
+  if(!rows.size)area.textContent="未发现设备";
+  area.append(document.createTextNode("最近检查 "+new Date().toLocaleTimeString()+" · 启动和采集前会再次核验目标"));
+}
+function openOperations(){
+  operationVersion="";
+  delete document.getElementById("operationMessage").dataset.job;
+  document.getElementById("operationMessage").textContent="";
+  document.getElementById("operationRows").textContent=t("正在核实任务…","Loading jobs…");
+  document.getElementById("operationTitle").textContent=t("设备与采集任务","Device jobs");
+  document.getElementById("operationScope").textContent=t(
+    "这里只显示当前服务的任务。其他服务、Unity Editor 和外部工具的占用情况未知。同一设备的 USB 与网络连接若无法确认是同一台设备，也无法保证互斥。",
+    "Only jobs on this service are shown. Other services, Unity Editor and external tools may also be using the device. USB and network connections can conflict when the device identity cannot be matched."
+  );
+  document.getElementById("operationDialog").showModal();
+  refreshInventory();
+  refreshOperations();
+}
 
 function updateHeaderChrome() {
   document.body.dataset.module = STATE.module;
@@ -208,6 +336,8 @@ function updateHeaderChrome() {
   document.getElementById("cntRaw").textContent = String(STATE.raw.artifacts.length);
   document.getElementById("cntOmem").textContent = String(STATE.omem.artifacts.length);
   document.getElementById("cntSnap").textContent = String(STATE.snap.artifacts.length);
+  document.getElementById("cntNative").textContent = String(STATE.native.items.length);
+  document.getElementById("cntAndroid").textContent = String(STATE.android.items.length);
   document.getElementById("cntAlt").textContent = String(STATE.alt.sessions.length);
 
   document.querySelectorAll("#moduleNav .mod-btn").forEach(btn => {
@@ -219,53 +349,102 @@ function updateHeaderChrome() {
     btn.title = label;
   });
 
+  for(const key of Object.keys(platformCpu))document.getElementById("cnt-"+key).textContent=STATE[key].items.length;
   const capBtn = document.getElementById("btnCaptureAction");
+  capBtn.hidden=false;
   if (STATE.module === "raw") capBtn.textContent = t("🎥 真机录制 / 导入 .raw", "🎥 Capture / Import .raw");
   else if (STATE.module === "omem") capBtn.textContent = t("📸 真机采样 / 导入 .omem", "📸 Sample / Import .omem");
-  else if (STATE.module === "snap") capBtn.textContent = t("💾 真机抓包 / 导入 .snap", "💾 Capture / Import .snap");
-  else capBtn.textContent = t("🎛 远程控制 / 导入 .alt", "🎛 Control / Import .alt");
+  else if (STATE.module === "snap") capBtn.textContent = t("💾 真机录制 / 导入 .snap", "💾 Capture / Import .snap");
+  else if(STATE[STATE.module].cpuSource)capBtn.textContent=platformAction(STATE.module);
+  else if(STATE.module==="native")capBtn.textContent=t("真机录制 / 导入 .memgraph","Capture / Import .memgraph");
+  else if(STATE.module==="android")capBtn.textContent=t("真机录制 / 导入 Android JSON","Capture / Import Android JSON");
+  else capBtn.textContent = t("🎛 真机录制 / 导入 .alt", "🎛 Control / Import .alt");
 
   document.getElementById("btnLang").textContent = STATE.lang === "zh" ? "🌐 EN" : "🌐 中文";
 }
 
 function toggleLang() {
   STATE.lang = STATE.lang === "zh" ? "en" : "zh";
-  updateHeaderChrome();
+  refreshOperations();
   renderApp();
 }
 
-function syncHash() {
+// The trend set and comparison baseline are independent, including across pages.
+function captureListState(state){
+  return state.captureList??={filters:{platform:[],tier:[],device:[],time:"all",start:"",end:""},
+    excluded:[],baseline:"",page:0,search:"",extra:""};
+}
+function matchesCapture(a,search){
+  return !search||[a.artifact_id,a.original_filename,a.project,a.scene,a.app_version,a.device_model,a.keywords].join(" ").toLowerCase().includes(search);
+}
+function captureScope(records,nav,all=records){
+  const filtered=visibleCpuRecords(records,nav.filters);
+  const excluded=new Set(nav.excluded);
+  const included=filtered.filter(a=>!excluded.has(a.artifact_id));
+  const baseline=all.find(a=>a.blob_available&&a.artifact_id===nav.baseline);
+  const pages=Math.max(1,Math.ceil(filtered.length/30));
+  nav.page=Math.max(0,Math.min(pages-1,nav.page));
+  return {filtered,included,baseline,pages,page:filtered.slice(nav.page*30,nav.page*30+30)};
+}
+function includeCaptures(nav,rows,include){
+  const excluded=new Set(nav.excluded);
+  for(const {artifact_id:id} of rows)include?excluded.delete(id):excluded.add(id);
+  nav.excluded=[...excluded];
+}
+function compareCapture(nav,baseline,id,open){
+  if(!baseline){nav.baseline=id;return;}
+  if(baseline.artifact_id!==id)open(baseline.artifact_id,id);
+}
+function returnCapture(){
+  const from=history.state?.captureFrom;
+  if(from?.startsWith("#/"+STATE.module+"/")&&from!==location.hash)history.back();
+  else switchModuleView("archive");
+}
+function archiveBack(){
+  return `<button class="btn" onclick="returnCapture()">← ${t("返回","Back")}</button>`;
+}
+function syncHash(push=false) {
   const m = STATE.module;
   const ms = STATE[m];
   if (m === "raw") { saveCpuRoute(); return; }
-  if (m === "omem") { history.replaceState(null, "", omUrl()); return; }
+  if (m === "omem") { writeCaptureRoute(omUrl(),push); return; }
   let h = `#/${m}/${ms.view}`;
-  if (ms.activeId && ms.view !== "compare" && ms.view !== "archive") {
+  const params=new URLSearchParams();
+  if(ms.view==="trend")for(const id of ms.trendIds||[])params.append("id",id);
+  if(ms.view==="compare"){
+    if(ms.compLeft)params.set("left",ms.compLeft);
+    if(ms.compRight)params.set("right",ms.compRight);
+    if(m==="snap"&&ms.compareSub==="leak3")params.set("ret",ms.compRet);
+  }
+  if(params.size)h+="?"+params;
+  if (ms.activeId && ms.view !== "trend" && ms.view !== "compare" && ms.view !== "archive") {
     h += `/${encodeURIComponent(ms.activeId)}`;
     if (m === "raw" && STATE.raw.frameRange) h += `?frames=${encodeURIComponent(STATE.raw.frameRange)}`;
     if (m === "alt" && STATE.alt.seq != null) h += `?seq=${STATE.alt.seq}`;
   }
-  history.replaceState(null, "", h);
+  if(ms.cpuSource && ms.view==="report"){
+    const filters=new URLSearchParams(ms.filters);
+    if(filters.size)h+="?"+filters;
+  }
+  writeCaptureRoute(h,push);
+}
+function writeCaptureRoute(h,push) {
+  if(push&&location.hash!==h){
+    history.replaceState({...history.state,scrollY:globalThis.scrollY||0},"",location.hash);
+    history.pushState({captureFrom:location.hash},"",h);
+  }
+  else history.replaceState(history.state,"",h);
 }
 
 async function refreshFormatArtifacts(fmt) {
   const ms = STATE[fmt];
   const qs = new URLSearchParams({ format: fmt });
   const res = await apiGet(`/api/artifacts?${qs.toString()}`);
-  ms.artifacts = res.artifacts || [];
+  ms.artifacts = (res.artifacts || []).map(a=>({...a,captured_at_utc:a.captured_at_utc??a.payload?.captured_at_utc}));
   if (!ms.artifacts.some(a => a.artifact_id === ms.activeId)) {
     const firstWithBlob = ms.artifacts.find(a => a.blob_available) || ms.artifacts[0];
     ms.activeId = firstWithBlob ? firstWithBlob.artifact_id : "";
   }
-}
-
-function filterArchiveArtifacts(artifacts, filterScene) {
-  const q = String(filterScene || "").trim().toLowerCase();
-  if (!q) return artifacts;
-  return artifacts.filter(a =>
-    String(a.scene || "").toLowerCase().includes(q) ||
-    String(a.original_filename || "").toLowerCase().includes(q)
-  );
 }
 
 async function refreshLifetimeSessions() {
@@ -283,18 +462,31 @@ async function refreshAllCounts() {
     refreshFormatArtifacts("omem"),
     refreshFormatArtifacts("snap"),
     refreshLifetimeSessions(),
+    nativeRefresh().catch(()=>{}),
+    ...Object.keys(platformCpu).map(key=>platformList(key).catch(error=>STATE[key].error=error)),
   ]);
   updateHeaderChrome();
 }
 
+let navigationEpoch=0;
 async function switchModule(mod, viewOverride, artifactIdOverride) {
+  const token=++navigationEpoch;
   hideTip();
   const previous = STATE.module;
   if (previous === "raw") saveCpuRoute();
   STATE.module = mod;
-  if (mod === "alt") await refreshLifetimeSessions();
-  else await refreshFormatArtifacts(mod);
+  try {
+  if(STATE[mod].cpuSource)await platformList(mod);
+  else if(mod==="native"||mod==="android")await nativeRefresh();
+  else if (mod === "alt") await refreshLifetimeSessions();
+  else if(mod!=="android")await refreshFormatArtifacts(mod);
+  } catch(error) {
+    if(token===navigationEpoch)showWorkspaceError(document.getElementById("app"),error,()=>switchModule(mod,viewOverride,artifactIdOverride));
+    return;
+  }
+  if(token!==navigationEpoch||STATE.module!==mod)return;
   if (viewOverride) STATE[mod].view = viewOverride;
+  else if(mod!=="raw")STATE[mod].view="archive";
   else if (mod === "raw") {
     STATE.raw.view = "archive";
     STATE.raw.frameRange = "";
@@ -302,7 +494,7 @@ async function switchModule(mod, viewOverride, artifactIdOverride) {
   }
   if (artifactIdOverride) STATE[mod].activeId = artifactIdOverride;
   updateHeaderChrome();
-  if (previous !== mod || mod === "raw" && !viewOverride) history.pushState(null, "", mod==="raw"?cpuRouteUrl(STATE.raw.view):`#/${mod}/${STATE[mod].view}`);
+  if (previous !== mod || !viewOverride && location.hash!==`#/${mod}/archive`) history.pushState(null, "", mod==="raw"?cpuRouteUrl(STATE.raw.view):`#/${mod}/${STATE[mod].view}`);
   syncHash();
   window.scrollTo(0,0);
   await renderApp();
@@ -319,8 +511,8 @@ function resetArtifactLocalState(mod) {
       swimRowsByThread: null,
       fullTimelineScale: false,
       budgetExpanded: false,
-      threadFilter: "",
-      categoryFilter: "",
+
+
       parentFilter: "",
       flameSearch: "",
       markerSearch: "",
@@ -357,7 +549,7 @@ function resetArtifactLocalState(mod) {
   }
 }
 
-function switchModuleView(view, artifactId) {
+function switchModuleView(view, artifactId, push=true) {
   hideTip();
   const ms = STATE[STATE.module];
   ms.view = view;
@@ -367,7 +559,8 @@ function switchModuleView(view, artifactId) {
   } else if (artifactId) {
     ms.activeId = artifactId;
   }
-  syncHash();
+  syncHash(push);
+  if(push)window.scrollTo(0,0);
   renderApp();
 }
 
@@ -392,19 +585,88 @@ function cleanupTransientHandlers() {
   window.__canvasRedraws = [];
 }
 
+function showWorkspaceError(app,error,retry) {
+  app.innerHTML=`<div class="panel" role="alert"><h3>${t("加载出错","Error")}</h3><p>${esc(error.message)}</p><button class="btn">${t("重试","Retry")}</button></div>`;
+  app.querySelector("button").onclick=retry;
+}
+
+function comparisonRows(mod, state) {
+  let rows;
+  if(mod==="alt") rows=state.sessions.map(r=>[r.session_id,r.original_filename||r.session_id]);
+  else if(mod==="native"||mod==="android") rows=state.items.map(r=>[r.id,[nativeLabel(r),r.basis,r.checkpoint].filter(Boolean).join(" · ")]);
+  else rows=state.artifacts.filter(r=>r.blob_available).map(r=>[r.artifact_id,r.original_filename||r.artifact_id]);
+  const seen=new Set(), duplicates=new Set();
+  for(const [,name] of rows){
+    if(seen.has(name))duplicates.add(name);
+    seen.add(name);
+  }
+  return rows.map(([id,name])=>[id,duplicates.has(name)?`${name} · ${id}`:name]);
+}
+
+function changeComparison(mod, state, left, right) {
+  if(!left||!right||left===right)return false;
+  if(mod==="raw"){
+    const ranges=new Map([[state.compLeft,state.compFramesA],[state.compRight,state.compFramesB]]);
+    state.compFramesA=ranges.get(left)||"";
+    state.compFramesB=ranges.get(right)||"";
+  }
+  if(left===state.compRight&&right===state.compLeft){
+    if(mod==="snap")state.diffPair=JSON.stringify([left,right]);
+    if(mod==="omem"){
+      const a={artifact_id:right}, b={artifact_id:left};
+      omTabsState(b,a).tab=omTabsState(a,b).tab;
+    }
+  }
+  Object.assign(state,{compLeft:left,compRight:right});
+  return true;
+}
+
+function comparisonControls(host,mod,state) {
+  const rows=comparisonRows(mod,state);
+  const bar=document.createElement("div");
+  bar.className="panel comparison-controls";
+  const side=(key,other,label)=>`<label>${label}<select data-side="${key}" aria-label="${label}">
+    <option disabled value="">—</option>${rows.map(([id,name])=>`<option value="${esc(id)}" ${state[key]===id?"selected":""} ${state[other]===id?"disabled":""}>${esc(name)}</option>`).join("")}</select></label>`;
+  bar.innerHTML=side("compLeft","compRight",t("基线 A","Baseline A"))+
+    `<button class="btn" aria-label="${t("交换基线与对照","Swap baseline and candidate")}">⇄ ${t("交换","Swap")}</button>`+
+    side("compRight","compLeft",t("对照 B","Candidate B"));
+  const update=(left,right)=>{
+    if(!changeComparison(mod,state,left,right))return;
+    syncHash();renderApp();
+  };
+  for(const select of bar.querySelectorAll("select")){
+    select.value=state[select.dataset.side];
+    select.onchange=()=>select.dataset.side==="compLeft"?update(select.value,state.compRight):update(state.compLeft,select.value);
+  }
+  const swap=bar.querySelector("button");
+  swap.id=({raw:"cpuSwapCompare",omem:"omSwap"})[mod]||mod+"Swap";
+  swap.onclick=()=>update(state.compRight,state.compLeft);
+  host.append(bar);
+}
+
 async function renderApp() {
   hideTip();
   cleanupTransientHandlers();
   updateHeaderChrome();
-  const app = document.getElementById("app");
+  const token=++navigationEpoch, mod=STATE.module, state=STATE[mod];
+  const host=document.getElementById("app"), app=document.createElement("div");
+  host.replaceChildren();
+  const loading=document.createElement("div");
   try {
+    if(state.view==="compare"&&state.compareSub!=="leak3")comparisonControls(host,mod,state);
+    loading.className="cpu-date-note";
+    loading.setAttribute("role","status");
+    loading.textContent=t("正在加载分析数据…","Loading analysis…");
+    host.append(loading,app);
     if (STATE.module === "raw") await renderRawWorkspace(app);
     else if (STATE.module === "omem") await renderOmemWorkspace(app);
     else if (STATE.module === "snap") await renderSnapWorkspace(app);
+    else if(STATE.module==="native"||STATE.module==="android")await nativeWorkspace(app);
+    else if(state.cpuSource)await platformWorkspace(app,mod,state);
     else await renderAltWorkspace(app);
   } catch (err) {
-    app.innerHTML = `<div class="panel"><h3 class="panel-title" style="color:#ef4444">${t("加载出错", "Error")}</h3><p>${esc(err.message)}</p></div>`;
-  }
+    if(token===navigationEpoch)showWorkspaceError(host,err,renderApp);
+  } finally { loading.remove(); }
 }
 
 function renderEmptyFormatHero(fmt) {
@@ -460,8 +722,8 @@ function setSidebarCollapsed(collapsed) {
 }
 
 function cpuWorkspaceState() {
-  const { filters, excluded, page, baseline, trendFilters, trendExcluded, metric } = cpuNavigation;
-  return JSON.parse(JSON.stringify({ filters, excluded, page, baseline, trendFilters, trendExcluded, metric,
+  const { filters, excluded, page, baseline, search, trendFilters, trendExcluded, metric } = cpuNavigation;
+  return JSON.parse(JSON.stringify({ filters, excluded, page, baseline, search, trendFilters, trendExcluded, metric,
     artifact: STATE.raw.activeId, frames: STATE.raw.frameRange, compLeft: STATE.raw.compLeft,
     compRight: STATE.raw.compRight, compFramesA: STATE.raw.compFramesA, compFramesB: STATE.raw.compFramesB,
     compShowUnchanged: STATE.raw.compShowUnchanged, compareUi: STATE.raw.compareUi, compareFocus: STATE.raw.compareFocus,
@@ -482,6 +744,7 @@ function cpuRouteUrl(view) {
       if (Array.isArray(v)) v.forEach(x => params.append(k, x));
       else if (v && v !== "all") params.set(k, v);
     }
+    if(cpuNavigation.trendSearch)params.set("search",cpuNavigation.trendSearch);
     for (const id of cpuNavigation.trendExcluded) params.append("exclude", id);
     if (cpuNavigation.metric) params.set("metric", cpuNavigation.metric);
   }
@@ -525,7 +788,7 @@ async function navigateCpu(view, { id, frames = "", marker = "", metric = "", fo
 
 function restoreCpuRoute(snapshot) {
   if (!snapshot) return;
-  for (const name of ["filters", "excluded", "page", "baseline", "trendFilters", "trendExcluded", "metric"]) {
+  for (const name of ["filters", "excluded", "page", "baseline", "search", "trendFilters", "trendExcluded", "metric"]) {
     if (snapshot[name] !== undefined) cpuNavigation[name] = snapshot[name];
   }
   for (const name of ["compLeft", "compRight", "compFramesA", "compFramesB", "compShowUnchanged", "flameMode", "compareUi", "compareFocus"]) {
@@ -564,11 +827,11 @@ async function refreshCpuNavigation() {
 }
 
 const cpuUnknown = "__unknown__";
-const cpuDateMs = a => Date.parse(a.captured_at_utc || a.created_at_utc || "");
+const cpuDateMs = a => Date.parse(a.captured_at_utc || "");
 const cpuMetricNumber = v => typeof v === "number" && Number.isFinite(v);
 const cpuGroups = ["platform", "tier", "device"];
 const cpuFilterKey = (a, k) => k === "device" ? (a.device_model ? a.platform + "\u241f" + a.device_model : cpuUnknown) : a[k] || cpuUnknown;
-const cpuDateLabel = a => Number.isFinite(cpuDateMs(a)) ? new Date(cpuDateMs(a)).toLocaleString() : "—";
+const cpuDateLabel = a => trendDate(a)?.full ?? t("采集时间未知","Unknown capture time");
 
 function getCpuRecords() {
   const extra = new Map(cpuNavigation.records.map(r => [r.artifact_id, r]));
@@ -576,7 +839,7 @@ function getCpuRecords() {
     const m = a.payload || {};
     const r = extra.get(a.artifact_id);
     return { ...a, ...r, ...(r ? {} : {
-      device_model: null, tier: null, captured_at_utc: null, rule_version: null,
+      device_model: null, tier: null, captured_at_utc: m.captured_at_utc??null, rule_version: null,
       metrics: [
         { id:"fps", label:"FPS", stat:"mean", unit:"FPS", value:m.avg_fps ?? null },
         { id:"frame_time", label:t("整帧耗时", "Frame Time"), stat:"p95", unit:"ms", value:m.p95_frame_ms ?? null },
@@ -610,24 +873,11 @@ function cpuFilterLabel(k, v) {
   return k === "device" ? v.replace("\u241f", " · ") : v;
 }
 
-function syncCpuFilterOptions(records) {
-  const fs = cpuNavigation.filters;
+function syncCpuFilterOptions(records,fs=cpuNavigation.filters) {
   for (const k of cpuGroups) {
     const avail = new Set(records.filter(a => matchCpuFilter(a, fs, cpuGroups.slice(0,cpuGroups.indexOf(k)))).map(a => cpuFilterKey(a,k)));
     fs[k] = fs[k].filter(v => avail.has(v));
   }
-}
-
-function applyCpuFilter(key, value, checked) {
-  const fs = cpuNavigation.filters;
-  if (cpuGroups.includes(key)) fs[key] = checked ? [...new Set([...fs[key],value])] : fs[key].filter(v => v !== value);
-  else fs[key] = value;
-  if (key === "start" && fs.end && fs.start > fs.end) fs.end = fs.start;
-  if (key === "end" && fs.start && fs.start > fs.end) fs.start = fs.end;
-  syncCpuFilterOptions(getCpuRecords());
-  cpuNavigation.page = 0;
-  saveCpuRoute();
-  renderCpuList(document.getElementById("rawBody"), cpuGroups.includes(key) ? key : "");
 }
 
 function cpuMetricLabel(m) {
@@ -663,100 +913,154 @@ async function reindexVisibleCpuRecords(body, ids) {
 
 function renderCpuList(body, keepMenu = "") {
   if (!body) return;
-  const records = getCpuRecords(), fs = cpuNavigation.filters;
-  const filtered = visibleCpuRecords(records, fs);
-  const included = filtered.filter(a => !cpuNavigation.excluded.includes(a.artifact_id));
-  const pageSize = 30, pages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  cpuNavigation.page = Math.max(0, Math.min(pages - 1, cpuNavigation.page));
-  const page = filtered.slice(cpuNavigation.page * pageSize, (cpuNavigation.page + 1) * pageSize);
-  const baseline = records.find(a => a.artifact_id === cpuNavigation.baseline);
-  const pending = cpuNavigation.summaryError ? [] : filtered.filter(a=>a.blob_available &&
+  renderCaptureList(body,{module:"raw",nav:cpuNavigation,records:getCpuRecords(),detail:"analyze",
+    title:t("CPU 采集记录","CPU Captures"),headers:["FPS","P95",t("预算","Budget")],cells:cpuListMetrics},keepMenu);
+}
+
+function cpuListMetrics(a){
+  const statuses=(a.metrics||[]).filter(m=>m.budget!=null).map(m=>m.status);
+  const status=statuses.includes("fail")?["crit",t("有超标","Over budget")]:
+    statuses.length&&statuses.every(s=>s==="pass")?["ok",t("合格","Pass")]:
+    statuses.length?["warn",t("数据不足","Insufficient data")]:["warn",t("未评估","Not evaluated")];
+  return `<td>${cpuFmt(cpuIndicator(a,"fps","mean")?.value,"FPS")}</td><td>${cpuFmt(cpuIndicator(a,"frame_time","p95")?.value,"ms")}</td>
+            <td><span class="badge b-${status[0]}">${status[1]}</span></td>`;
+}
+
+function renderCaptureList(body,config,keepMenu=""){
+  const {module:mod,nav,records,detail,headers}=config,fs=nav.filters;
+  const raw=mod==="raw",om=mod==="omem";
+  const groups=raw||om?cpuGroups:cpuGroups.filter(k=>k==="platform"?!["native","android"].includes(mod):records.some(a=>cpuFilterKey(a,k)!==cpuUnknown));
+  const refresh=menu=>{if(raw)saveCpuRoute();renderCaptureList(body,config,menu);};
+  const open=id=>{
+    if(raw)return openCpuDetails(id);
+    if(om)return omRoute("analyze",{activeId:id});
+    if(mod==="alt")STATE.alt.seq=null;
+    switchModuleView(detail,id);
+  };
+  const searchLabel=config.search||t("搜索采集、场景或设备","Search capture, scene or device");
+  const search=nav.search?.trim().toLowerCase();
+  if(config.extra&&!config.extra.values.includes(nav.extra))nav.extra="";
+  const scoped=records.filter(a=>(!config.accept||config.accept(a,nav.extra))&&
+    matchesCapture(a,search));
+  syncCpuFilterOptions(records,fs);
+  const {filtered,included,pages,page,baseline}=captureScope(scoped,nav,records);
+  config.onFilter?.(filtered);
+  const canCompare=records.filter(a=>a.blob_available).length>=2;
+  const pending = !raw || nav.summaryError ? [] : filtered.filter(a=>a.blob_available &&
     (a.metrics?.some(m=>m.status==="pending") || (a.platform==="iOS" && !a.device_model)));
   const labels = { platform:t("平台","Platform"), tier:t("档位","Tier"), device:t("设备","Device") };
   body.innerHTML = `
-    <div class="panel cpu-record-list">
-      <div class="panel-hdr"><h2 class="panel-title">${t("CPU 采集记录","CPU Captures")}</h2>
+    <div class="panel cpu-record-list" data-capture-list="${mod}">
+      <div class="panel-hdr"><h2 class="panel-title">${esc(config.title)}</h2>
         <div class="chip-row">
-          ${pending.length && !cpuNavigation.reindexing ? `<button id="cpuReindexPending" class="btn">${t("补算摘要","Rebuild summaries")} (${pending.length})</button>` : ""}
-          <button id="cpuViewTrend" class="btn btn-primary" ${included.length ? "" : "disabled"}>${t("查看趋势","View trends")}</button>
+          ${pending.length && !nav.reindexing ? `<button id="cpuReindexPending" class="btn">${t("补算摘要","Rebuild summaries")} (${pending.length})</button>` : ""}
+          <button id="${om?"omTrendOpen":"cpuViewTrend"}" data-list-trend class="btn btn-primary" ${included.length ? "" : "disabled"}>${t("查看趋势","View trends")}</button>
         </div></div>
-      ${cpuNavigation.summaryError ? `<p class="cpu-compare-warning" role="status">${t("预算摘要读取失败，基础采集数据仍可浏览：","Budget summaries unavailable; basic captures are still available: ")} ${esc(cpuNavigation.summaryError)}</p>` : ""}
-      ${cpuNavigation.reindexResult ? `<p class="cpu-date-note" role="status">${esc(cpuNavigation.reindexResult)}</p>` : ""}
+      ${nav.summaryError ? `<p class="cpu-compare-warning" role="status">${t("预算摘要读取失败，基础采集数据仍可浏览：","Budget summaries unavailable; basic captures are still available: ")} ${esc(nav.summaryError)}</p>` : ""}
+      ${nav.reindexResult ? `<p class="cpu-date-note" role="status">${esc(nav.reindexResult)}</p>` : ""}
       <div class="chip-row cpu-record-filters">
-        ${cpuGroups.map((k,i) => {
-          const options = [...new Set(records.filter(a => matchCpuFilter(a, fs, cpuGroups.slice(0,i))).map(a => cpuFilterKey(a,k)))].sort((a,b) => cpuFilterLabel(k,a).localeCompare(cpuFilterLabel(k,b)));
+        ${searchLabel?`<input data-search type="search" aria-label="${esc(searchLabel)}" placeholder="${esc(searchLabel)}" value="${esc(nav.search||"")}">`:""}
+        ${config.extra?`<select data-extra aria-label="${esc(config.extra.label)}"><option value="">全部${esc(config.extra.label)}</option>${config.extra.values.map(v=>`<option value="${esc(v)}" ${v===nav.extra?"selected":""}>${esc(config.extra.name?.(v)||v)}</option>`).join("")}</select>`:""}
+        ${groups.map((k,i) => {
+          const options = [...new Set(records.filter(a => matchCpuFilter(a, fs, groups.slice(0,i))).map(a => cpuFilterKey(a,k)))].sort((a,b) => cpuFilterLabel(k,a).localeCompare(cpuFilterLabel(k,b)));
           return `<details class="cpu-facet" data-facet="${k}" ${keepMenu===k?"open":""}><summary>${labels[k]} · ${fs[k].length || t("全部","All")}</summary><div class="cpu-facet-menu">
             ${options.map(v => `<label><input type="checkbox" value="${esc(v)}" ${fs[k].includes(v)?"checked":""} /> ${esc(cpuFilterLabel(k,v))}</label>`).join("") || t("没有匹配项","No options")}
           </div></details>`;
         }).join("")}
-        <label>${t("采集时间","Captured")} <select data-cpu-filter="time">${[["all",t("全部时间","All time")],["7",t("最近 7 天","Last 7 days")],["30",t("最近 30 天","Last 30 days")],["custom",t("自定义","Custom")]].map(([v,l]) => `<option value="${v}" ${fs.time===v?"selected":""}>${l}</option>`).join("")}</select></label>
+        <label>${config.timeLabel||t("采集时间","Captured")} <select data-cpu-filter="time">${[["all",t("全部时间","All time")],["7",t("最近 7 天","Last 7 days")],["30",t("最近 30 天","Last 30 days")],["custom",t("自定义","Custom")]].map(([v,l]) => `<option value="${v}" ${fs.time===v?"selected":""}>${l}</option>`).join("")}</select></label>
         ${fs.time==="custom" ? `<label>${t("开始","Start")} <input type="date" data-cpu-filter="start" value="${esc(fs.start)}" /></label><label>${t("结束","End")} <input type="date" data-cpu-filter="end" value="${esc(fs.end)}" /></label>` : ""}
+        <button data-clear-filters class="chip">${t("清除筛选","Clear filters")}</button>
       </div>
       ${fs.time!=="all" && records.some(a=>matchCpuFilter(a,fs)&&!a.captured_at_utc)?`<p class="cpu-date-note">${t("时间范围仅匹配有采集时间的记录，不使用入库时间代替。","Time ranges match verified capture dates, not ingest dates.")}</p>`:""}
       <div class="cpu-list-state" aria-live="polite">
         <label><input type="checkbox" id="cpuIncludeAll" ${included.length===filtered.length&&filtered.length?"checked":""} ${filtered.length?"":"disabled"} /> ${t("纳入趋势","Included in trend")}: ${included.length} / ${filtered.length}</label>
         ${baseline ? `<span>${t("已设基线","Baseline")}: <strong>${esc(baseline.original_filename)}</strong> · ${t("请选择第二条","Choose the second capture")} <button class="chip" id="cpuClearBaseline">${t("取消","Clear")}</button></span>` : ""}
       </div>
+      ${!canCompare?`<p class="cpu-date-note">${t("对比至少需要两份可用记录","Comparison requires two available captures")}</p>`:""}
       <div class="scroll-box"><table class="data">
-        <thead><tr><th scope="col">${t("趋势","Trend")}</th><th scope="col">${t("采集 / 场景","Capture / Scene")}</th><th scope="col">${t("时间","Time")}</th><th scope="col">${t("平台 / 设备","Platform / Device")}</th><th scope="col">${t("档位","Tier")}</th><th scope="col">FPS</th><th scope="col">P95</th><th scope="col">${t("预算","Budget")}</th><th scope="col">${t("操作","Actions")}</th></tr></thead>
+        <thead><tr><th scope="col">${t("趋势","Trend")}</th><th scope="col">${t("采集 / 场景","Capture / Scene")}</th><th scope="col">${t("时间","Time")}</th><th scope="col">${t("平台 / 设备","Platform / Device")}</th>${groups.includes("tier")?`<th scope="col">${t("档位","Tier")}</th>`:""}${headers.map(h=>`<th scope="col">${esc(h)}</th>`).join("")}<th scope="col">${t("操作","Actions")}</th></tr></thead>
         <tbody>${page.map(a => {
-          const id=esc(a.artifact_id), statuses=(a.metrics||[]).filter(m=>m.budget!=null).map(m=>m.status);
-          const status=statuses.includes("fail")?["crit",t("有超标","Over budget")]:
-            statuses.length&&statuses.every(s=>s==="pass")?["ok",t("合格","Pass")]:
-            statuses.length?["warn",t("数据不足","Insufficient data")]:["warn",t("未评估","Not evaluated")];
-          return `<tr data-cpu-row="${id}" class="${a.blob_available?"clickable":""}">
-            <td><input type="checkbox" aria-label="${esc(t("纳入趋势：","Include in trend: ")+a.original_filename)}" data-cpu-include="${id}" ${cpuNavigation.excluded.includes(a.artifact_id)?"":"checked"}/></td>
-            <td>${a.blob_available?`<a href="#/raw/analyze/${encodeURIComponent(a.artifact_id)}" data-cpu-open="${id}">${esc(a.original_filename)}</a>`:`<strong>${esc(a.original_filename)}</strong><small>${t("原文件已清理","Raw file pruned")}</small>`}
+          const id=esc(a.artifact_id);
+          return `<tr data-cpu-row="${id}" ${om?`data-om-record="${id}"`:""} class="${a.blob_available?"clickable":""}">
+            <td><input type="checkbox" aria-label="${esc(t("纳入趋势：","Include in trend: ")+a.original_filename)}" data-cpu-include="${id}" ${om?`data-om-include="${id}"`:""} ${nav.excluded.includes(a.artifact_id)?"":"checked"}/></td>
+            <td>${a.blob_available?`<a ${om?`data-om-open="${id}"`:""} href="#/${mod}/${detail}/${encodeURIComponent(a.artifact_id)}" data-cpu-open="${id}">${esc(a.original_filename)}</a>`:`<strong>${esc(a.original_filename)}</strong><small>${t("原文件已清理","Raw file pruned")}</small>`}
               <small>${[a.project,a.scene,a.app_version].filter(Boolean).map(esc).join(" · ")}</small></td>
-            <td>${esc(cpuDateLabel(a))}${a.captured_at_utc?"":`<small>${t("入库时间","Ingest time")}</small>`}</td>
+            <td>${esc(cpuDateLabel(a))}</td>
             <td>${esc(a.platform || "—")}<small>${esc(a.device_model || t("未知机型","Unknown device"))}</small></td>
-            <td>${esc(cpuFilterLabel("tier", a.tier || cpuUnknown))}</td>
-            <td>${cpuFmt(cpuIndicator(a,"fps","mean")?.value,"FPS")}</td><td>${cpuFmt(cpuIndicator(a,"frame_time","p95")?.value,"ms")}</td>
-            <td><span class="badge b-${status[0]}">${status[1]}</span></td>
-            <td><button class="chip" data-cpu-compare="${id}" ${!a.blob_available || a.artifact_id===cpuNavigation.baseline?"disabled":""}>${a.artifact_id===cpuNavigation.baseline?t("基线","Baseline"):t("对比","Compare")}</button></td></tr>`;
-        }).join("") || `<tr><td colspan="9">${t("没有符合条件的采集记录。","No matching captures.")}</td></tr>`}</tbody>
+            ${groups.includes("tier")?`<td>${esc(cpuFilterLabel("tier", a.tier || cpuUnknown))}</td>`:""}
+            ${config.cells(a)}
+            <td><button class="chip" data-cpu-compare="${id}" ${canCompare?"":"disabled"} ${om?`data-om-compare="${id}"`:""} ${!a.blob_available || a.artifact_id===nav.baseline?"disabled":""}>${a.artifact_id===nav.baseline?t("基线","Baseline"):t("对比","Compare")}</button> ${config.actions?.(a)||""}</td></tr>`;
+        }).join("") || `<tr><td colspan="${5+Number(groups.includes("tier"))+headers.length}">${t("没有符合条件的采集记录。","No matching captures.")}</td></tr>`}</tbody>
       </table></div>
-      ${pages>1?`<nav class="cpu-pager" aria-label="${t("分页","Pagination")}"><button class="btn" data-cpu-page="-1" ${cpuNavigation.page===0?"disabled":""}>‹</button><span>${cpuNavigation.page+1} / ${pages}</span><button class="btn" data-cpu-page="1" ${cpuNavigation.page===pages-1?"disabled":""}>›</button></nav>`:""}
+      ${pages>1?`<nav class="cpu-pager" aria-label="${t("分页","Pagination")}"><button class="btn" data-cpu-page="-1" ${nav.page===0?"disabled":""}>‹</button><span>${nav.page+1} / ${pages}</span><button class="btn" data-cpu-page="1" ${nav.page===pages-1?"disabled":""}>›</button></nav>`:""}
     </div>`;
   const rebuild = body.querySelector("#cpuReindexPending");
   if (rebuild) rebuild.onclick = () => reindexVisibleCpuRecords(body, pending.map(a=>a.artifact_id));
-  body.querySelectorAll("[data-facet] input").forEach(el=>el.onchange=()=>applyCpuFilter(el.closest("[data-facet]").dataset.facet,el.value,el.checked));
-  body.querySelectorAll("[data-cpu-filter]").forEach(el=>el.onchange=()=>applyCpuFilter(el.dataset.cpuFilter,el.value));
+  const query=body.querySelector("[data-search]");
+  if(query)query.oninput=()=>{
+    const pos=query.selectionStart;
+    nav.search=query.value;nav.page=0;refresh();
+    const input=body.querySelector("[data-search]");
+    input.focus();input.setSelectionRange(pos,pos);
+  };
+  const extra=body.querySelector("[data-extra]");
+  if(extra)extra.onchange=()=>{nav.extra=extra.value;nav.page=0;refresh();};
+  body.querySelector("[data-clear-filters]").onclick=()=>{
+    nav.search=nav.extra="";
+    Object.assign(fs,{platform:[],tier:[],device:[],time:"all",start:"",end:""});nav.page=0;refresh();
+  };
+  body.querySelectorAll("[data-pin]").forEach(el=>el.onclick=()=>togglePinArtifact(el.dataset.pin,el.getAttribute("aria-pressed")!=="true"));
+  body.querySelectorAll("[data-facet] input").forEach(el=>el.onchange=()=>{
+    const key=el.closest("[data-facet]").dataset.facet;
+    fs[key]=el.checked?[...fs[key],el.value]:fs[key].filter(v=>v!==el.value);
+    nav.page=0;refresh(key);
+  });
+  body.querySelectorAll("[data-cpu-filter]").forEach(el=>el.onchange=()=>{
+    const key=el.dataset.cpuFilter;fs[key]=el.value;
+    if(fs.start&&fs.end&&fs.start>fs.end)fs[key==="start"?"end":"start"]=el.value;
+    nav.page=0;refresh();
+  });
   const all=body.querySelector("#cpuIncludeAll");
   all.indeterminate=included.length>0&&included.length<filtered.length;
-  all.onchange=()=>{
-    const ids=new Set(filtered.map(a=>a.artifact_id));
-    const prev=cpuNavigation.excluded.filter(id=>!ids.has(id));
-    cpuNavigation.excluded=all.checked?prev:[...prev,...ids]; saveCpuRoute(); renderCpuList(body);
-  };
+  all.onchange=()=>{includeCaptures(nav,filtered,all.checked);refresh();};
   body.querySelectorAll("[data-cpu-include]").forEach(el=>el.onchange=()=>{
-    const id=el.dataset.cpuInclude;
-    cpuNavigation.excluded=el.checked?cpuNavigation.excluded.filter(x=>x!==id):[...cpuNavigation.excluded,id];
-    saveCpuRoute(); renderCpuList(body);
+    includeCaptures(nav,[{artifact_id:el.dataset.cpuInclude}],el.checked);refresh();
   });
   body.querySelectorAll("[data-cpu-open]").forEach(el=>el.onclick=ev=>{
     if(ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey) return;
-    ev.preventDefault(); openCpuDetails(el.dataset.cpuOpen);
+    ev.preventDefault(); open(el.dataset.cpuOpen);
   });
   const canOpen = new Set(page.filter(a=>a.blob_available).map(a=>a.artifact_id));
   body.querySelectorAll("[data-cpu-row]").forEach(row=>row.onclick=ev=>{
-    if (!ev.target.closest("a, input, button, label") && canOpen.has(row.dataset.cpuRow)) openCpuDetails(row.dataset.cpuRow);
+    if (!ev.target.closest("a, input, button, label") && canOpen.has(row.dataset.cpuRow)) open(row.dataset.cpuRow);
   });
   body.querySelectorAll("[data-cpu-compare]").forEach(el=>el.onclick=()=>{
-    const id=el.dataset.cpuCompare, rs=STATE.raw;
-    if (!baseline) { cpuNavigation.baseline=id; saveCpuRoute(); renderCpuList(body); return; }
-    Object.assign(rs,{compLeft:baseline.artifact_id,compRight:id,compFramesA:"",compFramesB:"",compShowUnchanged:false,compareUi:null});
-    navigateCpu("compare");
+    compareCapture(nav,baseline,el.dataset.cpuCompare,(compLeft,compRight)=>{
+      if(om)return omRoute("compare",{compLeft,compRight});
+      if(raw){
+        Object.assign(STATE.raw,{compLeft,compRight,compFramesA:"",compFramesB:"",compShowUnchanged:false,compareUi:null});
+        return navigateCpu("compare");
+      }
+      Object.assign(STATE[mod],{compLeft,compRight,compareSub:"diff"});
+      switchModuleView("compare");
+    });
+    if(!baseline)refresh();
   });
   const clear=body.querySelector("#cpuClearBaseline");
-  if(clear) clear.onclick=()=>{cpuNavigation.baseline="";saveCpuRoute();renderCpuList(body);};
-  body.querySelector("#cpuViewTrend").onclick=()=>{
-    cpuNavigation.trendFilters=JSON.parse(JSON.stringify(fs));
-    cpuNavigation.trendExcluded=cpuNavigation.excluded.filter(id=>filtered.some(a=>a.artifact_id===id));
+  if(clear)clear.onclick=()=>{nav.baseline="";refresh();};
+  body.querySelector("[data-list-trend]").onclick=()=>{
+    if(!raw){
+      const ids=included.map(a=>a.artifact_id);
+      if(om){omNav.trendIds=ids;return omRoute("trend");}
+      STATE[mod].trendIds=ids;return switchModuleView("trend");
+    }
+    nav.trendFilters=JSON.parse(JSON.stringify(fs));
+    nav.trendSearch=search;
+    nav.trendExcluded=nav.excluded.filter(id=>filtered.some(a=>a.artifact_id===id));
     navigateCpu("trend");
   };
   body.querySelectorAll("[data-cpu-page]").forEach(el=>el.onclick=()=>{
-    cpuNavigation.page+=Number(el.dataset.cpuPage); saveCpuRoute(); renderCpuList(body);
+    nav.page+=Number(el.dataset.cpuPage);refresh();
   });
 }
 
@@ -765,6 +1069,7 @@ function cpuSeriesKey(m) { return JSON.stringify([m.id,m.stat,m.unit]); }
 // Reorder whole metric cards, not time series or the per-card capture sequence.
 function mountTrendOrder(host, scope) {
   if(!host)return;
+  bindTrendTips(host);
   const key="uprof.trend-chart-order.v1."+scope;
   const cards=[...host.children].filter(el=>el.matches("[data-trend-item]"));
   const byId=new Map(cards.map(el=>[el.dataset.trendItem,el]));
@@ -842,7 +1147,7 @@ function mountTrendOrder(host, scope) {
     };
     el.onkeydown=e=>{if(e.key==="Escape")finish(false);};
     el.onpointerdown=e=>{
-      if(e.target.closest("a,input,select,textarea,[data-artifact],[role=button],button") && !btn.contains(e.target))return;
+      if(e.target.closest(".trend-legend,a,input,select,textarea,[data-artifact],[role=button],button") && !btn.contains(e.target))return;
       if(e.pointerType==="touch"&&!h.contains(e.target))return;
       if(e.button!==0 || drag || !e.isPrimary)return;
       drag={id,handle:el,pointer:e.pointerId,y:e.clientY,initial:e.clientY,at:order.indexOf(id)};
@@ -871,7 +1176,7 @@ function mountTrendOrder(host, scope) {
 function renderCpuTrend(body) {
   const omitted = new Set(cpuNavigation.trendExcluded);
   const records = visibleCpuRecords(getCpuRecords(),cpuNavigation.trendFilters || cpuNavigation.filters)
-    .filter(a => !omitted.has(a.artifact_id)).reverse();
+    .filter(a => matchesCapture(a,cpuNavigation.trendSearch)&&!omitted.has(a.artifact_id)).sort(trendCaptureOrder);
   const keys = new Map();
   const pickerKey = m => JSON.stringify([m.id,m.unit]);
   function insert(m) {
@@ -884,83 +1189,71 @@ function renderCpuTrend(body) {
   }
   const order = id => id==="fps"?0:id==="frame_time"?1:id==="health"?2:3;
   const metricGroups = [...keys.values()].sort((a,b) => order(a.values().next().value.id)-order(b.values().next().value.id));
-  body.innerHTML = `<div class="cpu-trend-panel"><div class="panel cpu-trend-header"><div class="panel-hdr"><h2 class="panel-title">${t("CPU 指标趋势","CPU Trends")}</h2><span class="cpu-date-note">${esc(t(`${records.length} 份采集`,`${records.length} captures`))}</span></div>
+  body.innerHTML = `${trendHeader(records.length,"raw")}
     ${cpuNavigation.summaryError ? `<p class="cpu-compare-warning" role="status">${t("预算摘要读取失败，仅展示基础趋势：","Budget summaries unavailable; only core trends are displayed: ")} ${esc(cpuNavigation.summaryError)}</p>` : ""}
-    <p class="cpu-date-note">${t("虚线：当前预算 · 红色菱形：未达标 · 空缺：未采到或待计算","Dashed: current budget · Red diamond: outside budget · Gap: missing or pending")}</p></div><div id="cpuTrendPlots"></div></div>`;
+    <div class="trend-grid" id="cpuTrendPlots"></div>`;
   const plots = body.querySelector("#cpuTrendPlots");
-  const series = new Map();
-  for (const a of records) {
-    // Unverified device or scene cannot establish matched conditions.
-    const group = JSON.stringify([a.project,a.platform,a.device_model||a.artifact_id,a.tier,a.scene||a.artifact_id]);
-    if (!series.has(group)) series.set(group,[]);
-    series.get(group).push(a);
-  }
-  if (!metricGroups.length || !series.size) {
+  if (!metricGroups.length || !records.length) {
     plots.textContent = t("没有可用的趋势记录。","No trend records.");
     return;
   }
   for (const stats of metricGroups) {
     const definitions = [...stats.values()], first = definitions[0];
     const block = document.createElement("section");
-    block.className = "panel cpu-trend-metric";
+    block.className = "panel trend-card cpu-trend-metric";
     block.dataset.cpuTrendMetric = first.id;
     block.dataset.trendItem = pickerKey(first);
-    block.innerHTML = `<h2 class="panel-title">${esc(first.label)}${first.unit ? ` <small>${esc(first.unit)}</small>` : ""}</h2>`;
-    for (const rows of series.values()) renderCpuTrendGroup(block,rows,definitions);
+    renderCpuTrendGroup(block,records,definitions);
     plots.appendChild(block);
   }
   mountTrendOrder(plots,"cpu");
 }
 
-function renderCpuTrendGroup(plots,rows,definitions) {
-  const first = rows[0], panel = document.createElement("section"), W = 900, H = 230, L = 55, R = 22, T = 18, B = 34;
-  panel.className = "cpu-series";
+function renderCpuTrendGroup(panel,rows,definitions) {
+  const {label,unit}=definitions[0];
+  const W=880,H=176,L=90,R=30,T=21,B=30;
   const color = ["#60d5ff","#fca65a","#96e076","#e2a5ff","#ffd469","#fb7185"];
   const sets = definitions.map((m,j) => ({
     m, color:color[j%color.length],
     points:rows.map(a => {
-      const found = cpuIndicator(a,m.id,m.stat);
+      const found = a.metrics?.find(v=>v.id===m.id&&v.stat===m.stat&&v.unit===m.unit);
       return {a,value:found?.value,budget:found?.budget,op:found?.op,
         revision:m.id==="fps"||m.id==="frame_time"?"built-in":(a.metric_versions?.[m.id]||found?.version||a.rule_version||null)};
     }),
   }));
-  const label = [first.project,first.platform,first.device_model||t("未知机型","Unknown device"),cpuFilterLabel("tier",first.tier||cpuUnknown),first.scene||t("未知场景","Unknown scene")].filter(Boolean).join(" · ");
-  const present = sets.flatMap(s=>s.points).flatMap(p=>[p.value,p.budget]).filter(cpuMetricNumber);
-  if (!present.length) {
-    panel.innerHTML = `<h3>${esc(label)}</h3><p class="cpu-series-empty">${t("该指标无可绘制数据。","No data for this metric.")}</p>`;
-    plots.appendChild(panel); return;
+  if(sets.every(s=>s.points.filter(p=>cpuMetricNumber(p.value)).length<2)){
+    const readings=sets.map(({m,points})=>(sets.length>1?esc(cpuMetricLabel(m)):"")+trendSingle(rows,points.map(p=>p.value),v=>cpuFmt(v,m.unit))).join("");
+    panel.innerHTML=trendHeading(label,readings,unit);
+    panel.querySelectorAll("[data-artifact]").forEach(el=>el.onclick=()=>openCpuDetails(el.dataset.artifact));
+    return;
   }
-  const times = rows.map(a=>Date.parse(a.captured_at_utc||""));
-  const proportional = times.length>1 && times.every((v,i)=>Number.isFinite(v)&&(i===0||v>times[i-1]));
-  const x = i => rows.length===1?(W+L-R)/2:L+(W-L-R)*(proportional?(times[i]-times[0])/(times.at(-1)-times[0]):i/(rows.length-1));
+  const present = sets.flatMap(s=>s.points).flatMap(p=>[p.value,p.budget]).filter(cpuMetricNumber);
+  const x = i => trendX(i,rows.length,L,W-R);
   const ymax = Math.max(...present,.01)*1.13, ymin = Math.min(0,...present);
   const y = k => T+(1-(k-ymin)/(ymax-ymin))*(H-T-B);
-  const dates = [0,rows.length-1].filter((d,i,ls)=>ls.indexOf(d)===i).map(i=>{
-    const ts=times[i];
-    return `<text x="${x(i)}" y="${H-10}" text-anchor="${i===0?"start":"end"}">${Number.isFinite(ts)?esc(new Date(ts).toLocaleDateString()):"#"+(i+1)}</text>`;
-  }).join("");
+  const dates = trendTicks(rows,x,H-10);
   function guide(points) {
     const p=points[0];
-    return cpuMetricNumber(p.budget)&&points.every(o=>o.budget===p.budget&&o.op===p.op)?p.budget:null;
+    return trendSameScope(rows)&&cpuMetricNumber(p.budget)&&points.every(o=>o.budget===p.budget&&o.op===p.op)?p.budget:null;
   }
   const legend=sets.map(({m,points,color})=>{
     const value=guide(points);
-    return `<span class="cpu-legend-item" style="color:${color}">${esc(cpuMetricLabel(m))}${value!=null?` <span class="cpu-legend-budget">${t("当前预算","Current budget")} ${esc(cpuFmt(value,m.unit))}</span>`:""}</span>`;
+    return trendLegend(cpuMetricLabel(m),value==null?null:cpuFmt(value,m.unit),color,sets.length>1?color:undefined);
   }).join("");
-  panel.innerHTML = `<h3>${esc(label)} ${!proportional&&rows.length>1?`<small>${t("横轴按采集顺序","X-axis: capture order")}</small>`:""}</h3><div class="cpu-series-legend">${legend}</div>
+  panel.innerHTML = `${trendHeading(label,legend,unit)}
     <svg class="cpu-series-svg" viewBox="0 0 ${W} ${H}" aria-label="${esc(label)}">
     ${[0,.5,1].map(i=>{const n=ymin+(ymax-ymin)*i;return `<line class="grid" x1="${L}" y1="${y(n)}" x2="${W-R}" y2="${y(n)}"/><text x="${L-7}" y="${y(n)+3}" text-anchor="end">${n.toFixed(2)}</text>`;}).join("")}
-    ${sets.map(({points,color})=>{const g=guide(points);return g!=null?`<line class="budget" style="stroke:${color}" x1="${L}" y1="${y(g)}" x2="${W-R}" y2="${y(g)}"/>`:"";}).join("")}
+    ${sets.map(({points,color})=>{const g=guide(points);return g!=null?`<line class="budget" style="stroke:${sets.length>1?color:"#fca65a"}" x1="${L}" y1="${y(g)}" x2="${W-R}" y2="${y(g)}"/>`:"";}).join("")}
     ${sets.map(({m,points,color},j)=>points.map((p,i)=>{
       const ok=cpuMetricNumber(p.value), prev=points[i-1];
-      const line=ok&&prev&&cpuMetricNumber(prev.value)&&p.revision!==null&&p.revision===prev.revision?`<line class="measured" style="stroke:${color}" x1="${x(i-1)}" y1="${y(prev.value)}" x2="${x(i)}" y2="${y(p.value)}" />`:"";
+      const line=ok&&prev&&cpuMetricNumber(prev.value)&&(m.id!=="health"||p.revision===prev.revision)?`<line class="measured" style="stroke:${color}" x1="${x(i-1)}" y1="${y(prev.value)}" x2="${x(i)}" y2="${y(p.value)}" />`:"";
       const evaluated=ok && cpuMetricNumber(p.budget) && (p.op==="lte"||p.op==="gte");
       const delta=evaluated?(p.op==="gte"?p.budget-p.value:p.value-p.budget):null;
       const failed=evaluated && delta>0;
       const cx=x(i), cy=ok?y(p.value):0;
       const attrs=`data-artifact="${esc(p.a.artifact_id)}" data-cpu-stat="${esc(cpuSeriesKey(m))}" ${p.a.blob_available?'role="button" tabindex="0"':""}`;
-      const tip=ok?`<title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${esc(cpuFmt(p.value,m.unit))}${evaluated?" · "+esc(t("预算 ","Budget ")+cpuFmt(p.budget,m.unit)+(failed?" · "+t("未达标，差额 ","Outside budget by ")+cpuFmt(delta,m.unit):"")):""}${p.a.blob_available?"":" · "+t("原文件已清理","Raw file pruned")}</title>`:"";
-      const point=!ok?`<circle class="missing-point" style="stroke:${color}" cx="${cx}" cy="${H-B+4*j}" r="3"><title>${esc(p.a.original_filename)} · ${esc(cpuMetricLabel(m))} · ${t("缺测或待计算","Missing or pending")}</title></circle>`
+      const tip=ok?`<title>${esc(trendPoint(p.a,cpuMetricLabel(m)+" · "+cpuFmt(p.value,m.unit)))}${evaluated?" · "+esc(t("预算 ","Budget ")+cpuFmt(p.budget,m.unit)+(failed?" · "+t("未达标，差额 ","Outside budget by ")+cpuFmt(delta,m.unit):"")):""}${p.a.blob_available?"":" · "+t("原文件已清理","Raw file pruned")}</title>`:"";
+      const point=!ok?`<circle class="missing-point" style="stroke:${color}" cx="${cx}" cy="${H-B+4*j}" r="3"><title>${esc(trendPoint(p.a,cpuMetricLabel(m)+" · "+t("缺测或待计算","Missing or pending")))}</title></circle>`
        :failed?`<path class="measured-point budget-fail" d="M ${cx} ${cy-7} L ${cx+7} ${cy} L ${cx} ${cy+7} L ${cx-7} ${cy} Z" ${attrs}>${tip}</path>`
        :`<circle class="measured-point" style="fill:${color}" cx="${cx}" cy="${cy}" r="5" ${attrs}>${tip}</circle>`;
       return line+point;
@@ -971,16 +1264,15 @@ function renderCpuTrendGroup(plots,rows,definitions) {
     el.onclick=open;
     el.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open();}};
   });
-  plots.appendChild(panel);
 }
 
 async function renderRawWorkspace(app) {
   const rs=STATE.raw;
   const view=["archive","analyze","compare","trend"].includes(rs.view)?rs.view:"archive";
-  const label=view==="trend"?t("趋势","Trends"):view==="compare"?t("采集对比","Compare captures"):t("单份采集详情","Capture detail");
-  app.innerHTML=`${view==="archive"?"":`<div class="ws-bar cpu-route-header"><button class="btn" onclick="returnCpu()">← ${t("返回","Back")}</button><strong>${label}</strong></div>`}<div id="rawBody"></div>`;
+  const label=view==="compare"?t("采集对比","Compare captures"):t("单份采集详情","Capture detail");
+  app.innerHTML=`${view==="archive"||view==="trend"?"":`<div class="ws-bar cpu-route-header"><button class="btn" onclick="returnCpu()">← ${t("返回","Back")}</button><strong>${label}</strong></div>`}<div id="rawBody"></div>`;
   const body=app.querySelector("#rawBody");
-  if(!rs.artifacts.length){body.innerHTML=renderEmptyFormatHero("raw");return;}
+  if(!rs.artifacts.length&&view!=="trend"){body.innerHTML=renderEmptyFormatHero("raw");return;}
   if (view==="archive" || view==="trend") {
     await refreshCpuNavigation();
     if(!body.isConnected)return;
@@ -1005,8 +1297,8 @@ function setRawFrameRange(range) {
 
 function clearRawFilters() {
   STATE.raw.frameRange = "";
-  STATE.raw.threadFilter = "";
-  STATE.raw.categoryFilter = "";
+
+
   STATE.raw.parentFilter = "";
   STATE.raw.swimStart = null;
   STATE.raw.swimEnd = null;
@@ -1014,9 +1306,11 @@ function clearRawFilters() {
   renderApp();
 }
 
-function toggleRawThreadFilter(threadName) {
-  STATE.raw.threadFilter = (STATE.raw.threadFilter === threadName) ? "" : threadName;
-  renderApp();
+function selectRawThread(thread, search="") {
+  if(!thread)return;
+  Object.assign(STATE.raw,{detailThread:thread.id,flameMode:"left_heavy",flameSearch:search,
+    markerSelection:null,focusMarker:null,detailInspect:null});
+  renderApp().then(()=>document.getElementById("cpuFlamePanel")?.scrollIntoView({block:"nearest"}));
 }
 
 let cpuDetailRenderEpoch = 0;
@@ -1164,14 +1458,14 @@ async function renderRawAnalyzeView(container, artId) {
         ${(report.recommendations || []).map((r, rIdx) => `<div style="margin-bottom:10px;padding:8px 10px;background:#090e1a;border-radius:6px;border-left:3px solid #f59e0b">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <div><span class="badge b-warn">${esc(r.severity)}</span> <strong>${esc(t(r.title_zh, r.title_en))}</strong></div>
-            <button class="chip" onclick="investigateRawRecommendation('${esc(artId)}',${rIdx})">🔍 ${t("定位排查", "Investigate")}</button>
+            <button class="chip" onclick="investigateRawRecommendation(${eventValue(artId)},${rIdx})">🔍 ${t("定位排查", "Investigate")}</button>
           </div>
           <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(t(r.recommendation_zh, r.recommendation_en))}</div>
         </div>`).join("") || `<div style="color:#22c55e;margin-bottom:10px">${t("当前帧区间无显著 CPU 退化告警。", "No critical CPU bottlenecks flagged.")}</div>`}
         <div class="scroll-box" style="max-height:215px"><table class="data"><thead><tr><th>Frame</th><th>Total</th><th>Main / Render</th><th>GC.Alloc</th><th>Dominant Self</th></tr></thead><tbody>
           ${(report.worst_frames || []).map(wf => {
             const isActiveSpike = rs.frameRange === `${wf.frame_index}..${wf.frame_index}` || rs.frameRange === String(wf.frame_index);
-            return `<tr class="clickable ${isActiveSpike ? 'selected-row' : ''}" onclick="jumpRawToSpikeFrame('${esc(artId)}',${wf.frame_index})">
+            return `<tr class="clickable ${isActiveSpike ? 'selected-row' : ''}" onclick="jumpRawToSpikeFrame(${eventValue(artId)},${wf.frame_index})">
               <td style="white-space:nowrap"><code>#${wf.frame_index}</code></td>
               <td style="white-space:nowrap"><strong style="color:${wf.frame_ms > 20 ? '#f59e0b' : '#e2e8f0'}">${wf.frame_ms.toFixed(2)} ms</strong></td>
               <td style="white-space:nowrap">${wf.main_busy_ms.toFixed(2)} / ${wf.render_busy_ms.toFixed(2)} ms</td>
@@ -1185,7 +1479,7 @@ async function renderRawAnalyzeView(container, artId) {
       <div class="panel">
         <h3 class="panel-title" style="margin-bottom:10px">🧵 ${t("活跃线程负载 & GC.Alloc 分配热点", "Active Threads & GC.Alloc Hotspots")}</h3>
         <div class="scroll-box" style="max-height:155px;margin-bottom:10px"><table class="data"><thead><tr><th>Thread</th><th>Group</th><th>Busy ms/f</th><th>Wait ms/f</th><th>Max Busy</th><th>GC</th></tr></thead><tbody>
-          ${(report.threads || []).map(th => `<tr class="clickable ${rs.threadFilter === th.thread_name ? 'selected-row' : ''}" onclick="toggleRawThreadFilter(${JSON.stringify(th.thread_name).replace(/"/g, '&quot;')})">
+          ${(report.threads || []).map((th,index) => `<tr class="clickable" data-thread-index="${index}">
             <td><code class="cell-trunc" style="max-width:140px">${esc(th.thread_name)}</code></td><td>${esc(th.group_name || "-")}</td>
             <td style="white-space:nowrap"><strong>${th.avg_busy_ms.toFixed(2)} ms</strong></td><td style="white-space:nowrap;color:var(--muted)">${th.avg_wait_ms.toFixed(2)} ms</td>
             <td style="white-space:nowrap">${th.max_busy_ms.toFixed(2)} ms</td><td style="white-space:nowrap">${th.gc_alloc_bytes > 0 ? fmtBytes(th.gc_alloc_bytes) : "-"}</td>
@@ -1193,7 +1487,7 @@ async function renderRawAnalyzeView(container, artId) {
         </tbody></table></div>
         <h4 style="margin:8px 0 6px;font-size:12px;color:#c084fc">GC.Alloc ${t("分配调用栈热点 (点击进 Sandwich 追查调用者)", "Allocation Hotspots (Click for Sandwich)")}</h4>
         <div class="scroll-box" style="max-height:145px"><table class="data"><thead><tr><th>Caller &rarr; GC.Alloc</th><th>Avg/Frame</th><th>Total</th><th>Count</th></tr></thead><tbody>
-          ${(report.gc_hotspots || []).map(g => `<tr class="clickable" onclick="jumpRawToSandwich(${JSON.stringify(g.marker_name).replace(/"/g, '&quot;')})"><td><code class="cell-trunc" style="max-width:250px" title="${esc(g.marker_name)}">${esc(g.marker_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(g.avg_bytes_per_frame)}</strong></td><td style="white-space:nowrap">${fmtBytes(g.total_bytes)}</td><td>${g.alloc_count}</td></tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e">Zero GC.Alloc!</td></tr>`}
+          ${(report.gc_hotspots || []).map(g => `<tr class="clickable" onclick="jumpRawToSandwich(${eventValue(g.marker_name)})"><td><code class="cell-trunc" style="max-width:250px" title="${esc(g.marker_name)}">${esc(g.marker_name)}</code></td><td style="white-space:nowrap"><strong>${fmtBytes(g.avg_bytes_per_frame)}</strong></td><td style="white-space:nowrap">${fmtBytes(g.total_bytes)}</td><td>${g.alloc_count}</td></tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e">Zero GC.Alloc!</td></tr>`}
         </tbody></table></div>
       </div>
     </div>
@@ -1202,6 +1496,14 @@ async function renderRawAnalyzeView(container, artId) {
   budgetDetails?.addEventListener("toggle", () => {
     if (budgetDetails.isConnected) rs.budgetExpanded = budgetDetails.open;
   });
+  for(const row of container.querySelectorAll("[data-thread-index]")){
+    const summary=report.threads[row.dataset.threadIndex];
+    const name=[summary.group_name,summary.thread_name].filter(Boolean).join(".");
+    const thread=threads.find(x=>x.name===name&&Number(x.id)===summary.thread_id);
+    if(!thread){row.classList.remove("clickable");continue;}
+    row.classList.toggle("selected-row",thread.id===rs.detailThread);
+    row.onclick=()=>selectRawThread(thread);
+  }
   bindCpuDetailControls(ctx);
   await Promise.all([renderCpuFlameSubView(artId),renderCpuMarkerSeries(ctx)]);
 }
@@ -1299,18 +1601,9 @@ function investigateRawRecommendation(artId, idx) {
   if (text.includes("gc") && res.gc_hotspots && res.gc_hotspots.length) {
     jumpRawToSandwich(res.gc_hotspots[0].marker_name);
   } else if (text.includes("render") || text.includes("gpu") || text.includes("draw")) {
-    STATE.raw.categoryFilter = "Render";
-    STATE.raw.flameMode = "left_heavy";
-    renderApp();
-  } else if (text.includes("ui") || text.includes("canvas")) {
-    STATE.raw.categoryFilter = "UI";
-    STATE.raw.flameSearch = "Canvas";
-    STATE.raw.flameMode = "left_heavy";
-    renderApp();
-  } else if (text.includes("script") || text.includes("update")) {
-    STATE.raw.categoryFilter = "Scripts";
-    STATE.raw.flameMode = "left_heavy";
-    renderApp();
+    selectRawThread(cpuDetailData.threads.find(x=>x.role==="render")||cpuDetailData.threads.find(x=>x.role==="main"),"Render");
+  } else if (text.includes("ui") || text.includes("canvas") || text.includes("script") || text.includes("update")) {
+    selectRawThread(cpuDetailData.threads.find(x=>x.role==="main"),/ui|canvas/.test(text)?"Canvas":"Update");
   } else {
     jumpRawToSpikeFrame(artId, res.deep.distribution.max_frame_index);
   }
@@ -1363,7 +1656,7 @@ async function renderCpuFlameSubView(artId) {
         showCpuSampleInspector(ctx,span,lane).catch(showCpuDetailError);
       }});
   } else {
-    opt.innerHTML=`<label>${t("线程","Thread")} <select id="cpuFlameThread" aria-label="Flamegraph thread">${cpuThreadOptions(ctx.threads,rs.detailThread,true)}</select></label>
+    opt.innerHTML=`<label>${t("线程","Thread")} <select id="cpuFlameThread" aria-label="Flamegraph thread">${cpuThreadOptions(ctx.threads,rs.detailThread)}</select></label>
       <label>${t("方向","Direction")} <select id="cpuFlameDirection" aria-label="Flamegraph direction"><option value="forward">${t("正向","Forward")}</option><option value="inverted" ${rs.invertedFlame?"selected":""}>${t("倒置","Inverted")}</option></select></label>`;
     document.getElementById("cpuFlameThread").onchange=ev=>{
       rs.detailThread=ev.target.value;
@@ -1630,7 +1923,7 @@ async function renderRawCompareView(container) {
   const differences=warningKeys.filter(([k])=>records[0]?.[k]!=null&&records[1]?.[k]!=null&&records[0][k]!==records[1][k]);
   container.innerHTML=`
     <div class="panel cpu-compare-head">
-      <button class="btn" id="cpuSwapCompare">⇄ ${t("交换基线与对照","Swap baseline and candidate")}</button>
+
       ${differences.length?`<p class="cpu-compare-warning">${t("采集条件不同：","Different capture conditions: ")}${esc(differences.map(([,label])=>label).join(" · "))}</p>`:""}
     </div>
     ${sides.map((side,i)=>`<section class="panel" id="cpuCompareSide${side}">
@@ -1663,11 +1956,6 @@ async function renderRawCompareView(container) {
     <div class="panel" id="cpuCompareMarker"><h3 class="panel-title">${t("Marker 逐帧自耗时","Marker self time per frame")}</h3>
       <div id="cpuCompareMarkerPlot"></div></div>`;
   const pick=id=>container.querySelector("#"+id);
-  pick("cpuSwapCompare").onclick=()=>{
-    [rs.compLeft,rs.compRight]=[rs.compRight,rs.compLeft];
-    [rs.compFramesA,rs.compFramesB]=[rs.compFramesB,rs.compFramesA];
-    saveCpuRoute();renderApp();
-  };
   for(let i=0;i<2;i++){
     const side=sides[i], el=pick("cpuCompareSide"+side);
     const cv=pick("cvCompareTimeline"+side), id=pair[i], timeline=sources[i].timeline;
@@ -1701,7 +1989,7 @@ async function renderRawCompareView(container) {
     draw();
   }
   const treeLabels=[t("总耗时 Δ (ms)","Total Δ (ms)"),t("均帧 Δ (ms)","Per-frame Δ (ms)"),"Count Δ",
-    t("总耗时差 %","Total Δ %"),t("均帧差 %","Per-frame Δ %"),"A Total (ms)","B Total (ms)",
+    t("总耗时变化贡献率","Total Δ contribution"),t("均帧变化贡献率","Per-frame Δ contribution"),"A Total (ms)","B Total (ms)",
     "A Frames","B Frames","A Count","B Count","A ms/frame","B ms/frame","A ms/call","B ms/call"];
   const formatCell=(n,i)=>n==null?cpuCmpEmpty:typeof n==="bigint"?((i===2&&n>0n?"+":"")+n.toString()):
     cpuCmpNumeric(n,[7,8].includes(i)?0:i===3||i===4?2:3,i<5)+([3,4].includes(i)?"%":"");
@@ -1756,28 +2044,43 @@ async function renderRawCompareView(container) {
       return (ui.descending?-sign:sign)||a.key.localeCompare(b.key);
     };
     const flat=[];
-    const visit=(n,depth)=>{flat.push({n,depth});if(!depth||ui.expanded[n.key])[...n.children].sort(compare).forEach(c=>visit(c,depth+1));};
+    const visit=(n,depth,parent)=>{
+      const item={n,depth,parent,name:n.name,kids:!!n.children.length,open:!depth||!!ui.expanded[n.key]};
+      flat.push(item);
+      if(item.open)[...n.children].sort(compare).forEach(c=>visit(c,depth+1,item));
+    };
     visit(treeRoot,0);
     const label=(title,i)=>`<th aria-sort="${ui.sort===i?(ui.descending?"descending":"ascending"):"none"}"><button type="button" class="chip" data-sort="${i}">${esc(title)}${ui.sort===i?(ui.descending?" ↓":" ↑"):""}</button></th>`;
+    const focused=box.contains(document.activeElement);
     box.innerHTML=`<div class="scroll-box cpu-compare-tree"><table class="data"><thead><tr>${label("Marker",-1)}${treeLabels.map(label).join("")}</tr></thead><tbody></tbody></table></div>`;
     const sc=box.firstElementChild, body=sc.querySelector("tbody"), ncols=treeLabels.length+1, h=32;
     const renderRows=()=>{
       const start=Math.min(flat.length,Math.max(0,Math.floor(sc.scrollTop/h)-10)), end=Math.min(flat.length,start+Math.ceil(sc.clientHeight/h)+22);
       const spacer=n=>n>0?`<tr aria-hidden="true" class="cpu-compare-spacer"><td colspan="${ncols}" style="height:${n*h}px"></td></tr>`:"";
-      body.innerHTML=spacer(start)+flat.slice(start,end).map(({n,depth},i)=>`<tr data-row="${start+i}" class="clickable ${ui.selected===n.key?"selected-row":""}">
-          <td style="padding-left:${8+depth*13}px"><span>${n.children.length&&depth?`<button type="button" class="chip" data-branch aria-expanded="${!!ui.expanded[n.key]}">${ui.expanded[n.key]?"▾":"▸"}</button>`:""} ${esc(n.name)}</span></td>
+      body.innerHTML=spacer(start)+flat.slice(start,end).map(({n,depth},i)=>`<tr data-row="${start+i}" class="clickable ${(ui.treeCursor??ui.selected)===n.key?"selected-row":""}">
+          <td><div class="cpu-path"><span class="marker-name" style="padding-left:${depth*13}px" title="${esc(n.name)}">${n.children.length&&depth?`<button type="button" class="chip" data-branch aria-expanded="${!!ui.expanded[n.key]}">${ui.expanded[n.key]?"▾":"▸"}</button>`:'<i aria-hidden="true"></i>'} ${esc(n.name)}</span></div></td>
           ${get(n).map((v,j)=>`<td>${formatCell(v,j)}</td>`).join("")}
         </tr>`).join("")+spacer(flat.length-end);
     };
+    renderRows();
     sc.scrollTop=restoreScroll||0;
     sc.onscroll=()=>{ui.scroll=sc.scrollTop;renderRows();};
-    body.onclick=e=>{
-      const row=e.target.closest("tr[data-row]");if(!row)return;
-      const n=flat[row.dataset.row].n;
-      if(e.target.closest("[data-branch]")){
+    const nav=stackNavigation(sc,13,h);
+    const sync=()=>nav.sync(flat,flat.find(r=>r.n.key===ui.treeCursor),activate,{draw:renderRows});
+    function activate(item,toggle){
+      const {n,depth}=item;
+      sc.focus({preventScroll:true});
+      ui.treeCursor=n.key;
+      if(toggle&&depth){
         ui.expanded[n.key]=!ui.expanded[n.key];restoreScroll=sc.scrollTop;drawCallView();saveCpuRoute();
-      }else{choose(n);renderRows();}
+      }else{choose(n);renderRows();sync();}
+    }
+    body.onclick=e=>{
+      const row=e.target.closest("tr[data-row]");
+      if(row)activate(flat[row.dataset.row],!!e.target.closest("[data-branch]"));
     };
+    if(focused)sc.focus({preventScroll:true});
+    sync();
     sc.querySelectorAll("[data-sort]").forEach(btn=>btn.onclick=()=>{
       const col=+btn.dataset.sort;ui.descending=col===ui.sort?!ui.descending:col!==-1;ui.sort=col;
       restoreScroll=0;ui.scroll=0;drawCallView();saveCpuRoute();
@@ -1850,21 +2153,23 @@ function mountCpuCompareFlame(cv,root,weight,colors,choose,selected){
     return {n,values,children,slot,depth:1+children.reduce((m,c)=>Math.max(m,c.depth),0)};
   }
   const layout=paired(root);
+  const parents=new WeakMap();
+  let path=[layout];
   cv.height=Math.max(42,layout.depth*rowHeight+6);
   function render(){
     hits.length=0;const {ctx,w,h}=setupHiDpiCanvas(cv);
-    const scale=Math.max(0,w-10)/(layout.slot||1);
+    const focus=path.at(-1), scale=Math.max(0,w-10)/(focus.slot||1);
     ctx.clearRect(0,0,w,h);
-    function visit(cell,x,depth){
-      const {n,values,children}=cell, width=cell.slot*scale;
+    function visit(cell,x,depth,context=false){
+      const {n,values,children}=cell, unit=context?(w-10)/cell.slot:scale,width=cell.slot*unit;
       if(width<.7)return x+width;
       const y=3+depth*rowHeight;
       let start=x;
       values.forEach((value,i)=>{
         if(!value)return;
         ctx.fillStyle=colors[i];
-        ctx.fillRect(start,y,value*scale,rowHeight-2);
-        start+=value*scale;
+        ctx.fillRect(start,y,value*unit,rowHeight-2);
+        start+=value*unit;
       });
       ctx.save();
       ctx.strokeStyle=n.key===selected?"#fff":"#0f172a";
@@ -1876,12 +2181,18 @@ function mountCpuCompareFlame(cv,root,weight,colors,choose,selected){
       const label=n.name+"   "+caption;
       ctx.fillText(ctx.measureText(label).width+12<width?label:n.name,x+6,y+20);
       ctx.restore();
-      hits.push({x,y,w:width,n,values});
+      hits.push({x,y,w:width,n,values,cell});
+      if(context)return;
       let next=x;
-      for(const child of children)next=visit(child,next,depth+1);
+      for(const child of children){parents.set(child,cell);next=visit(child,next,depth+1);}
       return x+width;
     }
-    if(layout.slot>0)visit(layout,4,0);
+    if(layout.slot>0){
+      ctx.globalAlpha=.6;
+      path.slice(0,-1).forEach((cell,i)=>visit(cell,4,i,true));
+      ctx.globalAlpha=1;
+      visit(focus,4,path.length-1);
+    }
     else {
       ctx.fillStyle="#cbd5e1";
       ctx.fillText(t("无可绘制耗时，请检查选区和线程覆盖。","No time to plot. Check range and thread coverage."),8,24);
@@ -1893,7 +2204,12 @@ function mountCpuCompareFlame(cv,root,weight,colors,choose,selected){
     const b=cv.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
     return hits.find(h=>x>=h.x&&x<h.x+h.w&&y>=h.y&&y<h.y+rowHeight);
   }
-  cv.onclick=e=>{const found=hit(e);if(found){selected=found.n.key;choose(found.n);render();}};
+  cv.onclick=e=>{const found=hit(e);if(found){
+    path=[];
+    for(let cell=found.cell;cell;cell=parents.get(cell))path.push(cell);
+    path.reverse();
+    selected=found.n.key;choose(found.n);render();
+  }};
   cv.onmousemove=e=>{
     const found=hit(e);if(!found){hideTip();return;}
     const detail=found.values.map((v,i)=>`${i?"B":"A"}: ${v==null?t("未采到","Unavailable"):cpuCmpNumeric(v)+" ms"}`).join(" · ");
@@ -1994,7 +2310,7 @@ function mountCpuCompareMarker(cv,series,colors,openMenu){
 // Object indices identify entries only within one capture; never match them across A/B.
 const omNav = {
   filters: {platform:[],tier:[],device:[],time:"all",start:"",end:""},
-  excluded: new Set(), baseline:"", trendIds:null, page:0, records:[],
+  excluded: [], baseline:"", trendIds:null, page:0, records:[],
   views: new Map(), origin:null, epoch:0, apiCache:new Map(), inspectorCollapsed:false,
 };
 const omLenses = () => ({
@@ -2027,23 +2343,12 @@ function omUrl() {
   return "#/omem/"+s.view+(s.view==="analyze"&&s.activeId?"/"+encodeURIComponent(s.activeId):"")+(q.size?"?"+q:"");
 }
 function omRoute(view, props={}) {
-  if(view==="analyze"&&(STATE.omem.view==="trend"||STATE.omem.view==="compare")) omNav.origin={view:STATE.omem.view,scroll:window.scrollY};
-  else omNav.origin=null;
   Object.assign(STATE.omem,props,{view});
-  history.pushState(null,"",omUrl());
+  syncHash(true);
   window.scrollTo(0,0);
   return renderApp();
 }
-function omReturn() {
-  if(STATE.omem.view==="analyze" && omNav.origin) {
-    const from=omNav.origin;
-    omNav.origin=null;
-    Object.assign(STATE.omem,{view:from.view});
-    history.replaceState(null,"",omUrl());
-    return renderApp().then(()=>window.scrollTo(0,from.scroll));
-  }
-  return omRoute("archive");
-}
+function omReturn() { return returnCapture(); }
 function omRecords() {
   const matches = new Map(omNav.records.map(r=>[r.artifact_id,r]));
   return STATE.omem.artifacts.map(a=>{
@@ -2055,64 +2360,13 @@ function omDate(a) {
   const ts=Date.parse(a?.captured_at_utc || "");
   return Number.isFinite(ts)?new Date(ts).toLocaleString():"—";
 }
-function omSelectCapture(id) {
-  if(!omNav.baseline || !omRecords().some(a=>a.artifact_id===omNav.baseline && a.blob_available)) {
-    omNav.baseline=id; omRenderArchive(document.getElementById("omemBody")); return;
-  }
-  if(omNav.baseline===id) {
-    omNav.baseline="";omRenderArchive(document.getElementById("omemBody"));return;
-  }
-  return omRoute("compare",{compLeft:omNav.baseline,compRight:id});
-}
-function omRenderArchive(body, keep="") {
-  const fs=omNav.filters, all=omRecords();
-  const byFacet={};
-  for(const [i,k] of cpuGroups.entries()) {
-    byFacet[k]=[...new Set(all.filter(a=>matchCpuFilter(a,fs,cpuGroups.slice(0,i))).map(a=>cpuFilterKey(a,k)))].sort();
-    fs[k]=fs[k].filter(x=>byFacet[k].includes(x));
-  }
-  const filtered=visibleCpuRecords(all,fs), allowed=filtered.filter(a=>!omNav.excluded.has(a.artifact_id));
-  const pageSize=30, pages=Math.max(1,Math.ceil(filtered.length/pageSize));
-  omNav.page=Math.max(0,Math.min(pages-1,omNav.page));
-  const names={platform:t("平台","Platform"),tier:t("档位","Tier"),device:t("设备","Device")};
-  const base=all.find(a=>a.artifact_id===omNav.baseline);
-  body.innerHTML=`<div class="panel om-panel">
-    <div class="panel-hdr"><h2 class="panel-title">${t("Object Memory 采集记录","Object Memory captures")}</h2>
-      <button class="btn btn-primary" id="omTrendOpen" ${allowed.length?"":"disabled"}>${t("查看趋势","View trends")} (${allowed.length})</button></div>
-    <div class="om-facets chip-row">${cpuGroups.map(k=>`<details data-om-facet="${k}" ${k===keep?"open":""}><summary>${names[k]} · ${fs[k].length || t("全部","All")}</summary><div class="om-facet-options">${byFacet[k].map(v=>`<label><input type="checkbox" value="${esc(v)}" ${fs[k].includes(v)?"checked":""}> ${esc(cpuFilterLabel(k,v))}</label>`).join("")||t("无选项","No options")}</div></details>`).join("")}
-      <label>${t("采集时间","Capture date")} <select id="omDatePreset">${[["all",t("全部","All")],["7",t("最近 7 天","Last 7 days")],["30",t("最近 30 天","Last 30 days")],["custom",t("自定义","Custom")]].map(([id,l])=>`<option value="${id}" ${id===fs.time?"selected":""}>${l}</option>`).join("")}</select></label>
-      ${fs.time==="custom"?`<label>${t("起始","From")} <input type="date" id="omDateStart" value="${esc(fs.start)}"></label><label>${t("结束","To")} <input type="date" id="omDateEnd" value="${esc(fs.end)}"></label>`:""}
-      <button class="chip" id="omClearFilters">${t("清除筛选","Clear filters")}</button>
-    </div>
-    ${omNav.summaryError?`<p class="cpu-compare-warning">${t("预算摘要暂不可用：","Budget summaries unavailable: ")}${esc(omNav.summaryError)}</p>`:""}
-    ${base?`<p>${t("基线 A：","Baseline A: ")}${esc(base.original_filename)} · ${t("再选择一份采集开始对比","Choose one other capture to compare")}</p>`:""}
-    <div class="scroll-box"><table class="data"><thead><tr><th>${t("趋势","Trend")}</th><th>${t("采集","Capture")}</th><th>${t("平台 / 档位 / 设备","Platform / Tier / Device")}</th><th>${t("采集时间","Captured")}</th><th>${t("追踪总量","Total tracked")}</th><th>${t("操作","Actions")}</th></tr></thead><tbody>
-      ${filtered.slice(omNav.page*pageSize,(omNav.page+1)*pageSize).map(a=>`<tr data-om-record="${esc(a.artifact_id)}"><td><input type="checkbox" aria-label="${esc(t("纳入趋势","Include in trends")+" "+a.original_filename)}" data-om-include="${esc(a.artifact_id)}" ${omNav.excluded.has(a.artifact_id)?"":"checked"}></td><td>${esc(a.original_filename)}<small class="om-context">${esc([a.project,a.scene,a.app_version].filter(Boolean).join(" · "))}</small></td><td>${esc([a.platform||cpuFilterLabel("platform",cpuUnknown),cpuFilterLabel("tier",a.tier||cpuUnknown),a.device_model||cpuFilterLabel("device",cpuUnknown)].join(" · "))}</td><td>${esc(omDate(a))}</td><td>${omBytes(omTotal(a)?.value ?? a.payload?.total_tracked_bytes)} ${omStamp(omTotal(a))}</td><td><div class="chip-row"><button class="chip" data-om-open="${esc(a.artifact_id)}" ${a.blob_available?"":"disabled"}>${t("打开","Open")}</button><button class="chip ${base?.artifact_id===a.artifact_id?"active":""}" data-om-compare="${esc(a.artifact_id)}" ${a.blob_available?"":"disabled"}>${base?.artifact_id===a.artifact_id?t("取消 A","Clear A"):base?t("用作 B","Set B"):t("设为 A","Set A")}</button></div></td></tr>`).join("")||`<tr><td colspan="6">${t("没有符合筛选的采集。","No captures match the filters.")}</td></tr>`}
-    </tbody></table></div>
-    ${pages>1?`<div class="pager-bar"><span>${omNav.page+1} / ${pages}</span><button id="omPagePrev" class="chip" ${omNav.page?"":"disabled"}>←</button><button id="omPageNext" class="chip" ${omNav.page<pages-1?"":"disabled"}>→</button></div>`:""}
-  </div>`;
-  function changed(k){omNav.page=0;omRenderArchive(body,k);}
-  body.querySelectorAll("[data-om-facet] input").forEach(el=>el.onchange=()=>{
-    const k=el.closest("[data-om-facet]").dataset.omFacet;
-    fs[k]=el.checked?[...fs[k],el.value]:fs[k].filter(x=>x!==el.value);
-    changed(k);
+function omRenderArchive(body){
+  renderCaptureList(body,{
+    nav:omNav,records:omRecords(),module:"omem",detail:"analyze",
+    title:t("Object Memory 采集记录","Object Memory captures"),
+    headers:[t("追踪总量","Total tracked")],
+    cells:a=>`<td>${omBytes(omTotal(a)?.value??a.payload?.total_tracked_bytes)} ${omStamp(omTotal(a))}</td>`,
   });
-  body.querySelector("#omDatePreset").onchange=e=>{fs.time=e.target.value;changed();};
-  for(const [id,k] of [["omDateStart","start"],["omDateEnd","end"]]){
-    const el=body.querySelector("#"+id);
-    if(el)el.onchange=()=>{fs[k]=el.value;if(fs.start&&fs.end&&fs.start>fs.end)fs[k==="start"?"end":"start"]=el.value;changed();};
-  }
-  body.querySelector("#omClearFilters").onclick=()=>{Object.assign(fs,{platform:[],tier:[],device:[],time:"all",start:"",end:""});changed();};
-  for(const [id,inc] of [["omPagePrev",-1],["omPageNext",1]]){
-    const el=body.querySelector("#"+id);if(el)el.onclick=()=>{omNav.page+=inc;omRenderArchive(body);};
-  }
-  body.querySelectorAll("[data-om-include]").forEach(el=>el.onchange=()=>{
-    if(el.checked) omNav.excluded.delete(el.dataset.omInclude); else omNav.excluded.add(el.dataset.omInclude);
-    omRenderArchive(body);
-  });
-  body.querySelectorAll("[data-om-open]").forEach(el=>el.onclick=()=>omRoute("analyze",{activeId:el.dataset.omOpen}));
-  body.querySelectorAll("[data-om-compare]").forEach(el=>el.onclick=()=>omSelectCapture(el.dataset.omCompare));
-  body.querySelector("#omTrendOpen").onclick=()=>{omNav.trendIds=allowed.map(a=>a.artifact_id);omRoute("trend");};
 }
 function omTotal(a) {
   return a.metrics?.find(m=>["total","total_tracked","total_tracked_bytes","tracked_total"].includes(m.id));
@@ -2128,23 +2382,24 @@ function omStamp(m) {
 const omMetricValue = (m,v) => m?.unit==="score" ? (omFinite(v)?v.toFixed(2):"—") : m?.unit==="count" ? omInt(v) : omBytes(v);
 function omRenderTrend(body) {
   const ids=omNav.trendIds?new Set(omNav.trendIds):null;
-  const ordered=omRecords().filter(a=>!ids||ids.has(a.artifact_id)).reverse();
-  const defs=new Map(), groups=new Map();
+  const ordered=omRecords().filter(a=>!ids||ids.has(a.artifact_id)).sort(trendCaptureOrder);
+  const defs=new Map();
   for(const a of ordered) {
     if(omFinite(a.health?.score)) defs.set("health",{id:"health",label:t("健康分","Health score"),unit:"score"});
-    for(const m of a.metrics||[]) if(omFinite(m.budget)||m===omTotal(a)) if(!defs.has(m.id)) defs.set(m.id,m);
-    const key=JSON.stringify([a.project,a.platform,a.tier,a.device_model||a.artifact_id,a.scene||a.artifact_id]);
-    if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);
+    for(const m of a.metrics||[]) if(omFinite(m.budget)||m===omTotal(a)) defs.set(JSON.stringify([m.id,m.unit]),m);
   }
-  const get=(a,m)=>m.id==="health"?{value:a.health?.score}:a.metrics?.find(x=>x.id===m.id);
+  const get=(a,m)=>m.id==="health"?{value:a.health?.score}:a.metrics?.find(x=>x.id===m.id&&x.unit===m.unit);
   function graph(rows,m) {
-    const W=880,H=174,L=85,R=20,T=16,B=28;
+    const W=880,H=176,L=90,R=30,T=21,B=30;
     const pts=rows.map(a=>[a,get(a,m)]);
+    const readings=pts.map(([,v])=>v?.value);
+    const card=(legend,plot)=>trendCard(m.id,m.label,legend,plot,`data-om-chart="${esc(m.id)}"`);
+    if(readings.filter(Number.isFinite).length<2)return card(trendSingle(rows,readings,v=>omMetricValue(m,v),"data-om-point"));
     const values=pts.flatMap(([,r])=>[r?.value,r?.budget]).filter(omFinite);
     const top=Math.max(1,...values)*1.13;
-    const x=i=>rows.length===1?(W+L-R)/2:L+(W-L-R)*i/(rows.length-1);
+    const x=i=>trendX(i,rows.length,L,W-R);
     const y=v=>T+(H-T-B)*(1-v/top);
-    const first=pts[0]?.[1]?.budget, guide=omFinite(first)&&pts.every(([,v])=>v?.budget===first)?first:null;
+    const first=pts[0]?.[1]?.budget, guide=trendSameScope(rows)&&omFinite(first)&&pts.every(([,v])=>v?.budget===first)?first:null;
     let svg="";
     for(let i=0;i<=2;i++){
       const val=top*i/2, yy=y(val);
@@ -2154,20 +2409,18 @@ function omRenderTrend(body) {
     pts.forEach(([a,v],i)=>{
       if(!omFinite(v?.value))return;
       const prev=pts[i-1], measured=v.value, xx=x(i), yy=y(measured);
-      if(omFinite(prev?.[1]?.value) && (prev[0].rules_version||prev[0].rule_version)===(a.rules_version||a.rule_version)) svg+=`<line class="om-plot-line" x1="${x(i-1)}" x2="${xx}" y1="${y(prev[1].value)}" y2="${yy}"/>`;
+      if(omFinite(prev?.[1]?.value) && (m.id!=="health"||(prev[0].rules_version||prev[0].rule_version)===(a.rules_version||a.rule_version))) svg+=`<line class="om-plot-line" x1="${x(i-1)}" x2="${xx}" y1="${y(prev[1].value)}" y2="${yy}"/>`;
       const fail=omFinite(v.budget)&&measured>v.budget;
       const budget=omFinite(v.budget)?` · ${t("预算","Budget")} ${omMetricValue(m,v.budget)} · ${omDelta(measured-v.budget)}`:"";
-      svg+=`<g ${a.blob_available?`data-om-point="${esc(a.artifact_id)}" role="button" tabindex="0"`:""} class="${fail?"om-plot-over":"om-plot-point"}"><title>${esc(a.original_filename+" · "+omMetricValue(m,measured)+budget)}</title>${fail?`<path d="M ${xx} ${yy-7} L ${xx+7} ${yy} L ${xx} ${yy+7} L ${xx-7} ${yy} Z"/>`:`<circle cx="${xx}" cy="${yy}" r="5"/>`}</g>`;
+      svg+=`<g ${a.blob_available?`data-om-point="${esc(a.artifact_id)}" role="button" tabindex="0"`:""} class="${fail?"om-plot-over":"om-plot-point"}"><title>${esc(trendPoint(a,omMetricValue(m,measured)+budget))}</title>${fail?`<path d="M ${xx} ${yy-7} L ${xx+7} ${yy} L ${xx} ${yy+7} L ${xx-7} ${yy} Z"/>`:`<circle cx="${xx}" cy="${yy}" r="5"/>`}</g>`;
     });
-    for(const i of new Set([0,rows.length-1]))svg+=`<text x="${x(i)}" y="${H-5}" text-anchor="${i?"end":"start"}">#${i+1}</text>`;
-    const groupName=[rows[0].project,rows[0].platform,rows[0].device_model,rows[0].scene].filter(Boolean).join(" · ");
-    return `<div class="om-plot"><h4>${esc(groupName)}${guide!=null?` · ${t("预算","Budget")} ${omMetricValue(m,guide)}`:""}</h4><svg viewBox="0 0 ${W} ${H}" aria-label="${esc(m.label)}">${svg}</svg>${pts.some(([,v])=>!omFinite(v?.value))?`<small>${t("缺测点不连线","Missing readings remain gaps")}</small>`:""}</div>`;
+    svg+=trendTicks(rows,x,H-5);
+    return card(trendLegend(t("实测","Measured"),guide==null?null:omMetricValue(m,guide)),
+      `<div class="om-plot"><svg viewBox="0 0 ${W} ${H}" aria-label="${esc(m.label)}">${svg}</svg></div>`);
   }
-  body.innerHTML=`<div class="panel om-panel"><h2 class="panel-title">${t("Object Memory 趋势","Object Memory trends")}</h2>
-    <p>${t("配置指标依次展开；虚线是预算，红色菱形表示超过预算。横轴按采集顺序。","Configured metrics are shown in order. Dashed guides are budgets; red diamonds exceed them. X axis shows capture order.")}</p>
+  body.innerHTML=`${trendHeader(ordered.length,"omem")}
     ${omNav.summaryError?`<p class="cpu-compare-warning">${t("预算摘要暂不可用","Budget summaries unavailable")}</p>`:""}
-    <div id="omTrendPlots">${[...defs.values()].map(m=>`<section data-trend-item="${esc(m.id)}" data-om-chart="${esc(m.id)}"><h3>${esc(m.label)}</h3>${[...groups.values()].filter(rs=>rs.some(a=>get(a,m))).map(rs=>graph(rs,m)).join("")}</section>`).join("")||`<p>${t("没有可绘制的预算数据。","No budget data available to plot.")}</p>`}</div>
-    </div>`;
+    <div class="trend-grid" id="omTrendPlots">${[...defs.values()].map(m=>graph(ordered,m)).join("")||`<p>${t("没有可绘制的预算数据。","No budget data available to plot.")}</p>`}</div>`;
   mountTrendOrder(body.querySelector("#omTrendPlots"),"omem");
   body.querySelectorAll("[data-om-point]").forEach(el=>{
     const open=()=>omRoute("analyze",{activeId:el.dataset.omPoint});
@@ -2212,7 +2465,10 @@ function omBudgetDetail(r) {
 }
 // Render an ordered projection. Sorting and search never use the viewport as a data limit.
 function omWindow(host, columns, rows, opts={}) {
-  const rowH=34, over=9;
+  const rowH=opts.rowHeight||34, over=9;
+  if(!opts.tree&&host.pathNav){
+    host.pathNav.dispose();delete host.pathNav;delete host.focusKey;
+  }
   const cssCols=columns.map(c=>c.fr||"minmax(85px,1fr)").join(" ");
   host.innerHTML=`<div class="om-table" role="table" aria-rowcount="${rows.length+1}" style="--om-cols:${cssCols}">
     <div class="om-table-head om-table-row" role="row">${columns.map(c=>`<div role="columnheader" ${opts.sort?.key===c.key?`aria-sort="${opts.sort.asc?"ascending":"descending"}"`:""}>${c.key?`<button data-om-sort="${esc(c.key)}" type="button">${esc(c.title)}${opts.sort?.key===c.key?(opts.sort.asc?" ↑":" ↓"):""}</button>`:esc(c.title)}</div>`).join("")}</div>
@@ -2230,10 +2486,45 @@ function omWindow(host, columns, rows, opts={}) {
     const sort=e.target.closest("[data-om-sort]");
     if(sort){opts.onSort?.(sort.dataset.omSort);return;}
     const row=e.target.closest("[data-om-row]");
-    if(row) opts.onClick?.(rows[Number(row.dataset.omRow)],e);
+    if(!row)return;
+    const item=rows[Number(row.dataset.omRow)];
+    if(opts.tree){
+      host.focus({preventScroll:true});
+      host.focusKey=opts.tree(item).key;
+    }
+    opts.onClick?.(item,e);
+    if(opts.tree&&host.syncFocus)host.syncFocus();
+
   };
   draw();
-  return {draw:()=>{draw.last=null;draw();}};
+  const view={draw:()=>{draw.last=null;draw();}};
+  if(opts.tree){
+    const nav=host.pathNav??=stackNavigation(host,opts.step||15,rowH);
+    const parents=[];
+    const paths=rows.map((r,i)=>{
+      const item={...opts.tree(r),depth:r.depth,index:i,parent:parents[r.depth-1]};
+      parents[r.depth]=item;
+      return item;
+    });
+    const move=(item,toggle)=>{
+      host.focusKey=item.key;
+      const i=item.index;
+      if(i*rowH<host.scrollTop)host.scrollTop=i*rowH;
+      if((i+2)*rowH>host.scrollTop+host.clientHeight)host.scrollTop=(i+2)*rowH-host.clientHeight;
+      draw();
+      const row=sizer.querySelector(`[data-om-row="${i}"]`);
+      if(!toggle&&opts.onFocus){opts.onFocus(rows[i]);host.syncFocus();return;}
+      if(!toggle&&opts.groupOnly&&item.kids){host.syncFocus();return;}
+      row?.querySelector(toggle?'button.om-toggle':'button.om-link')?.click();
+    };
+    host.syncFocus=()=>{
+      const item=paths.find(r=>r.key===host.focusKey)??paths.find(r=>opts.selected?.(rows[r.index]));
+      nav.sync(paths,item,move,view);
+      if(opts.groupOnly)for(const el of sizer.children)el.classList.toggle('focused-path',Number(el.dataset.omRow)===item?.index);
+    };
+    host.syncFocus();
+  }
+  return view;
 }
 const omName = o => o?.name || t("未命名","Unnamed");
 const omRetainerHint = () => t("这份快照的引用图只记录已采到的关系，并非完整持有证明。","The snapshot reports captured references, not proof of ownership or reclaimability.");
@@ -2311,7 +2602,7 @@ function omNodeLabel(n) {
   return n.label;
 }
 function omTreeColumns(tab,model,compare){
-  const first={key:"label",title:t("名称","Name"),fr:"minmax(205px,2.3fr)",cell:({node,depth,kids,expanded})=>`<span class="om-tree-label" style="padding-left:${Math.min(72,depth*13)}px">${kids?`<button class="om-toggle" data-om-expand aria-label="${expanded?t("折叠","Collapse"):t("展开","Expand")}" aria-expanded="${!!expanded}">${expanded?"▾":"▸"}</button>`:"<span class=om-toggle> </span>"}<button class="om-link" title="${esc(omNodeLabel(node))}">${esc(omNodeLabel(node))}</button></span>`};
+  const first={key:"label",title:t("名称","Name"),fr:"minmax(205px,2.3fr)",cell:({node,depth,kids,expanded})=>`<span class="om-tree-label" style="padding-left:${depth*15}px">${kids?`<button class="om-toggle" data-om-expand aria-label="${expanded?t("折叠","Collapse"):t("展开","Expand")}" aria-expanded="${!!expanded}">${expanded?"▾":"▸"}</button>`:"<span class=om-toggle> </span>"}<button class="om-link" title="${esc(omNodeLabel(node))}">${esc(omNodeLabel(node))}</button></span>`};
   if(compare) {
     const deltaCount={key:"delta_count",title:t("数量 Δ","Count Δ"),cell:r=>omSigned(r.node.delta_count)};
     const deltaBytes={key:"delta_bytes",title:t("总量 Δ","Total Δ"),cell:r=>omDelta(r.node.delta_bytes)};
@@ -2465,6 +2756,7 @@ async function omRenderLens(body,view,a,b,deep){
       }
       const rows=omTreeRows(tree,v,compare),cols=omTreeColumns(tab,tree,compare);
       painter=omWindow(main,cols,rows,{
+        tree:r=>({key:r.node.id,name:omNodeLabel(r.node),open:!!r.expanded,kids:r.kids}),
         sort:v.sort,scroll:v.scroll,selected:r=>r.node.id===v.selectedNode,
         onScroll:n=>{v.scroll=n;},
         onSort:key=>{v.sort=omNextSort(v.sort,key);v.scroll=0;paint();},
@@ -2519,9 +2811,9 @@ async function renderOmemWorkspace(app) {
   const type=["archive","trend","analyze","compare"].includes(os.view)?os.view:"archive";
   if(type!==os.view)os.view=type;
   const title={archive:t("采集记录","Captures"),trend:t("趋势","Trends"),analyze:t("单份采集详情","Capture detail"),compare:t("对比详情","Compare captures")};
-  app.innerHTML=`${type==="archive"?"":`<div class="ws-bar om-route"><button class="btn" id="omReturn">← ${t("返回","Back")}</button><strong>${title[type]}</strong></div>`}<div id="omemBody"></div>`;
-  const body=app.querySelector("#omemBody"); if(type!=="archive")app.querySelector("#omReturn").onclick=()=>omReturn();
-  if(!os.artifacts.length){body.innerHTML=renderEmptyFormatHero("omem");return;}
+  app.innerHTML=`${type==="archive"||type==="trend"?"":`<div class="ws-bar om-route"><button class="btn" id="omReturn">← ${t("返回","Back")}</button><strong>${title[type]}</strong></div>`}<div id="omemBody"></div>`;
+  const body=app.querySelector("#omemBody"); if(type!=="archive"&&type!=="trend")app.querySelector("#omReturn").onclick=()=>omReturn();
+  if(!os.artifacts.length&&type!=="trend"){body.innerHTML=renderEmptyFormatHero("omem");return;}
   try {const listing=await omApi("workbench");if(epoch!==omNav.epoch||!body.isConnected)return;omNav.records=listing.records||[];omNav.summaryError="";}
   catch(err){if(epoch!==omNav.epoch||!body.isConnected)return;omNav.records=[];omNav.summaryError=err.message;}
   if(type==="archive"){omRenderArchive(body);return;}
@@ -2538,7 +2830,7 @@ async function renderOmemWorkspace(app) {
   const view=omTabsState(a,b),lensLabels=omLenses();
   const tabs=compare?["category","references"]:["category","orphans","duplicates","references"];
   body.innerHTML=`<div class="panel om-capture-head"><div class="panel-hdr"><h2 class="panel-title">${esc(b?a.original_filename+"  ⇄  "+b.original_filename:a.original_filename)}</h2>
-    ${b?`<div class="chip-row"><button class="chip" id="omOpenA">${t("打开 A","Open A")}</button><button class="chip" id="omOpenB">${t("打开 B","Open B")}</button><button class="btn" id="omSwap">${t("交换基线","Swap baseline")}</button></div>`:""}</div>
+    ${b?`<div class="chip-row"><button class="chip" id="omOpenA">${t("打开 A","Open A")}</button><button class="chip" id="omOpenB">${t("打开 B","Open B")}</button></div>`:""}</div>
     <p>${[a,b].filter(Boolean).map((r,i)=>esc((b?(i?"B · ":"A · "):"")+[r.device_model,r.scene,r.app_version,omDate(r)].filter(Boolean).join(" · "))).join(" / ")}</p></div>
     ${omMetricCards(a,b,deep)}
     ${b?"":omBudgetDetail(a)}
@@ -2575,10 +2867,6 @@ async function renderOmemWorkspace(app) {
   if(compare){
     body.querySelector("#omOpenA").onclick=()=>omRoute("analyze",{activeId:a.artifact_id});
     body.querySelector("#omOpenB").onclick=()=>omRoute("analyze",{activeId:b.artifact_id});
-    body.querySelector("#omSwap").onclick=()=>{
-      Object.assign(os,{compLeft:b.artifact_id,compRight:a.artifact_id});
-      history.replaceState(null,"",omUrl());omTabsState(b,a).tab=view.tab;renderApp();
-    };
   }else{
     const details=body.querySelector("#omBudgetDetails");
     details.open=view.budgetOpen;details.ontoggle=()=>{view.budgetOpen=details.open;};
@@ -2596,37 +2884,16 @@ async function renderSnapWorkspace(app) {
   const activeArt = arts.find(a => a.artifact_id === ss.activeId);
   const inSingleLens = ["summary", "query", "waste_memmap"].includes(ss.view);
 
-  const pickerHtml = (inSingleLens && arts.length) ? `
-    <div class="chip-row">
-      <span style="color:var(--muted);font-size:12px">${t("当前 .snap 快照:", "Active .snap:")}</span>
-      <select onchange="resetArtifactLocalState('snap');STATE.snap.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:250px">
-        ${arts.filter(a => a.blob_available).map(a => {
-          const m = a.payload || {};
-          return `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ss.activeId ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)} · ${fmtBytes(m.committed_bytes || 0)})</option>`;
-        }).join("")}
-      </select>
-      ${activeArt ? `
-        <button class="btn" onclick="STATE.snap.compLeft='${esc(activeArt.artifact_id)}';STATE.snap.compareSub='diff';switchModuleView('compare')">⇄ ${t("设为对比 A", "Compare A")}</button>
-        <button class="btn" onclick="STATE.snap.compRight='${esc(activeArt.artifact_id)}';STATE.snap.compareSub='diff';switchModuleView('compare')">⇄ ${t("设为对比 B", "Compare B")}</button>
-      ` : ""}
-    </div>` : `<div></div>`;
-
-  app.innerHTML = `
-    <div class="ws-bar">
-      <div class="subtabs">
-        <button class="${ss.view === 'summary' ? 'active' : ''}" onclick="switchModuleView('summary')">📊 ${t("总览与二维支配树", "Summary & 2D Dominator")}</button>
-        <button class="${ss.view === 'query' ? 'active' : ''}" onclick="switchModuleView('query')">🔎 ${t("OQL 查询与托管堆检视", "OQL, GC Paths & dumpobj")}</button>
-        <button class="${ss.view === 'waste_memmap' ? 'active' : ''}" onclick="switchModuleView('waste_memmap')">🧹 ${t("浪费审计与虚拟内存段", "Waste Audit & 64-bit VM Map")}</button>
-        <button class="${ss.view === 'compare' ? 'active' : ''}" onclick="switchModuleView('compare')">⚖ ${t("快照对比与切场景泄漏", ".snap Diff & Scene Leak")}</button>
-        <button class="${ss.view === 'archive' ? 'active' : ''}" onclick="switchModuleView('archive')">🗂 ${t(".snap 快照库与趋势门禁", ".snap Archive & Gate")} (${arts.length})</button>
-      </div>
-      ${pickerHtml}
-    </div>
-    <div id="snapBody"></div>`;
+  app.innerHTML=`${inSingleLens?`<div class="ws-bar cpu-route-header">${archiveBack()}<strong>${t("单份采集详情","Capture detail")}</strong></div>`:""}<div id="snapBody"></div>`;
 
   const body = document.getElementById("snapBody");
-  if (!arts.length) {
-    body.innerHTML = renderEmptyFormatHero("snap");
+  if(ss.view==="trend"){
+    const chosen=arts.filter(a=>!ss.trendIds?.length||ss.trendIds.includes(a.artifact_id));
+    body.innerHTML=`${trendHeader(chosen.length)}<div id="snapTrends"></div>`;
+    return mountSnapTrends(body,chosen);
+  }
+  if (!arts.length && ss.view!=="archive") {
+    body.innerHTML = archiveBack()+renderEmptyFormatHero("snap");
     return;
   }
 
@@ -2635,95 +2902,523 @@ async function renderSnapWorkspace(app) {
       body.innerHTML = `<div class="panel">${t("该 .snap 原始包已被清理，请在快照库查看历史摘要或抓取新 .snap。", "Snapshot blob pruned; capture or import a new .snap.")}</div>`;
       return;
     }
-    if (ss.view === "summary") await renderSnapSummaryAndTreemap(body, activeArt.artifact_id);
-    else if (ss.view === "query") await renderSnapOqlAndNodeInspector(body, activeArt.artifact_id);
-    else await renderSnapWasteAndMemmap(body, activeArt.artifact_id);
+    await renderSnapSummaryAndTreemap(body,activeArt.artifact_id);
   } else if (ss.view === "compare") {
-    await renderMemoryFormatCompareView(body, "snap");
+    if(![ss.compLeft,ss.compRight].every(id=>arts.some(a=>a.artifact_id===id&&a.blob_available))){
+      body.innerHTML=archiveBack()+" 对比记录不可用";return;
+    }
+    const pair=JSON.stringify([ss.compLeft,ss.compRight]);
+    if(ss.diffPair!==pair){ss.diffPair=pair;ss.diffTab="refs";}
+    if(ss.compareSub==="leak3")body.innerHTML=archiveBack()+'<div id="leakBody"></div>';
+    await renderMemoryFormatCompareView(body.querySelector("#leakBody")||body, "snap");
   } else {
     await renderSnapArchiveAndGateView(body);
   }
 }
 
+function snapRefLabels(){return {
+    handles:"GCHandle", managedRoots:t("托管根","Managed roots"), statics:t("静态入口","Static roots"),
+    nativeRoots:t("原生根标记","Native root flags"), noIncoming:t("无入引用的 Unity 对象","Unity objects without incoming references"),
+    unresolved:t("未解析入口的托管对象","Managed objects without resolved roots"),
+    unrooted:t("无已知根的环及下游","Unrooted cycles and descendants"), cycle:t("引用环","Cycle")
+  };
+}
+
+// Keep each analysis mounted so its selection, expansion and scroll survive tab changes.
+function snapAnalysisTabs(split,inspector,artId){
+  const root=split.parentElement;
+  const lens=split.querySelector(".om-lens");
+  const ledger=root.querySelector("[data-snap-ledger]");
+  const diff=!artId;
+  const entries=[
+    ["dom",t("二维支配图","Dominator map"),lens.querySelector("canvas").closest(".panel")],
+    ["refs",t("引用链聚合","Reference rollup"),lens.querySelector("#snapReferences,#snapRefDiff")],
+    ["native",t("Native 分配","Native allocations"),lens.querySelector("#snapAllocations,#snapAllocDiff").closest(".panel")]
+  ];
+  if(!diff){
+    for(const [key,label,load] of [
+      ["query","OQL",renderSnapOqlAndNodeInspector],
+      ["waste_memmap",t("虚拟内存段","VM map"),renderSnapWasteAndMemmap]
+    ]){
+      const panel=document.createElement("section");
+      split.after(panel);
+      entries.push([key,label,panel,load]);
+    }
+  }
+  if(ledger)entries.push(["ledger",t("内存账本","Memory ledger"),ledger]);
+  const bar=document.createElement("div");
+  bar.className="snap-tools";
+  const tabs=document.createElement("div");
+  tabs.className="snap-analysis-tabs";
+  tabs.setAttribute("role","tablist");
+  tabs.setAttribute("aria-label",t("快照分析","Snapshot analysis"));
+  bar.append(tabs);
+  (ledger||split).before(bar);
+  if(diff){
+    const filter=document.createElement("label");
+    filter.innerHTML=`<input type="checkbox" ${STATE.snap.compShowUnchanged?"checked":""}> ${t("显示未变化项","Show unchanged")}`;
+    filter.firstChild.onchange=e=>{
+      STATE.snap.compShowUnchanged=e.target.checked;
+      renderApp();
+    };
+    bar.append(filter);
+  }
+  function activate(key,refresh=false){
+    const entry=entries.find(row=>row[0]===key)||entries[1];
+    const [active,,panel,load]=entry;
+    if(diff)STATE.snap.diffTab=active;
+    split.hidden=!lens.contains(panel);
+    entries.forEach(([, ,p],i)=>{
+      const visible=p===panel;
+      p.hidden=!visible;
+      tabs.children[i].setAttribute("aria-selected",String(visible));
+      tabs.children[i].tabIndex=visible?0:-1;
+    });
+    if(active==="dom")split.redraw?.();
+    panel.querySelectorAll(".om-virtual").forEach(el=>el.onscroll?.());
+    if(panel.restoreSelection)panel.restoreSelection();
+    else inspector.show(null);
+    if(load&&(refresh||!panel.firstChild)){
+      const host=document.createElement("div");
+      host.textContent=t("加载中…","Loading…");
+      panel.replaceChildren(host);
+      load(host,artId).catch(err=>{host.textContent=err.message;});
+    }else if(active==="waste_memmap"&&panel.querySelector("canvas"))renderSnapMemmapSection();
+  }
+  entries.forEach(([key,label,p],i)=>{
+    p.id||="snapAnalysis-"+key;
+    const b=document.createElement("button");
+    b.id=p.id+"Tab";
+    b.type="button";
+    b.textContent=label;
+    b.setAttribute("role","tab");
+    b.setAttribute("aria-controls",p.id);
+    p.setAttribute("role","tabpanel");
+    p.setAttribute("aria-labelledby",b.id);
+    b.onclick=()=>activate(key);
+    b.onkeydown=e=>{
+      const n=entries.length,next={ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[e.key];
+      if(next==null)return;
+      e.preventDefault();tabs.children[next].focus();activate(entries[next][0]);
+    };
+    tabs.append(b);
+  });
+  if(!diff){
+    root.openAnalysis=key=>{
+      activate(key,true);
+      bar.scrollIntoView({block:"nearest"});
+    };
+    const initial=STATE.snap.view;
+    if(initial!=="summary"){STATE.snap.view="summary";syncHash();}
+    activate(initial);
+  }else activate(STATE.snap.diffTab);
+  return (panel,restore)=>{
+    panel.restoreSelection=restore;
+    if(!panel.hidden)restore();
+  };
+}
+
+function snapOpenAnalysis(key){
+  const body=document.getElementById("snapBody");
+  if(body?.openAnalysis)body.openAnalysis(key);
+  else switchModuleView(key);
+}
+
+function snapInspector(split, artId) {
+  const box=split.querySelector("#snapObjectDetail");
+  const toggle=split.querySelector("#snapInspectorToggle");
+  let index=new Map(),side="",record=null;
+  let current=null, version=0, ready=false;
+  const link=(id,label)=>index.has(id)?
+    `<button class="snap-peer" data-peer="${id}">#${id} ${esc(label)}</button>`:esc(label);
+  function part(d){
+    const nat=d.native_details, m=d.managed_details;
+    const peers=(list,label)=>list?.length?`<details><summary>${label} (${list.length})</summary>
+      ${list.map(p=>`<div><code>${esc(p.edge)}</code> ${link(p.node_id,p.display)}</div>`).join("")}</details>`:"";
+    const chain=d.backtrace?.shortest_path_from_root||[];
+    return `<section>
+      <strong>${nat?"Native":"C#"} #${d.node_id} · ${fmtBytes(d.shallow_bytes)}</strong>
+      <p>${esc(d.display)}</p>
+      ${nat?`<div>Instance ID ${esc(String(nat.instance_id))} · ${esc(nat.address_hex)}</div>`:""}
+      ${m?.assembly?`<div>${esc(m.assembly)}</div>`:""}
+      ${peers(d.incoming_peers,t("直接入引用","Incoming"))}
+      ${peers(d.outgoing_peers,t("直接出引用","Outgoing"))}
+      ${chain.length?`<details><summary>${t("原始图最短链（含根与包装关联）","Raw shortest path incl. root and shell links")}</summary>
+      ${chain.map(st=>`<div>${link(st.node_id,st.node_name)} <code>${esc(st.edge_to_next||"")}</code></div>`).join("")}</details>`:""}
+      ${m?.fields?.length?`<details><summary>${t("字段","Fields")} (${m.fields.length})</summary>${m.fields.map(f=>`<div>${esc(f.name)} · ${esc(String(f.value))}</div>`).join("")}</details>`:""}
+    </section>`;
+  }
+  async function show(id){
+    current=id;
+    record=null;
+    const token=++version;
+    if(box.hidden)return;
+    const o=index.get(id);
+    box.textContent=id==null?t("选择支配图对象或 Self 实例","Select a treemap object or Self instance"):t("加载中…","Loading…");
+    if(!o){
+      if(ready&&id!=null)box.textContent=t("该节点不是具体对象","No object for this node");
+      return;
+    }
+    try{
+      const parts=await Promise.all([o,...o.shells].map(m=>apiGet(`/api/snap/node?id=${encodeURIComponent(artId)}&target=%23${m.id}`)));
+      if(version!==token||!box.isConnected)return;
+      box.innerHTML=`<div class="snap-size">${side?side+" · ":""}Size · ${fmtBytes(o.bytes)} <small>(${omInt(o.bytes)} B)</small></div>${parts.map(part).join("")}`;
+      box.scrollTop=0;
+    }catch(err){if(version===token)box.textContent=err.message;}
+  }
+  box.onclick=e=>{const b=e.target.closest("[data-peer]");if(b)show(Number(b.dataset.peer));};
+  function allocation(label,o){
+    ++version;
+    current=null;record={label,o};
+    if(box.hidden)return;
+    box.innerHTML=`<strong>${label} · Native #${o.id}</strong>
+      <p>${esc(o.address)} · ${fmtBytes(o.bytes)} (${omInt(o.bytes)} B)</p>
+      ${[o.root,o.region,o.site?"Site ID "+o.site:"",...(o.stack||[])].filter(Boolean).map(v=>`<div>${esc(v)}</div>`).join("")}`;
+  }
+  function resize(){
+    const closed=!!STATE.snap.inspectorCollapsed;
+    split.classList.toggle("is-collapsed",closed);
+    box.hidden=closed;
+    toggle.textContent=closed?"‹":"›";
+    toggle.title=closed?t("展开对象详情","Open inspector"):t("收起对象详情","Collapse inspector");
+    toggle.setAttribute("aria-label",toggle.title);
+    toggle.setAttribute("aria-expanded",String(!closed));
+  }
+  resize();
+  toggle.onclick=()=>{
+    STATE.snap.inspectorCollapsed=!box.hidden;
+    resize();
+    split.redraw?.();
+    if(!box.hidden){if(record)allocation(record.label,record.o);else show(current);}
+  };
+  show(null);
+  return {show,record:allocation,fromSide(artifact,label,map,id){
+    artId=artifact;side=label;index=map;ready=true;show(id);
+  },bind(rows){
+    for(const n of rows)for(const o of n.objects){
+      index.set(o.id,o);
+      for(const m of o.shells)index.set(m.id,o);
+    }
+    ready=true;
+    if(current!=null)show(current);
+  }};
+}
+
+async function mountSnapReferences(panel, artId, inspector) {
+  const tree = panel.querySelector("#snapRefTree");
+  const self = panel.querySelector("#snapRefSelf");
+  const title = panel.querySelector("#snapRefTitle");
+  const labels=snapRefLabels();
+  let nodes;
+  try {
+    nodes = await apiGet(`/api/snap/references?id=${encodeURIComponent(artId)}`);
+  } catch (err) {
+    tree.textContent = err.message;
+    return;
+  }
+  if (!panel.isConnected) return;
+  inspector.bind(nodes);
+  for (const [id,n] of nodes.entries()) {
+    n.id=id;
+    n.label=labels[n.kind] ? (labels[n.kind]+" "+n.label).trim() : (n.kind==="managed"?"C# ":"")+n.label;
+    n.children=[];
+    n.childBytes=n.total-n.self_bytes;
+    n.selfCount=n.objects.length;
+    if (n.parent!=null && n.count) nodes[n.parent].children.push(n);
+  }
+  // Use stable aggregate IDs, never visual row offsets, for selection.
+  const state = STATE.snap;
+  if (state.refView?.artId!==artId) {
+    state.refView={artId,open:new Set([0]),selected:0,scroll:0,
+      sort:{key:"total",asc:false}, objectSort:{key:"bytes",asc:false}};
+  }
+  const v=state.refView;
+  if (!nodes[v.selected]) v.selected=0;
+  const sort=(rows,s)=>omSortRows(rows,s,(r,k)=>r[k],(a,b)=>a.id-b.id);
+  const toggle=(s,k)=>({key:k,asc:s.key===k?!s.asc:k==="label"||k==="name"});
+  const bytes=k=>n=>`<span title="${n[k].toLocaleString()} B">${fmtBytes(n[k])}</span>`;
+  const columns=[
+    {key:"label",title:t("代表引用链","Representative path"),fr:"minmax(210px,2fr)",cell:n=>{
+      const open=v.open.has(n.id);
+      return `<span class="om-tree-label" style="padding-left:${n.depth*15}px">
+        ${n.children.length?`<button class="om-toggle" aria-expanded="${open}" aria-label="${open?t("折叠","Collapse"):t("展开","Expand")} ${esc(n.label)}">${open?"▾":"▸"}</button>`:'<span class="om-toggle"></span>'}
+        <button class="om-link" title="${esc(n.label)}">${esc(n.label)}</button></span>`;
+    }},
+    {key:"self_bytes",title:"Self",cell:bytes("self_bytes")},
+    {key:"childBytes",title:"Children",cell:bytes("childBytes")},
+    {key:"total",title:"Total",cell:bytes("total")},
+    {key:"selfCount",title:t("自身对象","Self count"),fr:"76px",cell:n=>omInt(n.selfCount)},
+    {key:"count",title:t("总对象","Count"),fr:"76px",cell:n=>omInt(n.count)}
+  ];
+  const search=panel.querySelector("#snapRefSearch");
+  search.value=v.search||"";
+  let matches=null;
+  function filterPaths(){
+    const q=search.value.trim().toLowerCase();
+    matches=q?new Set([0]):null;
+    if(!q)return;
+    for (let i=nodes.length-1;i>0;i--){
+      const n=nodes[i];
+      if(!n.count)continue;
+      if(n.label.toLowerCase().includes(q)||n.objects.some(o=>objectMatches(o,q)))matches.add(i);
+      if(matches.has(i))matches.add(n.parent);
+    }
+  }
+  function objectMatches(o,q){
+    return q.startsWith("#")?("#"+o.id===q || o.shells.some(m=>"#"+m.id===q)):o.name.toLowerCase().includes(q);
+  }
+  function drawSelf(){
+    const n=nodes[v.selected];
+    const q=search.value.trim().toLowerCase();
+    const objects=q && !n.label.toLowerCase().includes(q)?n.objects.filter(o=>objectMatches(o,q)):n.objects;
+    title.textContent=`Self · ${n.label}  (${objects.length===n.selfCount?"":objects.length+" / "}${omInt(n.selfCount)})`;
+    if (!objects.length) {
+      inspector.show(null);v.object=null;
+      self.hidden=true;
+      title.textContent+=" · "+t("选择有自身对象的行查看实例","Select a row with Self objects");
+      return;
+    }
+    self.hidden=false;
+    for (const o of n.objects) o.managed=o.native==null?o.bytes:o.shells.length?o.bytes-o.native:null;
+    sort(objects,v.objectSort);
+    const active=objects.find(o=>o.id===v.object)||objects[0];
+    v.object=active.id;
+    inspector.show(active.id);
+    const painter=omWindow(self,[
+      {key:"id",title:"Node",fr:"72px",cell:o=>"#"+o.id},
+      {key:"name",title:t("对象 · 点击查看详情","Object · inspect"),fr:"minmax(155px,4fr)",cell:o=>`<button class="om-link" title="${esc(o.name)}">${esc(o.name)} ↗</button>`},
+      {key:"native",title:"Native",fr:"94px",cell:o=>o.native==null?"—":bytes("native")(o)},
+      {key:"managed",title:"C# / Shell",fr:"122px",cell:o=>o.shells.length?
+        `<button class="om-link"  title="${o.managed.toLocaleString()} B">${o.shells.length===1?"#"+o.shells[0].id:"×"+o.shells.length} · ${fmtBytes(o.managed)} ↗</button>`:
+        o.native==null?bytes("bytes")(o):"—"},
+      {key:"bytes",title:"Size",fr:"94px",cell:bytes("bytes")}
+    ],objects,{selected:o=>o.id===v.object,
+      sort:v.objectSort,onSort:k=>{v.objectSort=toggle(v.objectSort,k);drawSelf();},
+      onClick:o=>{v.object=o.id;inspector.show(o.id);painter.draw();}
+    });
+  }
+  function drawTree(){
+    const stack=[nodes[0]], visible=[];
+    while(stack.length){
+      const n=stack.pop();
+      n.depth=n.parent==null?0:nodes[n.parent].depth+1;
+      visible.push(n);
+      if(v.open.has(n.id)){
+        const kids=sort(matches?n.children.filter(k=>matches.has(k.id)):n.children,v.sort);
+        for(let i=kids.length-1;i>=0;i--)stack.push(kids[i]);
+      }
+    }
+    omWindow(tree,columns,visible,{
+      tree:n=>({key:n.id,name:n.label,open:v.open.has(n.id),kids:!!n.children.length}),
+      sort:v.sort,selected:n=>n.id===v.selected,scroll:v.scroll,onScroll:y=>{v.scroll=y;},
+      onSort:k=>{v.sort=toggle(v.sort,k);drawTree();},
+      onClick:(n,e)=>{
+        v.scroll=tree.scrollTop;
+        if(e.target.closest("button.om-toggle")){
+          if(v.open.has(n.id))v.open.delete(n.id);else v.open.add(n.id);
+        }else{v.selected=n.id;v.object=null;drawSelf();}
+        drawTree();
+      }
+    });
+  }
+  search.oninput=()=>{
+    v.search=search.value;filterPaths();
+    v.open=matches?new Set(matches):new Set([0]);
+    v.selected=0;v.scroll=0;drawTree();drawSelf();
+  };
+  panel.querySelector("#snapRefReset").onclick=()=>{search.value="";search.oninput();};
+  filterPaths();
+  drawTree();
+  drawSelf();
+}
+
+async function mountSnapAllocations(panel, artId) {
+  let data;
+  try {
+    data=await apiGet(`/api/snap/allocations?id=${encodeURIComponent(artId)}`);
+  } catch (err) {
+    panel.textContent=err.message;
+    return;
+  }
+  if (!panel.isConnected) return;
+  const basis={
+    roots:"NativeRootReferences · AccumulatedSize",
+    allocators:"NativeAllocatorInfo · UsedSize",
+    regions:"NativeMemoryRegions · AddressSize",
+    missing:t("无可用汇总","No summary available")
+  };
+  const source={
+    root:t("子系统","Subsystem"),label:t("内存标签","Memory label"),
+    region:t("内存区域","Region"),unknown:t("未解析分类","Unresolved")
+  };
+  const size=r=>`<span title="${r.bytes.toLocaleString()} B">${fmtBytes(r.bytes)}</span>`;
+  const box=document.createElement("div");
+  const note=document.createElement("p");
+  note.style.cssText="color:var(--muted);font-size:12px";
+  panel.replaceChildren(note,box);
+  if(data.mode!=="records"){
+    note.textContent=(data.incomplete?t("逐笔字段不完整","Incomplete allocation columns"):t("未采集逐笔分配","Individual allocations unavailable"))+" · "+basis[data.mode];
+    if(!data.groups.length)return;
+    box.className="om-virtual";
+    omWindow(box,[{title:basis[data.mode],fr:"minmax(240px,3fr)",cell:r=>esc(r.name)},
+      {title:t("大小","Size"),cell:size}],data.groups,{sort:{key:null}});
+    return;
+  }
+  note.textContent=`${omInt(data.count)} ${t("笔 · 按 NativeAllocations.Size 统计，不含额外开销与填充。与对象视图有重叠，请勿相加。","records · NativeAllocations.Size excludes overhead and padding. Do not add to object totals.")}`;
+  box.className="scroll-box";
+  box.style.maxHeight="480px";
+  for(const g of data.groups){
+    const details=document.createElement("details");
+    details.style.cssText="border-bottom:1px solid var(--border);padding:8px 10px";
+    details.innerHTML=`<summary style="cursor:pointer"><strong>${esc(g.name||source.unknown)}</strong>
+      <span style="color:var(--muted)">${g.name?source[g.source]:""}</span>
+      <span style="float:right;font-variant-numeric:tabular-nums">${omInt(g.records.length)} ${t("笔","records")} · ${size(g)}</span></summary>`;
+    const host=document.createElement("div");
+    host.className="om-virtual";
+    host.style.height=Math.min(308,36+34*g.records.length)+"px";
+    details.append(host);
+    details.ontoggle=()=>{
+      if(!details.open){host.replaceChildren();return;}
+      const cols=[
+        {title:t("地址","Address"),fr:"150px",cell:r=>esc(r.address)},
+        {title:"Size",fr:"115px",cell:size},
+        {title:"Root",fr:"minmax(180px,2fr)",cell:r=>`<span title="${esc(r.root||"")}">${esc(r.root||"—")}</span>`},
+        {title:t("内存区域","Region"),fr:"minmax(160px,2fr)",cell:r=>esc(r.region||"—")}
+      ];
+      if(g.records.some(r=>r.site))cols.push({title:"Site ID",cell:r=>esc(r.site||"—")});
+      if(g.records.some(r=>r.site&&data.stacks[r.site]))cols.push({title:t("调用栈","Stack"),cell:r=>data.stacks[r.site]?
+        `<button class="om-link" title="${esc(data.stacks[r.site].join("\n"))}">${esc(data.stacks[r.site][0])}</button>`:"—"});
+      omWindow(host,cols,g.records,{sort:{key:null},onClick:r=>{
+        const stack=data.stacks[r.site];
+        if(stack)window.alert(stack.join("\n"));
+      }});
+    };
+    box.append(details);
+  }
+}
+
+async function mountSnapBudget(container, artId){
+  const score=container.querySelector("#snapHealth"), box=container.querySelector("#snapBudget");
+  const none=t("未评估","Not evaluated");
+  let b;
+  try{b=await apiGet(`/api/snap/budget?id=${encodeURIComponent(artId)}`);}
+  catch(e){box.textContent=t("无法读取 snap-budget.json，未评估","Cannot read snap-budget.json, not evaluated");return;}
+  if(!box.isConnected)return;
+  const reasons={
+    unconfigured:t("未配置预算","No budget"),unmatched:t("未匹配机型或档位","No matching device or tier"),
+    no_rule:t("评分规则不完整","Incomplete score rule"),incomplete:t("指标缺测或上限无效","Missing measurement or invalid limit"),
+    conflict:t("设备配置冲突","Conflicting device configuration"),
+    weighted_pass_rate:t("按权重统计达标率","Weighted pass rate")
+  };
+  const status={pass:t("达标","Pass"),fail:t("超限","Over"),missing:t("缺测","Missing"),invalid:t("上限无效","Invalid limit")};
+  const amount=v=>v==null?"—":`<span title="${omInt(v)} B">${fmtBytes(v)}</span>`;
+  score.textContent=b.score==null?none:b.score+"/100";
+  score.nextElementSibling.textContent=b.tier||reasons[b.reason];
+  box.innerHTML=`<summary style="cursor:pointer">${t("预算达标明细","Budget details")} · ${esc([b.project,b.platform,b.tier||reasons[b.reason]].join(" / "))}</summary>
+    <p>${esc([b.model,b.manual?t("记录绑定","Record mapping"):"",b.note,reasons[b.reason]].filter(Boolean).join(" · "))}</p>
+    ${b.cap!=null?`<p>${t("同口径分类按达标权重占比计分，驻留总量超限最高","Weighted share of passing resident categories. Over total resident limit, capped at")} ${b.cap}/100</p>`:""}
+    ${b.metrics.length?`<div class="scroll-box"><table class="data"><thead><tr>
+      <th>${t("来源 · 字节","Source · bytes")}</th><th>${t("实测","Measured")}</th><th>${t("上限","Limit")}</th><th>Δ</th><th>${t("状态","Status")}</th><th>${t("权重","Weight")}</th></tr></thead>
+      <tbody>${b.metrics.map(m=>{
+        const name=snapMetricLabel(m.source);
+        return `<tr><td>${esc(name)}</td><td>${amount(m.value)}</td><td>${amount(m.limit)}</td><td>${m.value==null||!m.limit?"—":fmtSignedBytes(m.value-m.limit)}</td>
+        <td><span class="badge ${m.status==="pass"?"b-ok":m.status==="fail"?"b-warn":""}">${status[m.status]}</span></td><td>${m.weight??(m.source==="resident"&&b.cap!=null?t("封顶","Cap"):t("不计分","Unscored"))}</td></tr>`;
+      }).join("")}</tbody></table></div>`:""}
+    <small>snap-budget.json · ${esc(artId)}</small>`;
+}
+
 async function renderSnapSummaryAndTreemap(container, artId) {
   const ov = await apiGet(`/api/snap/overview?id=${encodeURIComponent(artId)}`);
+  if(!container.isConnected)return;
   window.__snapOverview = ov;
-  const s = ov.summary, a = ov.advisor, meta = ov.metadata || {};
-  const rawGrade = String(a.grade || "");
-  const gradeLabel = localizeBackendText(rawGrade);
+  const s = ov.summary, meta = ov.metadata || {};
+
+
+  // A zero total can also mean the snapshot supplied no residency data.
+  const residentValue = bytes => Number.isFinite(s.total_resident) && s.total_resident > 0 &&
+    Number.isFinite(bytes) && bytes >= 0 ? fmtBytes(bytes) : "—";
 
   container.innerHTML = `
     <div class="kpis">
-      <div class="kpi"><div class="lbl">Health Score</div><div class="val" style="color:${a.health_score >= 75 ? '#22c55e' : '#ef4444'}">${a.health_score}/100</div><div class="sub" title="${esc(rawGrade)}">${esc(gradeLabel)}</div></div>
-      <div class="kpi kpi-link" onclick="STATE.snap.memCatFilter='All';switchModuleView('waste_memmap')" title="${t("点击查看 64-bit 虚拟内存分布", "Click to inspect 64-bit VM Map")}"><div class="lbl">Committed / Resident ↗</div><div class="val" style="color:#a78bfa">${fmtBytes(s.total_committed)}</div><div class="sub">Resident RAM: ${fmtBytes(s.total_resident)}</div></div>
-      <div class="kpi kpi-link" onclick="switchModuleView('waste_memmap')" title="${t("点击直接进入内存浪费审计", "Click to open Waste Audit")}"><div class="lbl">${t("预计可释放空间 ↗", "Est. Potential Savings ↗")}</div><div class="val" style="color:#22c55e">${fmtBytes(a.total_estimated_savings_bytes)}</div><div class="sub">${a.savings_ratio_percent.toFixed(1)}% of Committed</div></div>
-      <div class="kpi kpi-link" onclick="STATE.snap.query='size:>256KB';STATE.snap.mergeTarget='size:>256KB';STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')" title="${t("点击进入 OQL 对象图检视", "Click to query Object Graph")}"><div class="lbl">Native / Managed Objects ↗</div><div class="val">${(meta.native_objects_count || 0).toLocaleString()} / ${(meta.managed_objects_count || 0).toLocaleString()}</div><div class="sub">GCHandles: ${meta.gc_handles_count || 0} · VM Regions: ${meta.system_regions_count || 0}</div></div>
-      <div class="kpi kpi-link" onclick="STATE.snap.query='leaked:true';STATE.snap.mergeTarget='leaked:true';STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')" title="${t("点击排查 Leaked Shells", "Click to query Leaked Shells")}"><div class="lbl">Leaked Shells / Duplicates ↗</div><div class="val" style="color:${s.duplicate_groups_count > 0 ? '#f59e0b' : '#e2e8f0'}">${s.leaked_shells_count} / ${s.duplicate_groups_count}</div><div class="sub">${esc(s.scripting_backend)} (${meta.pointer_size || 8}-byte ptr) · ${esc(s.platform)}</div></div>
+      <div class="kpi"><div class="lbl">${t("预算健康分","Budget health")}</div><div id="snapHealth" class="val">${t("未评估","Not evaluated")}</div><div class="sub"></div></div>
+      <div class="kpi kpi-link" onclick="STATE.snap.memCatFilter='All';snapOpenAnalysis('waste_memmap')" title="${t("点击查看 64-bit 虚拟内存分布", "Click to inspect 64-bit VM Map")}"><div class="lbl">${t("快照统计驻留总量 ↗", "Snapshot resident total ↗")}</div><div class="val" style="color:#a78bfa">${residentValue(s.total_resident)}</div><div class="sub">${t("独立总内存不可得", "Separate total unavailable")}</div></div>
+      <div class="kpi kpi-link" onclick="snapOpenAnalysis('waste_memmap')"><div class="lbl">${t("虚拟内存段","VM regions")}</div><div class="val">${meta.system_regions_count?.toLocaleString() ?? "—"}</div><div class="sub">${t("进入浪费审计 ↗","Open waste audit ↗")}</div></div>
+      <div class="kpi kpi-link" onclick="STATE.snap.query='size:>256KB';STATE.snap.mergeTarget='size:>256KB';STATE.snap.offset=0;STATE.snap.selectedNode=null;snapOpenAnalysis('query')" title="${t("点击进入 OQL 对象图检视", "Click to query Object Graph")}"><div class="lbl">Native / Managed Objects ↗</div><div class="val">${(meta.native_objects_count || 0).toLocaleString()} / ${(meta.managed_objects_count || 0).toLocaleString()}</div><div class="sub">GCHandles: ${meta.gc_handles_count || 0}</div></div>
+      <div class="kpi kpi-link" onclick="STATE.snap.query='leaked:true';STATE.snap.mergeTarget='leaked:true';STATE.snap.offset=0;STATE.snap.selectedNode=null;snapOpenAnalysis('query')" title="${t("点击排查 Leaked Shells", "Click to query Leaked Shells")}"><div class="lbl">Leaked Shells / Duplicates ↗</div><div class="val" style="color:${s.duplicate_groups_count > 0 ? '#f59e0b' : '#e2e8f0'}">${s.leaked_shells_count} / ${s.duplicate_groups_count}</div><div class="sub">${esc(s.scripting_backend)} (${meta.pointer_size || 8}-byte ptr) · ${esc(s.platform)}</div></div>
     </div>
 
-    ${(s.issues || []).length ? `<div class="panel" style="padding:10px 16px">${s.issues.map(iss => `<div style="margin:3px 0;font-size:12px"><span class="badge ${iss.severity === 'Warning' ? 'b-warn' : 'b-snap'}">${esc(iss.severity)}</span> <strong>${esc(localizeBackendText(iss.title))}</strong>: <span style="color:var(--muted)">${esc(localizeBackendText(iss.details))}</span></div>`).join("")}</div>` : ""}
+    <div class="kpis" role="group" aria-label="${t("分类驻留量", "Resident by category")}">
+      ${s.categories.map(c => `
+        <div class="kpi">
+          <div class="lbl" style="text-transform:none;white-space:normal">${esc(c.category)}</div>
+          <div class="val">${residentValue(c.resident_bytes)} <span class="sub" style="font-weight:400">${t("驻留", "resident")}</span></div>
+        </div>`).join("")}
+    </div>
 
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-hdr"><h3 class="panel-title">🌳 ${t("二维平衡支配树保留内存热力图 (左键点击下钻，右键返回上级)", "2D Squarified Dominator Retained-Size Treemap")}</h3></div>
-        <div class="crumb-bar"><div id="snapTreeCrumbs"></div><div class="chip-row"><button class="chip" id="snapTreeInspectBtn" style="display:none">🔎 ${t("在 OQL 检视该节点", "Inspect Node")}</button><button class="btn" id="snapTreeReset">↺ ${t("回到根节点", "Root")}</button></div></div>
-        <canvas id="cvSnapTree" class="viz" height="360"></canvas>
+    <details id="snapBudget" class="panel"><summary>${t("预算达标明细","Budget details")}</summary></details>
+    <div class="panel" data-snap-ledger>
+      <h3 class="panel-title" style="margin-bottom:8px">${t("五大内存域账本 & Unity Object Class 分布", "5-Domain VM Ledger & Unity Object Classes")} (${ov.unity_objects.length})</h3>
+      <table class="data" style="margin-bottom:12px">
+        <thead><tr><th>Category</th><th>Committed</th><th>Resident</th><th style="width:115px">Resident %</th></tr></thead>
+        <tbody>${s.categories.map(c => {
+          const pct = c.committed_bytes > 0 ? Math.min(100, (c.resident_bytes / c.committed_bytes) * 100) : 0;
+          const vmCat = ["Native", "Managed", "Graphics", "Executable", "Untracked"].find(k => String(c.category || "").toLowerCase().includes(k.toLowerCase())) || "All";
+          return `<tr class="clickable" onclick="STATE.snap.memCatFilter='${vmCat}';snapOpenAnalysis('waste_memmap')" title="${t("点击查看该内存域的 64-bit 虚拟地址段", "Click to view 64-bit VM segments for this domain")}"><td><strong>${esc(c.category)}</strong></td><td style="white-space:nowrap">${fmtBytes(c.committed_bytes)}</td><td style="white-space:nowrap">${fmtBytes(c.resident_bytes)}</td>
+            <td><div class="dual-bar-track" title="Resident ${pct.toFixed(1)}%"><div style="width:${pct.toFixed(1)}%;height:100%;background:#a78bfa"></div></div></td></tr>`;
+        }).join("")}</tbody>
+      </table>
+      <div class="panel-hdr" style="margin-bottom:6px">
+        <span style="font-weight:600;font-size:12px">${t("点击任意类型跳转 OQL 查看所有实例", "Click any class to query instances")}</span>
+        <input placeholder="${t("过滤类型名...", "Filter class...")}" value="${esc(STATE.snap.uoSearch)}" oninput="STATE.snap.uoSearch=this.value;renderSnapUnityObjsTable()" />
       </div>
+      <div class="scroll-box" style="max-height:205px" id="snapUoBox"></div>
+    </div>
 
-      <div class="panel">
-        <h3 class="panel-title" style="margin-bottom:8px">${t("五大内存域账本 & Unity Object Class 分布", "5-Domain VM Ledger & Unity Object Classes")} (${ov.unity_objects.length})</h3>
-        <table class="data" style="margin-bottom:12px">
-          <thead><tr><th>Category</th><th>Committed</th><th>Resident</th><th style="width:115px">Resident %</th></tr></thead>
-          <tbody>${s.categories.map(c => {
-            const pct = c.committed_bytes > 0 ? Math.min(100, (c.resident_bytes / c.committed_bytes) * 100) : 0;
-            const vmCat = ["Native", "Managed", "Graphics", "Executable", "Untracked"].find(k => String(c.category || "").toLowerCase().includes(k.toLowerCase())) || "All";
-            return `<tr class="clickable" onclick="STATE.snap.memCatFilter='${vmCat}';switchModuleView('waste_memmap')" title="${t("点击查看该内存域的 64-bit 虚拟地址段", "Click to view 64-bit VM segments for this domain")}"><td><strong>${esc(c.category)}</strong></td><td style="white-space:nowrap">${fmtBytes(c.committed_bytes)}</td><td style="white-space:nowrap">${fmtBytes(c.resident_bytes)}</td>
-              <td><div class="dual-bar-track" title="Resident ${pct.toFixed(1)}%"><div style="width:${pct.toFixed(1)}%;height:100%;background:#a78bfa"></div></div></td></tr>`;
-          }).join("")}</tbody>
-        </table>
-        <div class="panel-hdr" style="margin-bottom:6px">
-          <span style="font-weight:600;font-size:12px">${t("点击任意类型跳转 OQL 查看所有实例", "Click any class to query instances")}</span>
-          <input placeholder="${t("过滤类型名...", "Filter class...")}" value="${esc(STATE.snap.uoSearch)}" oninput="STATE.snap.uoSearch=this.value;renderSnapUnityObjsTable()" />
-        </div>
-        <div class="scroll-box" style="max-height:205px" id="snapUoBox"></div>
-      </div>
+    <div class="om-split snap-split">
+    <div class="om-lens">
+    <div class="panel" id="snapReferences">
+      <div class="panel-hdr"><h3 class="panel-title">${t("引用链聚合","Reference rollup")}</h3>
+        <input id="snapRefSearch" type="search" placeholder="${t("类型、对象名或 #节点","Type, object or #node")}" title="${t("筛选路径，统计值保持全量","Filter paths, keep full totals")}">
+        <button class="chip" id="snapRefReset">${t("收起到首层","Collapse to first level")}</button></div>
+      <p class="sub" style="color:var(--muted);font-size:12px">${t("合并已确认的 Native 本体与 C# 壳后，按类型聚合。压缩环后选最长路径，并列取最小前驱编号。Root 仅合计对象自身大小。无入引用仅指快照未观察到，不代表可释放。","Confirmed shells merged with their Native object. Longest path after cycle compression, ties by lowest predecessor ID. Root sums shallow sizes only. No incoming reference observed does not imply reclaimability.")}</p>
+      <div class="om-virtual" id="snapRefTree" style="height:min(374px,50vh)">${t("加载中…","Loading…")}</div>
+      <h4 id="snapRefTitle" style="margin:12px 0 5px;overflow-wrap:anywhere"></h4>
+      <div class="om-virtual om-self-virtual" id="snapRefSelf" hidden></div>
     </div>
 
     <div class="panel">
-      <h3 class="panel-title" style="margin-bottom:10px">💡 ${t("按收益排序的专项优化行动方案", "Prioritized Optimization Action Plan")} (${a.actions.length})</h3>
-      <div class="grid-equal">
-        ${a.actions.map((act, idx) => `<div style="padding:10px 12px;background:#090e1a;border:1px solid var(--border);border-radius:8px">
-          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
-            <strong>#${act.id} ${esc(t(act.title_zh, act.title_en))}</strong>
-            <div class="chip-row">
-              <span class="badge b-ok">${fmtBytes(act.estimated_savings_bytes)}</span>
-              <button class="chip" onclick="investigateSnapAction(${idx})">🔍 ${act.primary_node_id != null ? t(`取证 #${act.primary_node_id}`, `Inspect #${act.primary_node_id}`) : t("立即排查", "Investigate")}</button>
-            </div>
-          </div>
-          <div style="color:var(--muted);font-size:12px;margin:5px 0">${esc(t(act.summary_zh, act.summary_en))}</div>
-          <ul style="margin:4px 0 0 18px;padding:0;font-size:11.5px">${act.evidence.slice(0, 4).map(e => `<li>${esc(localizeBackendText(e))}</li>`).join("")}</ul>
-        </div>`).join("")}
-      </div>
+      <div class="panel-hdr"><h3 class="panel-title">🌳 ${t("二维平衡支配树保留内存热力图 (左键点击下钻，右键返回上级)", "2D Squarified Dominator Retained-Size Treemap")}</h3></div>
+      <div class="crumb-bar"><div id="snapTreeCrumbs"></div><div class="chip-row"><button class="btn" id="snapTreeReset">↺ ${t("回到根节点", "Root")}</button></div></div>
+      <canvas id="cvSnapTree" class="viz" height="360"></canvas>
+    </div>
+
+    <div class="panel">
+      <h3 class="panel-title">${t("Native 分配","Native allocations")}</h3>
+      <div id="snapAllocations">${t("加载中…","Loading…")}</div>
+    </div>
+    </div>
+    <aside class="panel om-inspector">
+      <div class="panel-hdr"><h3 class="panel-title">${t("对象详情","Object Inspector")}</h3>
+        <button class="chip" id="snapInspectorToggle" aria-controls="snapObjectDetail"></button></div>
+      <div id="snapObjectDetail"></div>
+    </aside>
     </div>`;
 
+  void mountSnapBudget(container,artId);
+  const split=container.querySelector(".snap-split");
+  const inspector=snapInspector(split,artId);
+  const remember=snapAnalysisTabs(split,inspector,artId);
+  void mountSnapAllocations(container.querySelector("#snapAllocations"), artId);
+  const refPanel=container.querySelector("#snapReferences");
+  void mountSnapReferences(refPanel, artId, {bind:inspector.bind,show:id=>remember(refPanel,()=>inspector.show(id))});
   renderSnapUnityObjsTable();
-  mountTreemapCanvas(
+  split.redraw = mountTreemapCanvas(
     document.getElementById("cvSnapTree"),
     ov.treemap,
     false,
     document.getElementById("snapTreeCrumbs"),
     document.getElementById("snapTreeReset"),
-    node => {
-      if (node.node_id != null) {
-        jumpToSnapNodeContext(node.node_id);
-      } else if (node.type_name) {
-        STATE.snap.query = `type:="${node.type_name}"`;
-        STATE.snap.mergeTarget = STATE.snap.query;
-        STATE.snap.offset = 0;
-        STATE.snap.selectedNode = null;
-        switchModuleView("query");
-      }
-    }
+    node => {if(node.node_id!=null)remember(split.querySelector("canvas").closest(".panel"),()=>inspector.show(node.node_id));}
   );
 }
 
@@ -2732,7 +3427,7 @@ function jumpToSnapNodeContext(nodeId) {
   STATE.snap.mergeTarget = "#" + nodeId;
   STATE.snap.offset = 0;
   STATE.snap.selectedNode = Number(nodeId);
-  switchModuleView("query");
+  snapOpenAnalysis("query");
 }
 
 function jumpToSnapUnityClass(typeName) {
@@ -2740,7 +3435,7 @@ function jumpToSnapUnityClass(typeName) {
   STATE.snap.mergeTarget = STATE.snap.query;
   STATE.snap.offset = 0;
   STATE.snap.selectedNode = null;
-  switchModuleView("query");
+  snapOpenAnalysis("query");
 }
 window.__jumpSnapUnityClass = jumpToSnapUnityClass;
 
@@ -2755,31 +3450,31 @@ function investigateSnapAction(idx) {
   const text = `${act.category || ""} ${act.title_en || ""} ${act.title_zh || ""}`.toLowerCase();
   if (text.includes("string")) {
     STATE.snap.wasteTab = "strings";
-    switchModuleView("waste_memmap");
+    snapOpenAnalysis("waste_memmap");
   } else if (text.includes("duplicate") || text.includes("重复")) {
     STATE.snap.wasteTab = "dups";
-    switchModuleView("waste_memmap");
+    snapOpenAnalysis("waste_memmap");
   } else if (text.includes("sparse") || text.includes("collection") || text.includes("list")) {
     STATE.snap.wasteTab = "sparse";
-    switchModuleView("waste_memmap");
+    snapOpenAnalysis("waste_memmap");
   } else if (text.includes("empty") || text.includes("array")) {
     STATE.snap.wasteTab = "empty";
-    switchModuleView("waste_memmap");
+    snapOpenAnalysis("waste_memmap");
   } else if (text.includes("read") || text.includes("write") || text.includes("readable")) {
     STATE.snap.wasteTab = "rw";
-    switchModuleView("waste_memmap");
+    snapOpenAnalysis("waste_memmap");
   } else if (text.includes("leak") || text.includes("shell")) {
     STATE.snap.query = "leaked:true";
     STATE.snap.mergeTarget = "leaked:true";
     STATE.snap.offset = 0;
     STATE.snap.selectedNode = null;
-    switchModuleView("query");
+    snapOpenAnalysis("query");
   } else {
     STATE.snap.query = 'kind:native type:="Texture2D" size:>256KB';
     STATE.snap.mergeTarget = STATE.snap.query;
     STATE.snap.offset = 0;
     STATE.snap.selectedNode = null;
-    switchModuleView("query");
+    snapOpenAnalysis("query");
   }
 }
 
@@ -2789,7 +3484,7 @@ function renderSnapUnityObjsTable() {
   const q = (STATE.snap.uoSearch || "").toLowerCase();
   const rows = window.__snapOverview.unity_objects.filter(u => !q || u.type_name.toLowerCase().includes(q));
   box.innerHTML = `<table class="data"><thead><tr><th>Unity Object Class</th><th>Count</th><th>Native</th><th>Total</th></tr></thead><tbody>
-    ${rows.map(u => `<tr class="clickable" onclick="window.__jumpSnapUnityClass(${JSON.stringify(u.type_name).replace(/"/g, '&quot;')})">
+    ${rows.map(u => `<tr class="clickable" onclick="window.__jumpSnapUnityClass(${eventValue(u.type_name)})">
       <td><code class="cell-trunc" style="max-width:205px" title="${esc(u.type_name)}">${esc(u.type_name)}</code></td>
       <td style="white-space:nowrap">${u.count.toLocaleString()}</td>
       <td style="white-space:nowrap">${fmtBytes(u.native_size)}</td>
@@ -2803,7 +3498,7 @@ function runSnapOqlFilter(qStr) {
   STATE.snap.mergeTarget = qStr;
   STATE.snap.offset = 0;
   STATE.snap.selectedNode = null;
-  renderApp();
+  snapOpenAnalysis('query');
 }
 
 async function renderSnapOqlAndNodeInspector(container, artId) {
@@ -2813,6 +3508,7 @@ async function renderSnapOqlAndNodeInspector(container, artId) {
     apiGet(`/api/snap/query?id=${encodeURIComponent(artId)}&q=${encodeURIComponent(fullQuery)}`),
     apiGet(`/api/snap/merged-roots?id=${encodeURIComponent(artId)}&target=${encodeURIComponent(ss.mergeTarget)}`),
   ]);
+  if(!container.isConnected)return;
   const isScopedQuery = ss.query.startsWith("#") || ss.query.startsWith("id:") || ss.query.includes("type:=");
 
   container.innerHTML = `
@@ -2833,7 +3529,7 @@ async function renderSnapOqlAndNodeInspector(container, artId) {
           </div>
           <div class="scroll-box" style="max-height:390px">
             <table class="data" id="snapOqlTable"><thead><tr><th>Node / Addr</th><th>Name</th><th>Type</th><th>Shallow</th><th>Retained</th><th>Flags</th></tr></thead><tbody>
-              ${qRes.rows.map(r => `<tr data-nid="${r.node_id}" class="clickable ${ss.selectedNode === r.node_id ? 'selected-row' : ''}" onclick="inspectSnapNode('${esc(artId)}','#${r.node_id}')">
+              ${qRes.rows.map(r => `<tr data-nid="${r.node_id}" class="clickable ${ss.selectedNode === r.node_id ? 'selected-row' : ''}" onclick="inspectSnapNode(${eventValue(artId)},'#${r.node_id}')">
                 <td style="white-space:nowrap"><code>#${r.node_id}</code><div style="font-size:10px;color:var(--muted)">${esc(r.address_hex)}</div></td>
                 <td><span class="cell-trunc" style="max-width:160px" title="${esc(r.name)}">${esc(r.name)}</span></td>
                 <td><code class="cell-trunc" style="max-width:150px" title="${esc(r.type_name)}">${esc(r.type_name)}</code></td>
@@ -2846,8 +3542,8 @@ async function renderSnapOqlAndNodeInspector(container, artId) {
           <div class="pager-bar">
             <span>Showing ${qRes.total_matched ? qRes.offset + 1 : 0}..${Math.min(qRes.offset + qRes.rows.length, qRes.total_matched)} of <strong>${qRes.total_matched.toLocaleString()}</strong> (${fmtBytes(qRes.total_shallow_bytes)} shallow)</span>
             <div class="chip-row">
-              <button class="btn" ${qRes.offset === 0 ? "disabled" : ""} onclick="STATE.snap.offset=Math.max(0,STATE.snap.offset-STATE.snap.limit);renderApp()">◀ Prev</button>
-              <button class="btn" ${qRes.offset + ss.limit >= qRes.total_matched ? "disabled" : ""} onclick="STATE.snap.offset+=STATE.snap.limit;renderApp()">Next ▶</button>
+              <button class="btn" ${qRes.offset === 0 ? "disabled" : ""} onclick="STATE.snap.offset=Math.max(0,STATE.snap.offset-STATE.snap.limit);snapOpenAnalysis('query')">◀ Prev</button>
+              <button class="btn" ${qRes.offset + ss.limit >= qRes.total_matched ? "disabled" : ""} onclick="STATE.snap.offset+=STATE.snap.limit;snapOpenAnalysis('query')">Next ▶</button>
             </div>
           </div>
         </div>
@@ -2856,8 +3552,8 @@ async function renderSnapOqlAndNodeInspector(container, artId) {
           <div class="panel-hdr">
             <h3 class="panel-title">⛓ Eclipse MAT ${t("多实例合并最短 GC 根路径", "Merged Shortest Paths to Roots")}</h3>
             <div class="chip-row">
-              <input id="mergeInp" value="${esc(ss.mergeTarget)}" placeholder="Texture2D / Atlas / leaked" style="width:185px" onkeydown="if(event.key==='Enter'){STATE.snap.mergeTarget=this.value;renderApp();}" />
-              <button class="btn" onclick="STATE.snap.mergeTarget=document.getElementById('mergeInp').value;renderApp()">${t("聚合溯源", "Merge Roots")}</button>
+              <input id="mergeInp" value="${esc(ss.mergeTarget)}" placeholder="Texture2D / Atlas / leaked" style="width:185px" onkeydown="if(event.key==='Enter'){STATE.snap.mergeTarget=this.value;snapOpenAnalysis('query');}" />
+              <button class="btn" onclick="STATE.snap.mergeTarget=document.getElementById('mergeInp').value;snapOpenAnalysis('query')">${t("聚合溯源", "Merge Roots")}</button>
             </div>
           </div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Matched <strong>${merged.matched_targets.toLocaleString()}</strong> instances (${fmtBytes(merged.total_target_shallow_bytes)}), Reachable: <strong>${merged.reachable_targets.toLocaleString()}</strong></div>
@@ -2889,6 +3585,7 @@ async function renderSnapWasteAndMemmap(container, artId) {
     apiGet(`/api/snap/waste?id=${encodeURIComponent(artId)}`),
     apiGet(`/api/snap/memmap?id=${encodeURIComponent(artId)}`),
   ]);
+  if(!container.isConnected)return;
   window.__snapWaste = waste;
   window.__snapMemmap = mm;
   const cats = ["All", "Native", "Managed", "Graphics", "Executable", "Untracked"];
@@ -2910,11 +3607,11 @@ async function renderSnapWasteAndMemmap(container, artId) {
       <div class="panel-hdr">
         <h3 class="panel-title">🧹 ${t("托管堆与原生资产专项浪费榜单 (点击任意条目跳转 OQL 深度检视)", "Managed & Native Memory Waste Breakdown (Click row to inspect node)")}</h3>
         <div class="subtabs" id="snapWasteTabs">
-          <button class="${ss.wasteTab === 'dups' ? 'active' : ''}" onclick="STATE.snap.wasteTab='dups';renderSnapWasteBox('${esc(artId)}')">Duplicate Assets (${dupAssets.length})</button>
-          <button class="${ss.wasteTab === 'rw' ? 'active' : ''}" onclick="STATE.snap.wasteTab='rw';renderSnapWasteBox('${esc(artId)}')">Read/Write Assets (${waste.readable_assets.length})</button>
-          <button class="${ss.wasteTab === 'strings' ? 'active' : ''}" onclick="STATE.snap.wasteTab='strings';renderSnapWasteBox('${esc(artId)}')">Duplicate Strings (${waste.duplicate_strings.length})</button>
-          <button class="${ss.wasteTab === 'sparse' ? 'active' : ''}" onclick="STATE.snap.wasteTab='sparse';renderSnapWasteBox('${esc(artId)}')">Sparse Collections (${waste.sparse_collections.length})</button>
-          <button class="${ss.wasteTab === 'empty' ? 'active' : ''}" onclick="STATE.snap.wasteTab='empty';renderSnapWasteBox('${esc(artId)}')">Empty T[] (${waste.empty_arrays.length})</button>
+          <button class="${ss.wasteTab === 'dups' ? 'active' : ''}" onclick="STATE.snap.wasteTab='dups';renderSnapWasteBox(${eventValue(artId)})">Duplicate Assets (${dupAssets.length})</button>
+          <button class="${ss.wasteTab === 'rw' ? 'active' : ''}" onclick="STATE.snap.wasteTab='rw';renderSnapWasteBox(${eventValue(artId)})">Read/Write Assets (${waste.readable_assets.length})</button>
+          <button class="${ss.wasteTab === 'strings' ? 'active' : ''}" onclick="STATE.snap.wasteTab='strings';renderSnapWasteBox(${eventValue(artId)})">Duplicate Strings (${waste.duplicate_strings.length})</button>
+          <button class="${ss.wasteTab === 'sparse' ? 'active' : ''}" onclick="STATE.snap.wasteTab='sparse';renderSnapWasteBox(${eventValue(artId)})">Sparse Collections (${waste.sparse_collections.length})</button>
+          <button class="${ss.wasteTab === 'empty' ? 'active' : ''}" onclick="STATE.snap.wasteTab='empty';renderSnapWasteBox(${eventValue(artId)})">Empty T[] (${waste.empty_arrays.length})</button>
         </div>
       </div>
       <div id="snapWasteBox" class="scroll-box" style="max-height:230px"></div>
@@ -3016,7 +3713,7 @@ function renderMergedRootTreeHtml(nodes, depth, artId) {
     <div style="padding-left:${depth * 16}px;margin:3px 0;font-size:12px">
       <span class="tree-indent">${depth > 0 ? "└─" : "●"}</span>
       <span class="badge b-snap">${n.target_instance_count} objs · ${fmtBytes(n.target_shallow_bytes)}</span>
-      <span style="cursor:pointer" onclick="inspectSnapNode('${esc(artId)}','#${n.node_id}')" title="${t("点击在右侧检视该节点与 GC 根路径", "Click to inspect this node in drawer")}"><strong>${esc(n.display)}</strong></span>
+      <span style="cursor:pointer" onclick="inspectSnapNode(${eventValue(artId)},'#${n.node_id}')" title="${t("点击在右侧检视该节点与 GC 根路径", "Click to inspect this node in drawer")}"><strong>${esc(n.display)}</strong></span>
       ${n.via_edge && n.via_edge !== "<root>" ? `<span style="color:#fcd34d">via [${esc(n.via_edge)}]</span>` : ""}
       ${n.children && n.children.length ? renderMergedRootTreeHtml(n.children, depth + 1, artId) : ""}
     </div>`).join("");
@@ -3027,12 +3724,12 @@ function formatSnapFieldValueHtml(artId, val) {
   const m = raw.match(/^(0x[0-9A-Fa-f]+)\s*->\s*#(\d+)\s*(.*)$/);
   if (m) {
     const [, hex, nid, rest] = m;
-    return `<a href="javascript:void(0)" style="color:#a78bfa;text-decoration:underline;font-weight:600" onclick="inspectSnapNode('${esc(artId)}','#${nid}')" title="${esc(raw)}">#${nid} ${esc(rest || "Object")}</a> <code style="color:var(--muted);font-size:10.5px">(${esc(hex)})</code>`;
+    return `<a href="javascript:void(0)" style="color:#a78bfa;text-decoration:underline;font-weight:600" onclick="inspectSnapNode(${eventValue(artId)},'#${nid}')" title="${esc(raw)}">#${nid} ${esc(rest || "Object")}</a> <code style="color:var(--muted);font-size:10.5px">(${esc(hex)})</code>`;
   }
   const hexOnly = raw.match(/^(0x[1-9A-Fa-f][0-9A-Fa-f]{5,})$/);
   if (hexOnly) {
     const hex = hexOnly[1];
-    return `<a href="javascript:void(0)" style="color:#38bdf8;text-decoration:underline" onclick="inspectSnapNode('${esc(artId)}','${esc(hex)}')" title="${t("点击按地址尝试定位堆节点", "Click to inspect target address")}"><code>${esc(hex)}</code></a>`;
+    return `<a href="javascript:void(0)" style="color:#38bdf8;text-decoration:underline" onclick="inspectSnapNode(${eventValue(artId)},${eventValue(hex)})" title="${t("点击按地址尝试定位堆节点", "Click to inspect target address")}"><code>${esc(hex)}</code></a>`;
   }
   return `<code style="word-break:break-word">${esc(raw)}</code>`;
 }
@@ -3074,7 +3771,7 @@ async function inspectSnapNode(artId, target, opts) {
   const fields = d.managed_details ? d.managed_details.fields : [];
   const nat = d.native_details;
   const backBtnHtml = STATE.snap.inspectHistory.length
-    ? `<button class="chip" onclick="goBackSnapInspector('${esc(artId)}')">◀ ${t("返回上一节点", "Back")} (${STATE.snap.inspectHistory.length})</button>`
+    ? `<button class="chip" onclick="goBackSnapInspector(${eventValue(artId)})">◀ ${t("返回上一节点", "Back")} (${STATE.snap.inspectHistory.length})</button>`
     : "";
 
   box.innerHTML = `
@@ -3091,7 +3788,7 @@ async function inspectSnapNode(artId, target, opts) {
 
     <h4 style="margin:8px 0 6px;color:#a78bfa">⛓ ${t("最短根引用路径 (点击节点跳转)", "Shortest Path from Root")}</h4>
     <div class="scroll-box" style="max-height:175px;padding:8px;background:#090e1a;margin-bottom:10px">
-      ${btSteps.map((st, i) => `<div style="padding-left:${i * 13}px;cursor:pointer" onclick="inspectSnapNode('${esc(artId)}','#${st.node_id}')">↳ <code>#${st.node_id}</code> <strong>${esc(st.node_name)}</strong> ${st.edge_to_next ? `<span style="color:#fcd34d">--[${esc(st.edge_to_next)}]--></span>` : ""}</div>`).join("") || "Root node"}
+      ${btSteps.map((st, i) => `<div style="padding-left:${i * 13}px;cursor:pointer" onclick="inspectSnapNode(${eventValue(artId)},'#${st.node_id}')">↳ <code>#${st.node_id}</code> <strong>${esc(st.node_name)}</strong> ${st.edge_to_next ? `<span style="color:#fcd34d">--[${esc(st.edge_to_next)}]--></span>` : ""}</div>`).join("") || "Root node"}
     </div>
 
     ${fields.length ? `<h4 style="margin:8px 0 6px;color:#6ee7b7">📦 Managed Fields (dumpobj — ${t("点击紫色指针链接继续下钻", "Click pointer links to hop")})</h4>
@@ -3105,7 +3802,7 @@ async function inspectSnapNode(artId, target, opts) {
         <div class="scroll-box" style="max-height:165px"><table class="data"><tbody>
           ${(d.incoming_peers || []).map(p => {
             const edgeStr = String(p.edge || "").startsWith("[") ? esc(p.edge) : `[${esc(p.edge)}]`;
-            return `<tr class="clickable" onclick="inspectSnapNode('${esc(artId)}','#${p.node_id}')"><td title="${esc(p.display)} ${edgeStr}"><code>#${p.node_id}</code> <span class="cell-trunc" style="max-width:135px">${esc(p.display)}</span> <span style="color:#fcd34d">${edgeStr}</span></td></tr>`;
+            return `<tr class="clickable" onclick="inspectSnapNode(${eventValue(artId)},'#${p.node_id}')"><td title="${esc(p.display)} ${edgeStr}"><code>#${p.node_id}</code> <span class="cell-trunc" style="max-width:135px">${esc(p.display)}</span> <span style="color:#fcd34d">${edgeStr}</span></td></tr>`;
           }).join("") || `<tr><td style="color:var(--muted)">None</td></tr>`}
         </tbody></table></div>
       </div>
@@ -3114,105 +3811,518 @@ async function inspectSnapNode(artId, target, opts) {
         <div class="scroll-box" style="max-height:165px"><table class="data"><tbody>
           ${(d.outgoing_peers || []).map(p => {
             const edgeStr = String(p.edge || "").startsWith("[") ? esc(p.edge) : `[${esc(p.edge)}]`;
-            return `<tr class="clickable" onclick="inspectSnapNode('${esc(artId)}','#${p.node_id}')"><td title="${edgeStr} -> ${esc(p.display)}"><span style="color:#fcd34d">${edgeStr}</span> &rarr; <code>#${p.node_id}</code> <span class="cell-trunc" style="max-width:130px">${esc(p.display)}</span></td></tr>`;
+            return `<tr class="clickable" onclick="inspectSnapNode(${eventValue(artId)},'#${p.node_id}')"><td title="${edgeStr} -> ${esc(p.display)}"><span style="color:#fcd34d">${edgeStr}</span> &rarr; <code>#${p.node_id}</code> <span class="cell-trunc" style="max-width:130px">${esc(p.display)}</span></td></tr>`;
           }).join("") || `<tr><td style="color:var(--muted)">None</td></tr>`}
         </tbody></table></div>
       </div>
     </div>`;
 }
 
+function snapMetricLabel(source){
+  if(source==="resident")return t("账本驻留总量","Ledger resident total");
+  if(source.startsWith("resident:"))return "Resident · "+source.slice(9);
+  if(source.startsWith("class:"))return "Unity Object Class · "+source.slice(6)+" (Native + C#)";
+  return source;
+}
+
+function trendHeader(count, module){
+  const back=module==="raw"?`<button class="btn" onclick="returnCpu()">← ${t("返回","Back")}</button>`:
+    module==="omem"?`<button class="btn" id="omReturn" onclick="omReturn()">← ${t("返回","Back")}</button>`:archiveBack();
+  return `<div class="ws-bar cpu-route-header">${back}<strong>${t("趋势","Trends")}</strong><span class="cpu-date-note">${t(`${count} 份采集`,`${count} capture${count===1?"":"s"}`)}</span></div>`;
+}
+function trendByTime(a,b){
+  if(!Number.isFinite(a.time))return Number.isFinite(b.time)?1:0;
+  return Number.isFinite(b.time)?a.time-b.time:-1;
+}
+function trendCaptureOrder(a,b){
+  return trendByTime({time:Date.parse(a.captured_at_utc||"")},{time:Date.parse(b.captured_at_utc||"")});
+}
+function trendDate(row){
+  const date=new Date(row.time??Date.parse(row.captured_at_utc||""));
+  if(!Number.isFinite(date.getTime()))return null;
+  const pad=n=>String(n).padStart(2,"0");
+  const day=[date.getFullYear(),pad(date.getMonth()+1),pad(date.getDate())].join("-");
+  const clock=[date.getHours(),date.getMinutes(),date.getSeconds()].map(pad).join(":");
+  return {day,clock,full:day+" "+clock+"."+String(date.getMilliseconds()).padStart(3,"0")};
+}
+function trendSingle(rows,values,format,attribute="data-artifact"){
+  const i=values.findIndex(Number.isFinite);
+  if(i<0)return `<span>${t("暂无实测数据","No measurements")}</span>`;
+  const row=rows[i],label=esc(format(values[i])),date=trendDate(row);
+  const tip=esc(trendPoint(row,format(values[i])));
+  const value=row.blob_available===false?`<span title="${tip}">${label}</span>`:`<button class="chip" ${attribute}="${esc(row.id??row.artifact_id)}" title="${tip}">${label}</button>`;
+  return `<span>${date?date.day+" "+date.clock:t("采集时间未知","Unknown capture time")} · ${value} · ${t("仅 1 个有效读数","Only one measurement")}</span>`;
+}
+function trendX(i,n,left,right){
+  return n<2?(left+right)/2:left+(right-left)*i/(n-1);
+}
+function trendTicks(rows,x,y){
+  const dates=rows.map(trendDate),days=new Set(dates.filter(Boolean).map(d=>d.day));
+  const years=new Set([...days].map(d=>d.slice(0,4)));
+  const last=rows.length-1, count=Math.min(rows.length,years.size>1?5:days.size>1?6:9);
+  return Array.from({length:count},(_,k)=>{
+    const i=Math.round(k*last/Math.max(1,count-1)),date=dates[i];
+    const prefix=date&&days.size>1?date.day.slice(years.size>1?0:5)+" ":"";
+    const label=date?prefix+date.clock:t("时间未知","Unknown");
+    return `<text x="${x(i)}" y="${y}" text-anchor="middle" dx="${i===last?(years.size>1?-42:days.size>1?-24:-6):0}">${label}</text>`;
+  }).join("");
+}
+function bindTrendTips(host){
+  for(const svg of host.querySelectorAll("svg")){
+    const points=Array.from(svg.querySelectorAll(".measured-point,.missing-point,.om-plot-over,.om-plot-point"),el=>{
+      const title=el.querySelector("title"),text=title?.textContent||el.getAttribute("aria-label");
+      title?.remove();
+      el.setAttribute("aria-label",text);
+      const box=el.getBBox();
+      el.addEventListener("focus",()=>{const r=el.getBoundingClientRect();showTip({clientX:r.left,clientY:r.bottom},text);});
+      el.addEventListener("blur",hideTip);
+      return {el,text,x:box.x+box.width/2,y:box.y+box.height/2};
+    });
+    // Hit-test in CSS pixels, including the space either side of small markers.
+    // Resolve close records by column first, then by series height.
+    function nearest(e){
+      const m=svg.getScreenCTM();
+      if(!m)return null;
+      let best=null,dx=25,dy=Infinity;
+      for(const p of points){
+        const x=Math.abs(e.clientX-(p.x*m.a+m.e)),y=Math.abs(e.clientY-(p.y*m.d+m.f));
+        if(x<dx-0.01||Math.abs(x-dx)<0.01&&y<dy){best=p;dx=x;dy=y;}
+      }
+      return best;
+    }
+    let active;
+    const clear=()=>{
+      active?.el.classList.remove("trend-active");active=null;
+      svg.style.cursor="";hideTip();
+    };
+    svg.addEventListener("pointermove",e=>{
+      const p=nearest(e);
+      if(!p)return clear();
+      if(active!==p){
+        active?.el.classList.remove("trend-active");active=p;
+        p.el.classList.add("trend-active");
+        svg.style.cursor=p.el.onclick?"pointer":"";
+      }
+      showTip(e,p.text);
+    });
+    // Allow card dragging in empty space, but never capture a point click for reordering.
+    svg.addEventListener("pointerdown",e=>{if(nearest(e))e.stopPropagation();});
+    svg.addEventListener("pointerleave",clear);
+    svg.addEventListener("pointercancel",clear);
+    svg.addEventListener("click",e=>{
+      clear();
+      if(!e.detail||e.target.closest(".measured-point,.missing-point,.om-plot-over,.om-plot-point"))return;
+      nearest(e)?.el.onclick?.();
+    });
+  }
+  for(const el of host.querySelectorAll(".trend-legend [title]")){
+    const title=el.querySelector("title"),text=title?.textContent||el.title;
+    if(!text)continue;
+    title?.remove();
+    el.removeAttribute("title");
+    el.setAttribute("aria-label",text);
+    el.addEventListener("pointerenter",ev=>showTip(ev,text));
+    el.addEventListener("pointerleave",hideTip);
+    el.addEventListener("click",hideTip);
+    el.addEventListener("focus",()=>{
+      const rect=el.getBoundingClientRect();
+      showTip({clientX:rect.left,clientY:rect.bottom},text);
+    });
+    el.addEventListener("blur",hideTip);
+  }
+}
+function trendScope(r){
+  return [r.project,r.platform,r.device_model||r.model,r.tier,r.scene];
+}
+function trendSameScope(rows){
+  return new Set(rows.map(r=>JSON.stringify(trendScope(r)))).size===1;
+}
+function trendHeading(label,legend,unit=""){
+  const suffix=unit&&unit.toLowerCase()!==label.toLowerCase()?` <small>${esc(unit)}</small>`:"";
+  return `<header class="trend-heading"><h3 class="panel-title" title="${esc(label)}">${esc(label)}${suffix}</h3><div class="trend-legend">${legend}</div></header>`;
+}
+function trendLegend(value,limit,color="#60d5ff",budgetColor="#fca65a"){
+  const budget=limit==null?"":`<span class="trend-budget" style="color:${budgetColor}">${t("预算","Budget")} ${esc(limit)}</span>`;
+  return `<span class="trend-key" style="color:${color}">${esc(value)}</span>${budget}`;
+}
+function trendCard(key,label,legend,plot="",attributes=""){
+  return `<section class="panel trend-card" data-trend-item="${esc(key)}" ${attributes}>${trendHeading(label,legend)}${plot}</section>`;
+}
+function trendPoint(r,value){
+  const date=trendDate(r),file=r.original_filename||r.filename;
+  return [
+    file?t("文件名","File")+" · "+file:t("原文件名未知","Original filename unavailable"),
+    t("采集时间","Captured")+" · "+(date?date.full:t("未知","Unknown")),
+    t("实测","Measured")+" · "+value,
+    r.archiveName&&t("归档文件","Archive")+" · "+r.archiveName,
+    r.created&&t("会话创建时间","Session created")+" · "+r.created,
+    [...trendScope(r),r.context].filter(Boolean).join(" · ")
+  ].filter(Boolean).join("\n");
+}
+function snapTrendPlot(rows, source){return archiveTrendPlot(rows,source);}
+function archiveTrendPlot(rows, source,key=source){
+  // A matching budget is optional. Unbudgeted measurements have no limit or verdict.
+  const pts=rows.map(r=>r.metrics.find(m=>m.source===source)??{value:r.measurements?.[source]});
+  const readings=pts.map(m=>m?.value);
+  const label=snapMetricLabel(source);
+  if(readings.filter(Number.isFinite).length<2)return trendCard(key,label,trendSingle(rows,readings,fmtBytes));
+  const budget=pts[0]?.limit;
+  const guide=trendSameScope(rows) && budget>0 && pts.every(m=>m?.limit===budget);
+  const max=pts.reduce((v,m)=>Math.max(v,m?.value??0,m?.limit??0),1)*1.14;
+  const x=i=>trendX(i,rows.length,90,850);
+  const y=v=>146-125*v/max;
+  let svg="";
+  for(const value of [0,max/2,max]){
+    svg+=`<line class="om-plot-grid" x1="90" x2="850" y1="${y(value)}" y2="${y(value)}"/><text x="82" y="${y(value)+4}" text-anchor="end">${fmtBytes(value)}</text>`;
+  }
+  if(guide)svg+=`<line class="om-plot-guide" x1="90" x2="850" y1="${y(budget)}" y2="${y(budget)}"/>`;
+  pts.forEach((m,i)=>{
+    if(!Number.isFinite(m?.value))return;
+    const prev=pts[i-1],xx=x(i),yy=y(m.value),over=m.status==="fail";
+    if(Number.isFinite(prev?.value))svg+=`<line class="om-plot-line" x1="${x(i-1)}" x2="${xx}" y1="${y(prev.value)}" y2="${yy}"/>`;
+    const label=trendPoint(rows[i],fmtBytes(m.value)+(m.limit>0?" · "+t("预算 ","Limit ")+fmtBytes(m.limit)+" · Δ "+fmtSignedBytes(m.value-m.limit):""));
+    svg+=`<g data-artifact="${esc(rows[i].id)}" tabindex="0" role="button" aria-label="${esc(label)}" class="${over?"om-plot-over":"om-plot-point"}"><title>${esc(label)}</title>
+    ${over?`<path d="M${xx} ${yy-7}l7 7 -7 7 -7 -7Z"/>`:`<circle cx="${xx}" cy="${yy}" r="5"/>`}</g>`;
+  });
+  svg+=trendTicks(rows,x,169);
+  return trendCard(key,label,trendLegend(t("实测","Measured"),guide?fmtBytes(budget):null),
+    `<div class="om-plot"><svg viewBox="0 0 880 176" aria-label="${esc(label)}">${svg}</svg></div>`);
+}
+
+function mountSnapTrends(container,arts){
+  const panel=container.querySelector("#snapTrends");
+  const cache=new Map();
+  let revision=0;
+  async function render(){
+    const token=++revision;
+    const chosen=arts;
+    panel.textContent=chosen.length?t("读取快照预算…","Reading snapshot budgets…"):t("没有可用的快照","Select snapshots above");
+    if(!chosen.length)return;
+    const rows=[],sources=new Set(["resident"]),excluded=[];
+    // Decode only checked snapshots, sequentially to bound peak memory.
+    for(const a of chosen){
+      const id=a.artifact_id;
+      if(!cache.has(id))cache.set(id,apiGet("/api/snap/budget?id="+encodeURIComponent(id)).catch(()=>null));
+      const b=await cache.get(id);
+      if(token!==revision||!panel.isConnected)return;
+      const time=Date.parse(b?.captured_at||a.captured_at_utc||"");
+      const metrics=[...(b?.metrics||[])];
+      const resident=a.payload?.resident_bytes;
+      if(!metrics.some(m=>m.source==="resident")&&resident>0)metrics.push({source:"resident",value:resident});
+      if(!metrics.length&&!b?.measurements)excluded.push(a.original_filename+" · "+t("缺少实测数据","Missing measurements"));
+      rows.push({...b,metrics,id,time,scene:a.scene,filename:a.original_filename});
+      for(const m of metrics)if(m.limit>0||m.source==="resident")sources.add(m.source);
+    }
+    rows.sort(trendByTime);
+    panel.innerHTML=`${excluded.map(msg=>`<p>${esc(msg)}</p>`).join("")}
+      <div class="trend-grid" id="snapPlots">${[...sources].map(source=>snapTrendPlot(rows,source)).join("")}</div>`;
+    mountTrendOrder(panel.querySelector("#snapPlots"),"snap");
+    for(const el of panel.querySelectorAll("[data-artifact]")){
+      el.onclick=()=>switchModuleView("summary",el.dataset.artifact);
+      el.onkeydown=e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();el.onclick();}};
+    }
+  }
+  return render();
+}
+
 async function renderSnapArchiveAndGateView(container) {
   const ss = STATE.snap;
-  const filteredArts = filterArchiveArtifacts(ss.artifacts, ss.filterScene);
-  const trendQ = new URLSearchParams({ format: "snap", last: "30" });
-  if (ss.filterScene) trendQ.set("scene", ss.filterScene);
-  const [trends, defaultBudget] = await Promise.all([
-    apiGet(`/api/trends/format?${trendQ.toString()}`),
-    apiGet("/api/budget/default?format=snap"),
-  ]);
-  const pts = trends.points || [];
-  const cntText = ss.filterScene ? `${filteredArts.length} / ${ss.artifacts.length}` : `${ss.artifacts.length}`;
+  container.innerHTML=`<div data-list></div>
+    <details class="panel" data-tools><summary>其他工具 · 预算门禁与三点式检测</summary>
+    <button class="chip" id="snapLeak" disabled>三点式切场景检测</button><div id="snapGate"></div></details>`;
+  let filteredArts=[];
+  const nav=captureListState(ss);
+  const records=ss.artifacts.map(a=>({...a,device_model:a.device_model===a.platform||/^[a-z][a-z0-9+.-]*:\/\//i.test(a.device_model||"")?null:a.device_model,
+    scene:[a.scene,a.unity_version&&"Unity "+a.unity_version,omBytes(a.raw_size_bytes)].filter(Boolean).join(" · ")}));
+  renderCaptureList(container.querySelector("[data-list]"),{
+    module:"snap",detail:"summary",nav,records,title:t("Memory Snapshot 采集记录","Memory Snapshot captures"),
+    search:t("按场景或文件名过滤","Filter scene/file"),
+    headers:["Committed / Resident","Managed / Native",t("可省 / Shells","Savings / Shells")],
+    cells:({payload:m={}})=>`<td>${omBytes(m.committed_bytes)} / ${omBytes(m.resident_bytes)}</td>
+      <td>${omBytes(m.managed_bytes)} / ${omBytes(m.native_bytes)}</td>
+      <td>${omBytes(m.potential_savings_bytes)} · ${omInt(m.leaked_shells_count)} shells</td>`,
+    actions:a=>`<button class="chip" data-pin="${esc(a.artifact_id)}" aria-label="置顶" aria-pressed="${!!a.pinned_baseline}">${a.pinned_baseline?"★":"☆"}</button>`,
+    onFilter:rows=>{
+      filteredArts=rows.filter(a=>a.blob_available);
+      container.querySelector("#snapLeak").disabled=filteredArts.length<3;
+    }
+  });
+  const leak=container.querySelector("#snapLeak");
 
-  container.innerHTML = `
-    <div class="panel">
-      <div class="panel-hdr">
-        <h3 class="panel-title">🔬 ${t("Memory Snapshot (.snap) 独立快照记录表", "Memory Snapshot (.snap) Captures")} (${cntText})</h3>
-        <div class="chip-row">
-          <input placeholder="${t("按场景或文件名过滤...", "Filter scene/file...")}" value="${esc(ss.filterScene)}" onkeydown="if(event.key==='Enter'){STATE.snap.filterScene=this.value.trim();renderApp();}" onchange="STATE.snap.filterScene=this.value.trim();renderApp()" />
-          ${ss.filterScene ? `<button class="chip active" onclick="STATE.snap.filterScene='';renderApp()">✕ ${t("清除筛选", "Clear")}</button>` : ""}
-          <button class="btn btn-primary" onclick="openCaptureModal('snap')">+ ${t("抓快照 / 导入 .snap", "Capture / Import .snap")}</button>
-        </div>
-      </div>
-      <div class="scroll-box" style="max-height:320px">
-        <table class="data">
-          <thead>
-            <tr>
-              <th>${t("快照文件 / 场景", "Snapshot / Scene")}</th>
-              <th>${t("平台 / Unity", "Platform / Unity")}</th>
-              <th>Committed / Resident</th>
-              <th>Managed / Native</th>
-              <th>${t("可省浪费 / Leaked Shells", "Est. Savings / Shells")}</th>
-              <th>${t("操作", "Actions")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredArts.map(a => {
-              const m = a.payload || {};
-              return `<tr>
-                <td><a href="javascript:void(0)" style="color:#a78bfa;font-weight:700;text-decoration:none" onclick="switchModuleView('summary','${esc(a.artifact_id)}')">${esc(a.original_filename)}</a><div style="font-size:11px;color:var(--muted)">${esc(a.scene)} · ${fmtBytes(a.raw_size_bytes)}</div></td>
-                <td>${esc(a.platform)}<div style="font-size:11px;color:var(--muted)">${esc(a.unity_version || "")} · v${esc(a.app_version)}</div></td>
-                <td style="white-space:nowrap"><strong style="color:#a78bfa">${fmtBytes(m.committed_bytes || 0)}</strong> / ${fmtBytes(m.resident_bytes || 0)}</td>
-                <td style="white-space:nowrap">${fmtBytes(m.managed_bytes || 0)} / ${fmtBytes(m.native_bytes || 0)}</td>
-                <td style="white-space:nowrap"><span style="color:#22c55e">${fmtBytes(m.potential_savings_bytes || 0)}</span> · ${m.leaked_shells_count || 0} shells</td>
-                <td style="white-space:nowrap">
-                  <button class="chip" onclick="switchModuleView('summary','${esc(a.artifact_id)}')">${t("分析", "Open")}</button>
-                  <button class="chip" onclick="STATE.snap.compLeft='${esc(a.artifact_id)}';STATE.snap.compareSub='diff';switchModuleView('compare')">A</button>
-                  <button class="chip" onclick="STATE.snap.compRight='${esc(a.artifact_id)}';STATE.snap.compareSub='diff';switchModuleView('compare')">B</button>
-                  <button class="chip" onclick="STATE.snap.compRet='${esc(a.artifact_id)}';STATE.snap.compareSub='leak3';switchModuleView('compare')">A'</button>
-                  <button class="chip ${a.pinned_baseline ? 'active' : ''}" onclick="togglePinArtifact('${esc(a.artifact_id)}',${!a.pinned_baseline})">${a.pinned_baseline ? "★" : "☆"}</button>
-                </td>
-              </tr>`;
-            }).join("") || `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px">${t("当前筛选条件下无匹配快照，点击右上角「✕ 清除筛选」恢复全部记录。", "No captures match the current scene filter. Click Clear to restore.")}</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-hdr">
-          <h3 class="panel-title">📈 ${t(".snap 虚拟内存与可省空间趋势 (依次点击两点跳转对比)", ".snap Committed & Resident Trend")}</h3>
-          <span id="snapTrendPickMsg" style="font-size:11.5px;color:#a78bfa"></span>
-        </div>
-        <canvas id="cvSnapTrend" class="viz" height="220"></canvas>
-        <div class="scroll-box" style="max-height:175px;margin-top:10px">
-          <table class="data"><thead><tr><th>Snapshot</th><th>Committed / Resident</th><th>Heap Regression Blame</th></tr></thead><tbody>
-            ${pts.slice().reverse().map(p => {
-              const m = p.payload || {};
-              return `<tr>
-                <td><strong>${esc(p.label)}</strong></td>
-                <td style="white-space:nowrap">${fmtBytes(m.committed_bytes || 0)} / ${fmtBytes(m.resident_bytes || 0)}</td>
-                <td>${p.regressions.length ? p.regressions.map(rg => `<span class="badge b-crit">${esc(localizeBackendText(rg.summary))}</span> <span style="font-size:11px">${rg.top_contributors.map(c => esc(localizeBackendText(c))).join(", ")}</span>`).join("<br/>") : `<span class="badge b-ok">OK</span>`}</td>
-              </tr>`;
-            }).join("")}
-          </tbody></table>
-        </div>
-      </div>
-
-      ${renderFormatGatePanelHtml("snap", ss.artifacts, defaultBudget)}
-    </div>`;
-
-  drawFormatTrendChart(document.getElementById("cvSnapTrend"), pts, [
-    { get: p => (p.payload?.committed_bytes || 0) / 1048576, label: "Committed (MiB)", color: "#a78bfa" },
-    { get: p => (p.payload?.resident_bytes || 0) / 1048576, label: "Resident (MiB)", color: "#38bdf8" },
-    { get: p => (p.payload?.potential_savings_bytes || 0) / 1048576, label: "Est. Savings (MiB)", color: "#22c55e" },
-  ], "snap", "snapTrendPickMsg");
-  if (ss.artifacts.length) runFormatGateEval("snap");
+  leak.onclick=()=>{
+    [ss.compLeft,ss.compRight,ss.compRet]=filteredArts.slice(0,3).sort(trendCaptureOrder).map(a=>a.artifact_id);
+    ss.confirmedLeak=null;
+    ss.compareSub="leak3";switchModuleView("compare");
+  };
+  container.querySelector("[data-tools]").ontoggle=async e=>{
+    const gate=container.querySelector("#snapGate");
+    if(!e.target.open||gate.childNodes.length||!ss.artifacts.length)return;
+    try{
+      const budget=await apiGet("/api/budget/default?format=snap");
+      if(!gate.isConnected)return;
+      gate.innerHTML=renderFormatGatePanelHtml("snap",ss.artifacts,budget);
+      runFormatGateEval("snap");
+    }catch(err){gate.textContent=err.message;}
+  };
 }
 
 // ============================================================================
+// Format-Exclusive// ============================================================================
 // Format-Exclusive Compare View for `.omem` and `.snap` (Never mixes formats!)
 // ============================================================================
+
+// Join structural paths only. Snapshot node IDs are payload, never join keys.
+function snapJoinPaths(sides, refs){
+  const rows=[], keys=new Map();
+  for(const [side,nodes] of sides.entries()){
+    const anchors=[], signatures=new Map();
+    if(refs)for(const r of nodes){
+      if(nodes[r.parent]?.kind!=="cycle"||!r.objects.length)continue;
+      if(!signatures.has(r.parent))signatures.set(r.parent,[]);
+      signatures.get(r.parent).push(JSON.stringify([r.kind,r.label,r.objects.length]));
+    }
+    for(const [i,r] of nodes.entries()){
+      const parent=anchors[r.parent];
+      const cycle=signatures.get(i);
+      const label=cycle?JSON.stringify(cycle.sort()):r.label;
+      // Unreferenced instances remain separate in the detail list for their type.
+      const key=JSON.stringify([parent?.id,r.kind,label]);
+      let n=r.kind==="instance"?parent:keys.get(key);
+      if(!n){
+        const name=cycle?t("引用环","Cycle")+" ("+cycle.length+t(" 类"," types")+")":
+          (snapRefLabels()[r.kind]||((r.kind==="managed"?"C# ":"")+r.label));
+        n={id:rows.length,name,children:[],objects:[],own:[0,0],total:[0,0],counts:[0,0]};
+        keys.set(key,n);rows.push(n);parent?.children.push(n);
+      }
+      anchors.push(n);
+      if(r.kind!=="instance"){
+        n.total[side]+=r.total;
+        n.counts[side]+=r.count;
+      }
+      n.own[side]+=r.self_bytes;
+      for(const o of r.objects)n.objects.push({...o,side});
+    }
+  }
+  for(const n of rows){
+    n.sub=n.total.map((v,i)=>v-n.own[i]);
+    [n.bytes_a,n.bytes_b]=n.total;
+    [n.count_a,n.count_b]=n.counts;
+    n.delta_bytes=n.bytes_b-n.bytes_a;
+    n.delta_count=n.count_b-n.count_a;
+    n.status=t("支配路径","Dominator path");
+  }
+  return rows;
+}
+
+function snapNativeDiff(sides){
+  const map=new Map();
+  for(const [side,d] of sides.entries()){
+    // Root IDs and region indices are snapshot-local. Only compare a named
+    // allocator if it identifies a unique summary on each side.
+    const names=new Map();
+    for(const g of d.groups)names.set(g.name,(names.get(g.name)||0)+1);
+    for(const [index,g] of d.groups.entries()){
+      const comparable=d.mode==="records"||(d.mode==="allocators"&&g.name&&names.get(g.name)===1);
+      const key=JSON.stringify([d.mode,g.source,g.name,comparable?null:[side,index]]);
+      if(!map.has(key))map.set(key,{name:g.name||t("分类未解析","Unknown"),source:g.source||d.mode,total:[null,null],objects:[],counts:[null,null]});
+      const row=map.get(key);
+      row.summary=d.mode!=="records";
+      row.total[side]=g.bytes;
+      if(g.records){
+        row.counts[side]=g.records.length;
+        for(const obj of g.records)row.objects.push({...obj,side,stack:d.stacks[obj.site]});
+      }
+    }
+  }
+  return [...map.values()].sort((a,b)=>Math.max(...b.total)-Math.max(...a.total));
+}
+
+function snapDiffViews(){
+  const block=(id,name,body)=>`<section class="panel" id="${id}"><h3 class="panel-title">${name}</h3>${body}
+    <div class="snap-list-title"></div><div class="om-virtual om-self-virtual snap-diff-items" hidden></div></section>`;
+  return `<div class="om-split snap-split" id="snapDiffViews"><div class="om-lens">
+    ${block("snapDomDiff",t("二维支配图 · 保留大小","Dominator map · retained size"),`
+      <p>${t("按支配路径和类型分组。面积为变化绝对值，红增绿减。","Grouped by dominator path and type. Area shows absolute change, red increases and green decreases.")}</p>
+      <div class="crumb-bar"><div id="snapDomPath"></div><button class="chip" id="snapDomReset">↺ Root</button></div>
+      <canvas class="viz" height="310"></canvas><select aria-label="${t("支配分组","Dominator group")}" style="max-width:100%"></select>`)}
+    ${block("snapRefDiff",t("引用链聚合","Reference rollup"),`
+      <p>${t("按类型路径对齐。每列显示 B 与变化量 Δ（B−A），悬停查看 A。下方仅列 Self 实例，不跨快照配对。","Aligned by type path. B and Δ (B−A) shown, hover for A. Self instances only, never paired across captures.")}</p>
+      <div class="om-virtual snap-diff-paths"></div>`)}
+    ${block("snapAllocDiff",t("Native 分配","Native allocations"),`
+      <p class="snap-native-coverage"></p><div class="om-virtual snap-native-groups"></div>`)}
+  </div>
+  <aside class="panel om-inspector"><div class="panel-hdr"><h3 class="panel-title">${t("详情","Inspector")}</h3><button class="chip" id="snapInspectorToggle" aria-controls="snapObjectDetail"></button></div><div id="snapObjectDetail"></div></aside></div>`;
+}
+
+async function mountSnapDiff(split,ids,unchanged){
+  const inspector=snapInspector(split,ids[0]);
+  const remember=snapAnalysisTabs(split,inspector);
+  const sides=["A","B"];
+  const load=name=>Promise.all(ids.map(id=>apiGet(`/api/snap/${name}?id=${encodeURIComponent(id)}`)));
+  const refs=await load("references");
+  if(!split.isConnected)return;
+  const indexes=refs.map(nodes=>{
+    const map=new Map();
+    for(const n of nodes)for(const o of n.objects){
+      map.set(o.id,o);
+      for(const shell of o.shells)map.set(shell.id,o);
+    }
+    return map;
+  });
+  const fmt=v=>Number.isFinite(v)?fmtBytes(v):"—";
+  const delta=([a,b])=>a==null||b==null?"—":fmtSignedBytes(b-a);
+  const summary=([a,b])=>`A ${fmt(a)} · B ${fmt(b)} · B−A ${delta([a,b])}`;
+  const same=n=>n.total[0]===n.total[1]&&n.counts[0]===n.counts[1];
+  let selected=null, redraw=null;
+  function list(panel,n,native=false){
+    const host=panel.querySelector(".snap-diff-items");
+    const title=panel.querySelector(".snap-list-title");
+    const objects=n.objects;
+    const isRef=panel.id==="snapRefDiff";
+    title.textContent=n.name+" · "+summary(n.total)+" · "+(native&&n.summary
+      ?t("仅汇总，未采逐笔","Summary only, no individual records")
+      :(native?t("分配记录","Records"):isRef?"Self":t("当前层对象","Direct objects"))+" ("+objects.length+")");
+    panel.restoreSelection=null;
+    if(!objects.length)remember(panel,()=>{selected=null;redraw?.();redraw=null;inspector.show(null);});
+    host.hidden=!objects.length;
+    if(!objects.length)return;
+    let sort={key:"bytes",asc:false};
+    const columns=[
+      {key:"side",title:"A/B",fr:"56px",cell:o=>sides[o.side]},
+      {key:"id",title:native?"Record":"Node",fr:"78px",cell:o=>"#"+o.id},
+      {key:native?"address":"name",title:native?t("地址 / 区域","Address / region"):t("对象","Object"),fr:"minmax(192px,3fr)",
+        cell:o=>{const text=native?[o.address,o.root,o.region].filter(Boolean).join(" · "):o.name;return `<button class="om-link" title="${esc(text)}">${esc(text)}</button>`;}},
+      {key:"bytes",title:native?"Size":isRef?"Self":"Shallow",fr:"110px",cell:o=>fmt(o.bytes)}
+    ];
+    function select(o){
+      selected=o;redraw?.();
+      if(native)inspector.record(sides[o.side],o);
+      else inspector.fromSide(ids[o.side],sides[o.side],indexes[o.side],o.id);
+    }
+    function paint(){
+      omSortRows(objects,sort,(o,k)=>o[k],(a,b)=>a.side-b.side||a.id-b.id);
+      const painter=omWindow(host,columns,objects,{sort,selected:o=>o===selected,onClick:o=>remember(panel,()=>{select(o);redraw=painter.draw;painter.draw();}),
+        onSort:k=>{sort={key:k,asc:k===sort.key?!sort.asc:true};paint();}});
+      if(objects.includes(selected))redraw=painter.draw;
+    }
+    paint();
+    const first=objects[0];
+    remember(panel,()=>{select(first);paint();});
+  }
+
+  const refPanel=split.querySelector("#snapRefDiff"), tree=refPanel.querySelector(".snap-diff-paths");
+  const paths=snapJoinPaths(refs,true);
+  for(let i=paths.length-1;i>=0;i--){
+    const n=paths[i];
+    n.visible=unchanged||!same(n)||n.own[0]!==n.own[1]||n.children.some(c=>c.visible);
+  }
+  const open=new Set([0]);
+  let chosen=null, sort={key:"total",asc:false};
+  const pair=k=>n=>{
+    const [a,b]=n[k], count=k==="counts";
+    const value=count?omInt:fmt;
+    const change=Number.isFinite(a)&&Number.isFinite(b)?b-a:null;
+    const sign=change>0?"up":change<0?"down":"flat";
+    const difference=change==null?"—":count?omSigned(change):fmtSignedBytes(change);
+    return `<span class="snap-pair" title="A ${value(a)} · B ${value(b)} · B−A ${difference}">
+      <span>${value(b)}</span><span class="${sign}">${difference}</span></span>`;
+  };
+  const cols=[
+    {key:"name",title:t("引用路径","Reference path"),fr:"minmax(210px,2fr)",cell:n=>{
+      const expanded=open.has(n.id);
+      return `<span class="om-tree-label" style="padding-left:${n.depth*15}px">
+        ${n.children.some(c=>c.visible)?`<button class="om-toggle" aria-expanded="${expanded}" aria-label="${expanded?t("折叠","Collapse"):t("展开","Expand")} ${esc(n.name)}">${expanded?"▾":"▸"}</button>`:'<span class="om-toggle"></span>'}
+        <button class="om-link" title="${esc(n.name)}">${esc(n.name)}</button></span>`;
+    }},
+    ...[["own","Self"],["sub","Children"],["total","Total"],["counts",t("总对象","Count")]]
+      .map(([key,title])=>({key,title:title+"  B / Δ",fr:key==="counts"?"138px":"minmax(182px,1fr)",cell:pair(key)}))
+  ];
+  function draw(){
+    const rows=[], stack=[paths[0]];
+    paths[0].depth=0;
+    while(stack.length){
+      const n=stack.pop();rows.push(n);
+      if(!open.has(n.id))continue;
+      const kids=n.children.filter(c=>c.visible);
+      omSortRows(kids,sort,(v,k)=>k==="name"?v.name:v[k][1]-v[k][0],(a,b)=>a.id-b.id);
+      for(let i=kids.length-1;i>=0;i--){kids[i].depth=n.depth+1;stack.push(kids[i]);}
+    }
+    omWindow(tree,cols,rows,{tree:n=>({key:n.id,name:n.name,open:open.has(n.id),kids:n.children.some(c=>c.visible)}),scroll:tree.scrollTop,sort,selected:n=>n===chosen,
+      onSort:k=>{sort={key:k,asc:k===sort.key?!sort.asc:false};draw();},
+      onClick:(n,e)=>{
+        if(e.target.closest(".om-toggle")){if(open.has(n.id))open.delete(n.id);else open.add(n.id);}
+        else{chosen=n;list(refPanel,n);}
+        draw();
+      }});
+  }
+  draw();
+  async function mapView(){
+    const rows=snapJoinPaths(await load("dominators"),false);
+    if(!split.isConnected)return;
+    for(let i=rows.length-1;i>=0;i--){
+      const n=rows[i];
+      n.children=n.children.filter(c=>unchanged||!same(c)||c.children.length||c.own[0]!==c.own[1]);
+    }
+    const panel=split.querySelector("#snapDomDiff"),select=panel.querySelector("select");
+    function update(n){
+      const choices=[n,...n.children].sort((a,b)=>Math.abs(b.delta_bytes)-Math.abs(a.delta_bytes));
+      select.innerHTML=choices.map(c=>`<option value="${c.id}" ${c===n?"selected":""}>${esc(c.name)} · ${summary(c.total)}</option>`).join("");
+      list(panel,n);
+    }
+    select.onchange=()=>list(panel,rows[Number(select.value)]);
+    split.redraw=mountTreemapCanvas(panel.querySelector("canvas"),rows[0],true,panel.querySelector("#snapDomPath"),panel.querySelector("#snapDomReset"),update,update);
+    update(rows[0]);
+  }
+  async function allocations(){
+    const panel=split.querySelector("#snapAllocDiff"),d=await load("allocations");
+    if(!panel.isConnected)return;
+    const groups=snapNativeDiff(d).filter(n=>unchanged||!same(n));
+    const coverage={records:"NativeAllocations.Size",roots:"NativeRootReferences.AccumulatedSize",regions:"NativeMemoryRegions.AddressSize",allocators:"Allocator.UsedSize",missing:"—"};
+    panel.querySelector(".snap-native-coverage").textContent=d.map((v,i)=>sides[i]+" · "+coverage[v.mode]+(v.mode==="records"?"":t("（未采逐笔）"," (no records)"))).join(" / ");
+    const host=panel.querySelector(".snap-native-groups");
+    let active=null;
+    const painter=omWindow(host,[
+      {title:t("分配分类","Allocation group"),fr:"minmax(180px,2fr)",cell:n=>`<button class="om-link" title="${esc(n.name)}">${esc(n.name)} · ${esc(n.source)}</button>`},
+      ...sides.map((s,i)=>({title:s,fr:"135px",cell:n=>fmt(n.total[i])+(n.counts[i]!=null?" ("+omInt(n.counts[i])+")":"")})),
+      {title:"B−A",cell:n=>delta(n.total)}
+    ],groups,{sort:{key:null},selected:n=>active===n,onClick:n=>{active=n;painter.draw();list(panel,n,true);}});
+  }
+  await Promise.all([mapView(),allocations()]);
+}
+async function snapCompareHeader(left,right,warnings){
+  const [a,b]=await Promise.all([left,right].map(async id=>{
+    const [ov,budget]=await Promise.all([
+      apiGet("/api/snap/overview?id="+encodeURIComponent(id)),
+      apiGet("/api/snap/budget?id="+encodeURIComponent(id)).catch(()=>null)
+    ]);
+    const s=ov.summary;
+    return {budget,s,meta:ov.metadata,resident:s.total_resident>0?s.total_resident:null};
+  }));
+  const signature=r=>JSON.stringify([r?.project,r?.platform,r?.tier,r?.cap,r?.metrics?.map(m=>[m.source,m.limit,m.weight])]);
+  const scoreComparable=signature(a.budget)===signature(b.budget);
+  function card(label,values,unit){
+    const format=(v,delta=false)=>!Number.isFinite(v)?"—":(delta&&v>0?"+":"")+
+      (unit==="MiB"?(v/1048576).toFixed(2)+" MiB":omInt(v)+(unit==="score"&&!delta?"/100":""));
+    const line=(which,v)=>`<div><small>${which}</small><b>${v}</b></div>`;
+    const content=["A","B","B−A"].map((name,i)=>line(name,values.map(([x,y])=>{
+      if(i<2)return format(i===0?x:y);
+      if(!Number.isFinite(x)||!Number.isFinite(y)||(unit==="score"&&!scoreComparable))return "—";
+      return format(y-x,true);
+    }).join(" / "))).join("");
+    return `<div class="kpi snap-delta"><div class="lbl">${esc(label)}</div>${content}</div>`;
+  }
+  const labels=new Set([...a.s.categories,...b.s.categories].map(c=>c.category));
+  const cat=(v,key)=>v.resident==null?null:v.s.categories.find(c=>c.category===key)?.resident_bytes;
+  return `<div class="kpis">
+    ${card(t("预算健康分","Budget health"),[[a.budget?.score,b.budget?.score]],"score")}
+    ${card(t("快照统计驻留总量","Snapshot resident total"),[[a.resident,b.resident]],"MiB")}
+    ${card(t("虚拟内存段","VM regions"),[[a.meta.system_regions_count,b.meta.system_regions_count]])}
+    ${card("Native / Managed Objects",[[a.meta.native_objects_count,b.meta.native_objects_count],[a.meta.managed_objects_count,b.meta.managed_objects_count]])}
+    ${card("Leaked Shells / Duplicates",[[a.s.leaked_shells_count,b.s.leaked_shells_count],[a.s.duplicate_groups_count,b.s.duplicate_groups_count]])}
+    </div><div class="kpis">${[...labels].map(k=>card(k+t(" · 驻留"," · Resident"),[[cat(a,k),cat(b,k)]],"MiB")).join("")}</div>
+    ${warnings.length?`<details class="panel" id="snapCompareWarnings"><summary style="color:#facc15;cursor:pointer">⚠ ${t("提示","Notes")} (${warnings.length})</summary>
+    ${warnings.map(w=>`<p>${esc(localizeBackendText(w))}</p>`).join("")}</details>`:""}`;
+}
 
 async function renderMemoryFormatCompareView(container, fmt) {
   const ms = STATE[fmt];
@@ -3221,40 +4331,50 @@ async function renderMemoryFormatCompareView(container, fmt) {
     container.innerHTML = `<div class="panel">${t(`暂无可用于对比的 .${fmt} 原始包。`, `No .${fmt} blobs available.`)}</div>`;
     return;
   }
-  if (!arts.some(a => a.artifact_id === ms.compLeft)) ms.compLeft = arts[0].artifact_id;
-  if (!arts.some(a => a.artifact_id === ms.compRight)) ms.compRight = arts[Math.min(1, arts.length - 1)].artifact_id;
+  const other=id=>(arts.find(a=>a.artifact_id!==id)||arts[0]).artifact_id;
+  if (!arts.some(a => a.artifact_id === ms.compLeft)) ms.compLeft = other(ms.compRight);
+  if (!arts.some(a => a.artifact_id === ms.compRight)) ms.compRight = other(ms.compLeft);
   if (!arts.some(a => a.artifact_id === ms.compRet)) ms.compRet = arts[Math.min(2, arts.length - 1)].artifact_id;
 
   const fmtLabel = fmt === "omem" ? "Object Memory (.omem)" : "Memory Snapshot (.snap)";
-  let html = `
+  const snapDiff=fmt==="snap"&&ms.compareSub==="diff";
+  let html = snapDiff?"":`
     <div class="panel">
       <div class="panel-hdr">
         <div class="subtabs">
-          <button class="${ms.compareSub === 'diff' ? 'active' : ''}" onclick="STATE['${fmt}'].compareSub='diff';renderApp()">📊 1. ${fmtLabel} ${t("A vs B 净变化对比", "A vs B Diff")}</button>
-          <button class="${ms.compareSub === 'leak3' ? 'active' : ''}" onclick="STATE['${fmt}'].compareSub='leak3';renderApp()">🧪 2. A &rarr; B &rarr; A' ${t("三点式切场景卸载残留检测", "3-Point Scene Unload Leak")}</button>
+          <button class="${ms.compareSub === 'diff' ? 'active' : ''}" onclick="STATE['${fmt}'].compareSub='diff';syncHash();renderApp()">📊 1. ${fmtLabel} ${t("A vs B 净变化对比", "A vs B Diff")}</button>
+          <button class="${ms.compareSub === 'leak3' ? 'active' : ''}" onclick="STATE['${fmt}'].compareSub='leak3';syncHash();renderApp()">🧪 2. A &rarr; B &rarr; A' ${t("三点式切场景卸载残留检测", "3-Point Scene Unload Leak")}</button>
         </div>
       </div>`;
 
   if (ms.compareSub === "diff") {
-    html += `
-      <div class="chip-row" style="gap:10px">
-        <label>Baseline A (.${fmt}):</label>
-        <select id="selMemA" onchange="STATE['${fmt}'].compLeft=this.value;renderApp()">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compLeft ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
-        <label>Target B (.${fmt}):</label>
-        <select id="selMemB" onchange="STATE['${fmt}'].compRight=this.value;renderApp()">${arts.map(a => `<option value="${esc(a.artifact_id)}" ${a.artifact_id === ms.compRight ? "selected" : ""}>${esc(a.original_filename)} (${esc(a.scene)})</option>`).join("")}</select>
-        <label><input type="checkbox" id="chkMemUnch" ${ms.compShowUnchanged ? "checked" : ""} onchange="STATE['${fmt}'].compShowUnchanged=this.checked;renderApp()" /> Show Unchanged</label>
-        <button class="btn btn-primary" onclick="STATE['${fmt}'].compLeft=document.getElementById('selMemA').value;STATE['${fmt}'].compRight=document.getElementById('selMemB').value;STATE['${fmt}'].compShowUnchanged=document.getElementById('chkMemUnch').checked;renderApp()">${t("执行对比", "Compare A vs B")}</button>
-      </div></div><div id="fmtCompBox"></div>`;
-    container.innerHTML = html;
-
+    container.innerHTML=archiveBack()+'<div id="fmtCompBox"></div>';
+    const targetBox=container.querySelector("#fmtCompBox");
+    if(ms.compLeft===ms.compRight){
+      targetBox.textContent=t("请选择两份不同的快照","Choose two different snapshots");
+      return;
+    }
+    if(fmt==="snap")syncHash();
     const res = await apiGet(`/api/compare/memory?left=${encodeURIComponent(ms.compLeft)}&right=${encodeURIComponent(ms.compRight)}&unchanged=${ms.compShowUnchanged ? '1' : '0'}`);
     const tm = res.diff_treemap, df = res.diff;
     const tmChildren = tm.children || [];
+    const snapHeader=snapDiff?await snapCompareHeader(ms.compLeft,ms.compRight,df.warnings||[]):"";
+    if(!targetBox.isConnected)return;
     const warnings = (df.warnings || []).map(w => `<div class="warn-banner">⚠ ${esc(localizeBackendText(w))}</div>`).join("");
     const catRows = (df.categories || []).map(c => `<tr><td><strong>${esc(c.category)}</strong></td><td style="white-space:nowrap">${fmtBytes(c.bytes_a)}</td><td style="white-space:nowrap">${fmtBytes(c.bytes_b)}</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("");
+    if(snapDiff){
+      targetBox.innerHTML=snapHeader+`
+      ${catRows ? `<div class="panel" data-snap-ledger><h3 class="panel-title" style="margin-bottom:8px">${t("五大内存域净变化账本", "Category Deltas")}${snapDiff?" · Committed":""}</h3>
+        <table class="data"><thead><tr><th>Category</th><th>Baseline A</th><th>Target B</th><th>Delta (B - A)</th></tr></thead><tbody>${catRows}</tbody></table></div>` : ""}
+      ${snapDiffViews()}`;
+      const split=targetBox.querySelector("#snapDiffViews");
+      try{await mountSnapDiff(split,[ms.compLeft,ms.compRight],ms.compShowUnchanged);}
+      catch(err){if(split.isConnected){const msg=document.createElement("p");msg.textContent=err.message;split.before(msg);}}
+      return;
+    }
     const newObjs = fmt === "snap"
-      ? (df.new_native_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.snap.activeId='${esc(ms.compRight)}';STATE.snap.query='id:${o[0]}';STATE.snap.mergeTarget='id:${o[0]}';STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')"><td><code>id:${o[0]}</code></td><td>${esc(o[1])}</td><td>${esc(o[2])}</td><td style="white-space:nowrap"><strong>${fmtBytes(o[3])}</strong></td></tr>`).join("")
-      : (df.new_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.omem.activeId='${esc(ms.compRight)}';STATE.omem.mode='search';STATE.omem.classFilter='';STATE.omem.rootFilter='';STATE.omem.search=${JSON.stringify(o.name || o.class_name).replace(/"/g, '&quot;')};STATE.omem.offset=0;STATE.omem.selectedIdx=null;switchModuleView('analyze')"><td><code>id:${o.instance_id}</code></td><td>${esc(o.class_name)}</td><td>${esc(o.name)}</td><td style="white-space:nowrap"><strong>${fmtBytes(o.bytes)}</strong></td></tr>`).join("");
+      ? (df.new_native_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.snap.activeId=${eventValue(ms.compRight)};STATE.snap.query='id:${o[0]}';STATE.snap.mergeTarget='id:${o[0]}';STATE.snap.offset=0;STATE.snap.selectedNode=null;switchModuleView('query')"><td><code>id:${o[0]}</code></td><td>${esc(o[1])}</td><td>${esc(o[2])}</td><td style="white-space:nowrap"><strong>${fmtBytes(o[3])}</strong></td></tr>`).join("")
+      : (df.new_objects || []).slice(0, 25).map(o => `<tr class="clickable" onclick="STATE.omem.activeId=${eventValue(ms.compRight)};STATE.omem.mode='search';STATE.omem.classFilter='';STATE.omem.rootFilter='';STATE.omem.search=${eventValue(o.name || o.class_name)};STATE.omem.offset=0;STATE.omem.selectedIdx=null;switchModuleView('analyze')"><td><code>id:${o.instance_id}</code></td><td>${esc(o.class_name)}</td><td>${esc(o.name)}</td><td style="white-space:nowrap"><strong>${fmtBytes(o.bytes)}</strong></td></tr>`).join("");
 
     const jumpDiffTypeToB = (typeName, countB) => {
       const rawType = String(typeName || "");
@@ -3280,14 +4400,15 @@ async function renderMemoryFormatCompareView(container, fmt) {
     };
     window.__jumpDiffTypeToB = jumpDiffTypeToB;
 
-    document.getElementById("fmtCompBox").innerHTML = `
+    targetBox.innerHTML = (snapDiff?snapHeader:`
       ${warnings}
       <div class="kpis">
         <div class="kpi"><div class="lbl">Baseline A (.${fmt})</div><div class="val">${fmtBytes(tm.bytes_a)}</div></div>
         <div class="kpi"><div class="lbl">Target B (.${fmt})</div><div class="val">${fmtBytes(tm.bytes_b)}</div></div>
         <div class="kpi"><div class="lbl">Net Memory Delta</div><div class="val" style="color:${tm.delta_bytes > 0 ? '#ef4444' : (tm.delta_bytes < 0 ? '#22c55e' : '#94a3b8')}">${fmtSignedBytes(tm.delta_bytes)}</div></div>
       </div>
-      ${catRows ? `<div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("五大内存域净变化账本", "Category Deltas")}</h3>
+    `)+`
+      ${catRows ? `<div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("五大内存域净变化账本", "Category Deltas")}${snapDiff?" · Committed":""}</h3>
         <table class="data"><thead><tr><th>Category</th><th>Baseline A</th><th>Target B</th><th>Delta (B - A)</th></tr></thead><tbody>${catRows}</tbody></table></div>` : ""}
       <div class="grid-2">
         <div class="panel">
@@ -3297,7 +4418,7 @@ async function renderMemoryFormatCompareView(container, fmt) {
         </div>
         <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("按类型净变化排行 (点击跳转 Target B 检视)", "Type / Class Deltas (Click to inspect in Target B)")} (${tmChildren.length})</h3>
           <div class="scroll-box" style="max-height:375px"><table class="data"><thead><tr><th>Type / Class</th><th>Status</th><th>Count (A&rarr;B)</th><th>Delta Bytes</th></tr></thead><tbody>
-            ${tmChildren.map(c => `<tr class="clickable" onclick="window.__jumpDiffTypeToB(${JSON.stringify(c.name).replace(/"/g, '&quot;')},${c.count_b})"><td><code class="cell-trunc" style="max-width:210px" title="${esc(c.name)}">${esc(c.name)}</code></td><td>${esc(c.status)}</td><td style="white-space:nowrap">${c.count_a}&rarr;${c.count_b} (${c.delta_count >= 0 ? '+' : ''}${c.delta_count})</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:#22c55e;padding:24px">${t("两份快照完全一致（0 差异，可勾选 Show Unchanged 查看全部未变化项）", "Zero differences between A and B (check Show Unchanged to list identical types)")}</td></tr>`}
+            ${tmChildren.map(c => `<tr class="clickable" onclick="window.__jumpDiffTypeToB(${eventValue(c.name)},${c.count_b})"><td><code class="cell-trunc" style="max-width:210px" title="${esc(c.name)}">${esc(c.name)}</code></td><td>${esc(c.status)}</td><td style="white-space:nowrap">${c.count_a}&rarr;${c.count_b} (${c.delta_count >= 0 ? '+' : ''}${c.delta_count})</td><td style="white-space:nowrap;color:${c.delta_bytes > 0 ? '#ef4444' : (c.delta_bytes < 0 ? '#22c55e' : '#94a3b8')};font-weight:700">${fmtSignedBytes(c.delta_bytes)}</td></tr>`).join("") || `<tr><td colspan="4" style="text-align:center;color:#22c55e;padding:24px">${t("两份快照完全一致（0 差异，可勾选 Show Unchanged 查看全部未变化项）", "Zero differences between A and B (check Show Unchanged to list identical types)")}</td></tr>`}
           </tbody></table></div>
         </div>
       </div>
@@ -3319,8 +4440,24 @@ async function renderMemoryFormatCompareView(container, fmt) {
       </div></div><div id="fmtCompBox"></div>`;
     container.innerHTML = html;
 
+    const picks=["compLeft","compRight","compRet"], ids=picks.map(k=>ms[k]);
+    const box=container.querySelector("#fmtCompBox");
+    const inputs=["selLA","selLB","selLAP"].map(id=>container.querySelector("#"+id));
+    inputs.forEach((input,i)=>input.onchange=()=>{
+      ms[picks[i]]=input.value;ms.confirmedLeak=null;syncHash();renderApp();
+    });
+    const run=inputs[2].parentElement.querySelector("button");
+    const times=ids.map(id=>Date.parse(arts.find(a=>a.artifact_id===id)?.captured_at_utc||""));
+    const invalid=new Set(ids).size!==3 || times.some((time,i)=>times.slice(0,i).some(prev=>prev>time));
+    run.disabled=invalid;
+    run.onclick=()=>{ms.confirmedLeak=JSON.stringify(ids);syncHash();renderApp();};
+    if(invalid||ms.confirmedLeak!==JSON.stringify(ids)){
+      box.textContent=invalid?t("请按时间顺序选择三份不同的记录","Choose three distinct captures in chronological order"):
+        t("请确认三份记录依次对应进场前、高峰和退场后，再点击检测。缺少时间时请手动核对顺序。","Verify the before, peak and return phases, then run the check. Verify missing times manually.");
+      return;
+    }
     const rep = await apiGet(`/api/compare/leak-check?enter=${encodeURIComponent(ms.compLeft)}&peak=${encodeURIComponent(ms.compRight)}&ret=${encodeURIComponent(ms.compRet)}`);
-    document.getElementById("fmtCompBox").innerHTML = `
+    container.querySelector("#fmtCompBox").innerHTML = `
       <div class="kpis">
         <div class="kpi"><div class="lbl">A &rarr; B &rarr; A' Watermark</div><div class="val" style="font-size:15px">${fmtBytes(rep.bytes_enter_a)} &rarr; ${fmtBytes(rep.bytes_peak_b)} &rarr; ${fmtBytes(rep.bytes_return_a_prime)}</div><div class="sub">Net A'-A: ${fmtSignedBytes(rep.net_unreclaimed_bytes)}</div></div>
         <div class="kpi"><div class="lbl">(B \\ A) &cap; (A' \\ A) ${t("确认残留对象", "Leaked Objects")}</div><div class="val" style="color:${rep.persistent_leaked_objects_count > 0 ? '#ef4444' : '#22c55e'}">${rep.persistent_leaked_objects_count}</div><div class="sub">${fmtBytes(rep.persistent_leaked_objects_bytes)} leaked</div></div>
@@ -3328,7 +4465,7 @@ async function renderMemoryFormatCompareView(container, fmt) {
       <div class="grid-2">
         <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("切场景未释放实例清单及当前根保留链", "Persistent Leaked Objects & Root Retainers")}</h3>
           <div class="scroll-box" style="max-height:380px"><table class="data"><thead><tr><th>ID</th><th>Class &amp; Name</th><th>Size</th><th>Why Retained in A'</th></tr></thead><tbody>
-            ${rep.leaked_objects.map(o => `<tr class="clickable" onclick="jumpFromLeakCheckToReturn('${fmt}','${esc(ms.compRet)}',${JSON.stringify(o.name || o.class_name).replace(/"/g, '&quot;')})"><td style="white-space:nowrap"><code>${esc(o.identifier)}</code></td><td><strong>${esc(o.class_name)}</strong> "${esc(o.name)}"</td><td style="white-space:nowrap">${fmtBytes(o.bytes)}</td><td><code style="color:#fcd34d">${esc(o.retention_path)}</code></td></tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e">Zero persistent instance leaks detected!</td></tr>`}
+            ${rep.leaked_objects.map(o => `<tr class="clickable" onclick="jumpFromLeakCheckToReturn('${fmt}',${eventValue(ms.compRet)},${eventValue(o.name || o.class_name)})"><td style="white-space:nowrap"><code>${esc(o.identifier)}</code></td><td><strong>${esc(o.class_name)}</strong> "${esc(o.name)}"</td><td style="white-space:nowrap">${fmtBytes(o.bytes)}</td><td><code style="color:#fcd34d">${esc(o.retention_path)}</code></td></tr>`).join("") || `<tr><td colspan="4" style="color:#22c55e">Zero persistent instance leaks detected!</td></tr>`}
           </tbody></table></div>
         </div>
         <div class="panel"><h3 class="panel-title" style="margin-bottom:8px">${t("按类型统计的三阶段残留增量", "Residual Type Watermarks (B > A & A' > A)")}</h3>
@@ -3430,30 +4567,144 @@ function copyGateMarkdown(btn) {
 
 async function openCaptureModal(fmtOverride) {
   const fmt = fmtOverride || STATE.module;
+  if(STATE[fmt]?.cpuSource)return platformModal(fmt);
+  if(fmt==="native"||fmt==="android")return openStackCapture(fmt);
   if (fmt !== STATE.module) {
     STATE.module = fmt;
     updateHeaderChrome();
   }
   document.getElementById("captureModal").style.display = "flex";
+  STATE.captureModalTab="live";
   renderCaptureModalContent();
-  if (STATE.captureModalTab === "live") {
-    await scanUnityDevices();
-  }
+  if(fmt==="alt")await reloadLiveAgents();
+  else await scanUnityDevices();
+}
+
+async function reloadLiveAgents(){
+  const status=document.getElementById("capModalStatus");
+  status.textContent=t("正在读取 SDK 进程…","Finding SDK processes…");
+  try{
+    await refreshLifetimeSessions();
+    if(status.isConnected&&STATE.module==="alt"){
+      const scene=document.getElementById("capAltScene").value;
+      const marker=document.getElementById("capAltMarker").value;
+      renderCaptureModalContent();
+      document.getElementById("capAltScene").value=scene;
+      document.getElementById("capAltMarker").value=marker;
+    }
+  }catch(e){status.textContent=e.message;}
 }
 
 function closeCaptureModal() {
   document.getElementById("captureModal").style.display = "none";
 }
 
+function updateCaptureEndpoint(value){
+  const input=document.getElementById("capEndpoint");
+  input.value=value;
+  document.getElementById("capIosNote").hidden=!value.trim().startsWith("ios:");
+  const refs=document.getElementById("capOmemRefs");
+  const button=document.querySelector('#captureModalBody button[onclick^="submitLiveDeviceCapture"]');
+  button.disabled=!value.trim()||!!input.dataset.scanning||!!input.dataset.running;
+  if(refs){
+    const block=STATE.discoveredDevices?.find(d=>d.endpoint===value.trim())?.omem_block;
+    const affected=!!block;
+    refs.disabled=affected;
+    if(affected)button.disabled=true;
+    const note=document.getElementById("capRefNote");
+    note.hidden=!affected;
+    if(affected)note.textContent=block;
+  }
+}
+function unityLauncherHtml(){return `        <div class="chip-row" style="flex-wrap:wrap;margin:6px 0">
+          <select aria-label="授权 Unity App" id="capApp" style="flex:1;min-width:0" disabled><option>读取授权 App…</option></select>
+          <button id="capLaunch" class="chip" disabled>启动 Unity App</button>
+        </div>
+        <div id="capLaunchStatus" class="sub" role="status">已运行的开发版可直接选择下方连接。普通启动不设置 MallocStackLogging。</div>
+`;}
+async function loadUnityLaunchers(current){
+  const sdk=current.id==="capAltScene";
+  const picker=document.getElementById("capApp"), start=document.getElementById("capLaunch");
+  if(!picker||picker.dataset.busy)return;
+  const previous=picker.value;
+  picker.disabled=start.disabled=true;
+  const results=await Promise.allSettled(["targets","android/targets"].map(path=>apiGet("/api/memgraph/capture/"+path)));
+  if(!picker.isConnected||!current.isConnected||current.dataset.running)return;
+  const apps=results.flatMap(r=>r.value?.targets||[]).filter(t=>t.udid||t.package);
+  picker.replaceChildren(new Option(apps.length?"选择已授权开发版":"暂无可启动的授权 App",""));
+  for(const app of apps)picker.add(new Option((app.udid?"iOS":"Android")+" · "+(app.udid||app.serial)+" · "+(app.bundle||app.package)+(app.build?" · "+app.build.slice(0,12):""),JSON.stringify(app)));
+  picker.value=apps.some(t=>JSON.stringify(t)===previous)?previous:"";
+  picker.disabled=!apps.length;
+  const info=document.getElementById("capLaunchStatus");
+  const errors=results.filter(r=>r.status==="rejected").map(r=>r.reason.message);
+  if(!apps.length)errors.push(...(results[1].value?.warnings||[]).filter(w=>!w.startsWith("系统采集")&&!w.includes("Perfetto")));
+  if(errors.length)info.textContent=errors.join(" · ");
+  else if(!apps.length)info.textContent="没有同时在线、已安装且已授权的启动目标。请检查设备及授权配置。";
+  start.disabled=!picker.value;
+  picker.onchange=()=>{
+    start.disabled=!picker.value;
+    info.textContent="";
+    if(!sdk){document.getElementById("capDevice").value="";updateCaptureEndpoint("");}
+  };
+  start.onclick=async()=>{
+    if(!picker.value||picker.dataset.busy||current.dataset.running)return;
+    const status=document.getElementById("capLaunchStatus");
+    if(!sdk){document.getElementById("capDevice").value="";updateCaptureEndpoint("");}
+    const locked=[...current.closest(".modal").querySelectorAll("button:enabled:not([onclick^=closeCaptureModal]),input:enabled,select:enabled")];
+    locked.forEach(el=>el.disabled=true);
+    picker.dataset.busy="1";
+    status.textContent="正在核对授权目标和运行状态…";
+    try{
+      const result=await apiPost("/api/memgraph/capture/unity-launch",JSON.parse(picker.value));
+      if(!current.isConnected)return;
+      status.textContent=(result.existing?"已在运行":"已启动")+" · PID "+result.pid+
+        (sdk?"。请刷新并选择对应 SDK 进程。":"。请刷新并确认实际 Player 连接后再采集。");
+      if(!sdk){
+        const inventory=await apiGet("/api/devices?timeout_ms=650");
+        if(!current.isConnected)return;
+        const devices=STATE.discoveredDevices=inventory.targets||[];
+        const select=document.getElementById("capDevice");
+        select.replaceChildren(new Option("请选择采集目标",""),...devices.map(d=>new Option(d.label,d.endpoint)));
+        if(result.endpoint.startsWith("android:")&&devices.some(d=>d.endpoint===result.endpoint)){
+          select.value=current.value=result.endpoint;
+          current.dataset.discovered="1";
+        }
+      }
+    }catch(e){status.textContent=e.message;}
+    finally{
+      delete picker.dataset.busy;
+      locked.forEach(el=>el.disabled=false);
+      if(!sdk&&current.isConnected)updateCaptureEndpoint(current.value);
+    }
+  };
+}
 async function scanUnityDevices() {
+  const current=document.getElementById("capEndpoint");
+  if(!current||current.dataset.scanning||current.dataset.running)return;
+  current.dataset.scanning="1";
+  updateCaptureEndpoint(current.value);
   const st = document.getElementById("capDevStatus");
   if (st) st.textContent = t("正在扫描 USB (adb / usbmuxd) 与局域网组播设备...", "Scanning USB & LAN Unity Players...");
   try {
     const res = await apiGet("/api/devices?timeout_ms=650");
-    STATE.discoveredDevices = res.targets || [];
-    renderCaptureModalContent();
+    if(!current.isConnected)return;
+    const devices=STATE.discoveredDevices=res.targets||[];
+    const picker=document.getElementById("capDevice");
+    const value=current.value;
+    picker.innerHTML='<option value="">'+t("请选择采集目标","Choose a target")+'</option>'+
+      devices.map(d=>`<option value="${esc(d.endpoint)}">${esc(d.label)}</option>`).join("");
+    if(devices.some(d=>d.endpoint===value))picker.value=value;
+    else if(current.dataset.discovered)updateCaptureEndpoint("");
+    if(st)st.textContent=devices.length?"":t("未发现目标，可手动输入地址","No targets found. Enter an address manually.");
   } catch (e) {
+    if(current.isConnected&&current.dataset.discovered)updateCaptureEndpoint("");
     if (st) st.textContent = "Scan error: " + e.message;
+  } finally {
+    delete current.dataset.scanning;
+    if(current.isConnected){
+      updateCaptureEndpoint(current.value);
+      await loadUnityLaunchers(current);
+    }
   }
 }
 
@@ -3477,18 +4728,18 @@ function renderCaptureModalContent() {
         <button class="btn" onclick="closeCaptureModal()">✕</button>
       </div>
       <div class="subtabs" style="margin-bottom:14px">
-        <button class="${STATE.captureModalTab === 'file' ? 'active' : ''}" onclick="STATE.captureModalTab='file';renderCaptureModalContent()">📂 ${t("导入 .alt.json / 生成示范会话", "Import .alt.json / Seed Demo")}</button>
-        <button class="${STATE.captureModalTab === 'live' ? 'active' : ''}" onclick="STATE.captureModalTab='live';refreshLifetimeSessions().then(renderCaptureModalContent)">📡 ${t("在线 SDK 进程远程控制", "Live SDK Process Control")} (${agents.length})</button>
+        <button class="${STATE.captureModalTab === 'live' ? 'active' : ''}" onclick="STATE.captureModalTab='live';renderCaptureModalContent();reloadLiveAgents()">📡 ${t("在线 SDK 进程远程控制", "Live SDK Process Control")} (${agents.length})</button>
+        <button class="${STATE.captureModalTab === 'file' ? 'active' : ''}" onclick="STATE.captureModalTab='file';renderCaptureModalContent()">📂 ${t("导入 .alt.json", "Import .alt.json")}</button>
       </div>
       ${STATE.captureModalTab === "file" ? `
-        <div class="panel" style="background:#090e1a;margin-bottom:12px">
+        <details style="margin-bottom:12px"><summary>${t("示范会话（合成数据）","Demo session (synthetic data)")}</summary>
           <div style="font-weight:700;margin-bottom:4px">🧪 ${t("一键生成完整因果验证会话 (Boss 战斗 64MiB 全链路)", "Generate Full Boss Battle Causal Session")}</div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:10px">${t("内含预加载提前驻留 (11,507.2 MiB·s)、战斗 ReadyHit 申领、对象池接管与 UI 共持、Bundle.Unload(false) 孤留、已关闭 Owner 句柄泄漏及 GPU 延迟释放全套因果事件。", "Includes Preload (11,507.2 MiB·s), Battle ReadyHit, ObjectPool + HUD co-retention, Bundle.Unload(false), Ended-Owner Lease leak, and GPU fence delay.")}</div>
           <button class="btn btn-primary" onclick="seedAltDemoSession()">🧪 ${t("立即生成并进入调查工作台", "Generate & Open Demo Session")}</button>
-        </div>
+        </details>
         <div class="form-row">
-          <label>${t("或导入离线归档的 .alt.json 会话包", "Or import an offline .alt.json session archive")}</label>
-          <input type="file" id="upAltFile" accept=".json,.alt.json" />
+          <label>${t("导入离线归档的 .alt.json 会话包", "Import an offline .alt.json session archive")}</label>
+          <input type="file" id="upAltFile" accept=".json,.alt.json" onchange="captureDateFields(this)" />
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
           <button class="btn" onclick="closeCaptureModal()">${t("取消", "Cancel")}</button>
@@ -3496,28 +4747,34 @@ function renderCaptureModalContent() {
         </div>
       ` : `
         <div style="font-size:12px;color:var(--muted);margin-bottom:10px">${t("接入前提：游戏工程集成 sdk/unity/AssetLifetimeTracker 并在同步加载前提下上报心跳；StartTrace 仅校验前提并开启录制，不修改游戏加载策略。", "Prerequisite: Game integrates AssetLifetimeTracker SDK under synchronous cold-load boundaries.")}</div>
+        <p>${t("SDK 服务地址","SDK endpoint")} <code>${esc(location.origin)}</code><br><small>${t("手机上的 127.0.0.1 指向手机自身。请使用已配置的本机转发。心跳超过 20 秒后进程将离线。","Device loopback requires configured forwarding. Heartbeats expire after 20 seconds.")}</small></p>
+        ${unityLauncherHtml()}
+        <div class="form-row"><label for="capAltMarker">Marker</label><input id="capAltMarker" placeholder="输入阶段名称"></div>
+        <div class="form-row"><label for="capAltScene">${t("采集场景","Scene")}</label><input id="capAltScene" required placeholder="输入实际场景"></div>
         ${agents.length ? `<div class="scroll-box" style="max-height:240px;margin-bottom:10px"><table class="data"><thead><tr><th>Process</th><th>Sync Prereq</th><th>State / Seq</th><th>Control</th></tr></thead><tbody>
           ${agents.map(ag => {
             const canStart = (ag.sync_prerequisite === "VerifiedSync" || ag.sync_prerequisite === "PartialCoverage") && ag.agent_state === "Idle";
-            const canStop = ag.agent_state === "Recording" || ag.agent_state === "Starting";
+            const canStop = ag.agent_state === "Recording" && !!ag.active_session_id;
             return `<tr>
               <td><code>${esc(ag.process_id)}</code><div style="font-size:11px;color:var(--muted)">${esc(ag.project)} · ${esc(ag.platform)}</div></td>
               <td><span class="badge ${ag.sync_prerequisite === 'VerifiedSync' ? 'b-ok' : 'b-warn'}">${esc(ag.sync_prerequisite)}</span></td>
               <td style="white-space:nowrap">${esc(ag.agent_state)} · seq ${ag.last_seq}</td>
               <td style="white-space:nowrap">
-                <button class="btn btn-primary" ${canStart ? "" : "disabled"} onclick="rpcAltStart('${esc(ag.process_id)}')">Start</button>
-                <button class="btn" ${canStop ? "" : "disabled"} onclick="rpcAltMarker('${esc(ag.active_session_id || "")}')">🚩 Marker</button>
-                <button class="btn" ${canStop ? "" : "disabled"} onclick="rpcAltStop('${esc(ag.process_id)}','${esc(ag.active_session_id || "")}')">Stop</button>
+                <button class="btn btn-primary" ${canStart ? "" : "disabled"} data-process="${esc(ag.process_id)}" data-registration="${esc(ag.registration)}" onclick="rpcAltStart(this.dataset.process,this.dataset.registration)">Start</button>
+                <button class="btn" ${canStop ? "" : "disabled"} data-session="${esc(ag.active_session_id || "")}" onclick="rpcAltMarker(this.dataset.session)">🚩 Marker</button>
+                <button class="btn" ${canStop ? "" : "disabled"} data-process="${esc(ag.process_id)}" data-registration="${esc(ag.registration)}" data-session="${esc(ag.active_session_id || "")}" onclick="rpcAltStop(this.dataset.process,this.dataset.session,this.dataset.registration)">Stop</button>
               </td>
             </tr>`;
           }).join("")}
         </tbody></table></div>` : `<div class="warn-banner">${t("当前暂无在线上报心跳的 Unity SDK 进程。启动集成了 AssetTrackerServerClient 的开发包后点击刷新即可远程启停录制。", "No live SDK processes registered yet.")}</div>`}
         <div style="display:flex;justify-content:flex-end;gap:8px">
-          <button class="btn" onclick="refreshLifetimeSessions().then(renderCaptureModalContent)">↻ ${t("刷新进程列表", "Refresh Processes")}</button>
+          <button class="btn" onclick="reloadLiveAgents()">↻ ${t("刷新进程列表", "Refresh Processes")}</button>
           <button class="btn" onclick="closeCaptureModal()">${t("关闭", "Close")}</button>
         </div>
       `}
       <div id="capModalStatus" style="margin-top:10px;font-size:12px;color:var(--accent)"></div>`;
+    const scene=body.querySelector("#capAltScene");
+    if(scene)loadUnityLaunchers(scene);
     return;
   }
 
@@ -3525,8 +4782,8 @@ function renderCaptureModalContent() {
   if (fmt === "raw") {
     liveOptionsHtml = `
       <div class="grid-equal">
-        <div class="form-row"><label>${t("录制帧数 (Frames)", "Max Frames")}</label><input id="capRawFrames" type="number" value="120" min="10" max="3000" /></div>
-        <div class="form-row"><label>${t("最长录制秒数 (Seconds)", "Max Duration (s)")}</label><input id="capRawDur" type="number" value="10" min="1" max="120" /></div>
+        <div class="form-row"><label>${t("帧数上限（0 仅限时）", "Max Frames")}</label><input id="capRawFrames" type="number" required value="120" min="0" max="5000" /></div>
+        <div class="form-row"><label>${t("最长录制秒数 (Seconds)", "Max Duration (s)")}</label><input id="capRawDur" required type="number" value="10" min="1" max="120" /></div>
       </div>
       <div class="chip-row" style="margin-bottom:10px;gap:16px">
         <label><input type="checkbox" id="capRawDeep" /> ${t("开启 Deep Profiler (全函数级耗时)", "Enable Deep Profiler")}</label>
@@ -3535,16 +4792,18 @@ function renderCaptureModalContent() {
   } else if (fmt === "omem") {
     liveOptionsHtml = `
       <div class="form-row">
-        <label><input type="checkbox" id="capOmemRefs" checked /> ${t("采集 Managed GC 引用保留栈 (支持 Referenced By 根路径反查)", "Include Managed GC Reference Stacks (Referenced By)")}</label>
+        <label><input type="checkbox" id="capOmemRefs" checked /> ${t("采集对象引用关系（支持 Referenced By 反查）", "Include object references (Referenced By)")}</label>
+        <span id="capRefNote" hidden></span>
       </div>`;
   } else {
     liveOptionsHtml = `
       <div class="form-row">
-        <label><input type="checkbox" id="capSnapGc" checked /> ${t("使用零脚本原生 GeneralConnection 协议抓取，并在抓取前触发 GC.Collect", "Capture over native GeneralConnection & force GC.Collect before capture")}</label>
+        <label for="capSnapFlags">快照范围</label>
+        <select id="capSnapFlags"><option value="31">对象、Native 分配、调用点及栈</option><option value="15">对象、Native 分配及调用点</option><option value="7">对象及 Native 分配</option><option value="3">仅 Managed 和 Native 对象</option></select>
       </div>`;
   }
 
-  const defaultEndpoint = STATE.discoveredDevices[0]?.endpoint || "usb";
+  const defaultEndpoint = "";
 
   body.innerHTML = `
     <div class="panel-hdr">
@@ -3552,14 +4811,14 @@ function renderCaptureModalContent() {
       <button class="btn" onclick="closeCaptureModal()">✕</button>
     </div>
     <div class="subtabs" style="margin-bottom:14px">
-      <button class="${STATE.captureModalTab === 'file' ? 'active' : ''}" onclick="STATE.captureModalTab='file';renderCaptureModalContent()">📂 ${t(`导入本地 .${fmt} 文件`, `Import Local .${fmt} File`)}</button>
       <button class="${STATE.captureModalTab === 'live' ? 'active' : ''}" onclick="STATE.captureModalTab='live';renderCaptureModalContent();scanUnityDevices()">📡 ${t("连接 Unity 真机直采 (USB / Wi-Fi)", "Live Device Capture (USB / LAN)")}</button>
+      <button class="${STATE.captureModalTab === 'file' ? 'active' : ''}" onclick="STATE.captureModalTab='file';renderCaptureModalContent()">📂 ${t(`导入本地 .${fmt} 文件`, `Import Local .${fmt} File`)}</button>
     </div>
 
     ${STATE.captureModalTab === "file" ? `
       <div class="form-row">
         <label>${t(`选择 .${fmt} 采集文件 (当前工作区仅接收 .${fmt} 格式，每份文件独立建档)`, `Select .${fmt} file(s) — strictly scoped to .${fmt}`)}</label>
-        <input type="file" id="upFormatFiles" multiple accept=".${fmt}" />
+        <input type="file" id="upFormatFiles" multiple accept=".${fmt}" onchange="captureDateFields(this)" />
       </div>
       <div class="grid-equal">
         <div class="form-row"><label>${t("Scene / 场景备注", "Scene / Label")}</label><input id="upScene" placeholder="MainLobby / BossFight" /></div>
@@ -3582,14 +4841,17 @@ function renderCaptureModalContent() {
           <label>${t("目标 Unity 设备 (支持 iOS usbmuxd / Android ADB / 局域网 IP:Port)", "Target Unity Player (USB / LAN)")}</label>
           <button class="chip" onclick="scanUnityDevices()">↻ ${t("刷新设备发现", "Scan Devices")}</button>
         </div>
-        ${STATE.discoveredDevices.length ? `
-          <select onchange="document.getElementById('capEndpoint').value=this.value" style="margin-bottom:6px">
-            ${STATE.discoveredDevices.map(d => `<option value="${esc(d.endpoint)}">${esc(d.label)}</option>`).join("")}
-          </select>
-        ` : `<div id="capDevStatus" style="font-size:11.5px;color:var(--muted);margin-bottom:4px">${t("未发现广播设备时可直接填 usb、ios、android 或 <IP>:55000", "Enter 'usb', 'ios', 'android', or '<IP>:55000'")}</div>`}
-        <input id="capEndpoint" value="${esc(defaultEndpoint)}" placeholder="usb / ios / android / 192.168.1.42:55000" />
+        ${unityLauncherHtml()}
+        <select id="capDevice" aria-label="采集目标" onchange="document.getElementById('capEndpoint').dataset.discovered='1';updateCaptureEndpoint(this.value)" style="margin-bottom:6px">
+          <option value="">${t("请选择采集目标","Choose a target")}</option>
+        </select>
+        <div id="capDevStatus" class="sub"></div>
+        <input id="capEndpoint" oninput="delete this.dataset.discovered;document.getElementById('capDevice').value='';updateCaptureEndpoint(this.value)" value="${esc(defaultEndpoint)}" placeholder="android:… / ios:… / IP:55000" />
       </div>
+      <p id="capIosNote" class="warn-banner" hidden>${t("USB 仅确认 iPhone 已连接，无法识别前台 App。请先解锁并打开已授权的 Unity 开发版，再开始采集。","USB identifies the device only. Unlock it and open the authorized Unity development build before capture.")}</p>
       ${liveOptionsHtml}
+      <div class="form-row"><label for="capTimeout">读取超时（秒）</label><input id="capTimeout" type="number" required min="1" max="900" value="${{raw:20,omem:90,snap:120}[fmt]}"></div>
+      <div class="form-row"><label for="capProject">${t("项目名称（选填）","Project (optional)")}</label><input id="capProject" /></div>
       <div class="grid-equal">
         <div class="form-row"><label>${t("Scene / 采集场景标签", "Scene Label")}</label><input id="capScene" placeholder="LiveCapture" /></div>
         <div class="form-row"><label>${t("App Version 版本号", "App Version")}</label><input id="capVer" placeholder="1.0.0" /></div>
@@ -3598,13 +4860,36 @@ function renderCaptureModalContent() {
         <label><input type="checkbox" id="capPinned" /> ★ ${t("设为置顶基线 (Pinned Baseline)", "Pin as Baseline")}</label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
-        <button class="btn" onclick="closeCaptureModal()">${t("取消", "Cancel")}</button>
+        <button class="btn" onclick="closeCaptureModal()">${t("关闭", "Close")}</button>
         <button class="btn btn-primary" onclick="submitLiveDeviceCapture('${fmt}')">📡 ${t(`立即开始真机采集 (.${fmt})`, `Start Live .${fmt} Capture`)}</button>
       </div>
     `}
     <div id="capModalStatus" style="margin-top:10px;font-size:12px;color:var(--accent)"></div>`;
 }
 
+// Per-file fallback for formats without an absolute clock. Never use File.lastModified.
+function captureDateFields(input){
+  input.parentNode.querySelector("[data-capture-dates]")?.remove();
+  const host=document.createElement("div");
+  host.dataset.captureDates="";
+  Array.from(input.files).forEach((file,i)=>{
+    const label=document.createElement("label");
+    label.textContent=file.name+t(" · 实际采集时间（可选，本地时间，文件内时间优先）"," · Capture time (optional, local, embedded time takes priority)");
+    const field=document.createElement("input");
+    field.type="datetime-local";field.step="0.001";field.id=input.id+"-date-"+i;
+    label.append(field);host.append(label);
+  });
+  input.after(host);
+}
+function importMetadata(file,inputId,i=0){
+  const params=new URLSearchParams({filename:file.name});
+  const field=document.getElementById(inputId+"-date-"+i);
+  const time=field?.value;
+  // Stack uploads reuse one picker across dialogs. Consume the optional stamp once.
+  if(inputId==="stack-import" && field)field.value="";
+  if(time)params.set("captured_at_utc",new Date(time).toISOString());
+  return params;
+}
 async function submitFormatFileUpload(fmt) {
   const files = document.getElementById("upFormatFiles")?.files;
   const st = document.getElementById("capModalStatus");
@@ -3612,20 +4897,21 @@ async function submitFormatFileUpload(fmt) {
     st.textContent = t(`请选择至少一个 .${fmt} 文件`, `Please select a .${fmt} file`);
     return;
   }
+  const uploads=Array.from(files,(file,i)=>[file,importMetadata(file,"upFormatFiles",i)]);
   const sceneVal = document.getElementById("upScene")?.value.trim() || "";
-  const verVal = document.getElementById("upVersion")?.value.trim() || "0.1.0";
+  const verVal = document.getElementById("upVersion")?.value.trim() || "";
   const projVal = document.getElementById("upProject")?.value.trim() || "";
   const commitVal = document.getElementById("upCommit")?.value.trim() || "";
   const pinned = document.getElementById("upPinned")?.checked ? "1" : "0";
 
   try {
     let lastArtId = "";
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
+    for (let i = 0; i < uploads.length; i++) {
+      const [f,metadata] = uploads[i];
       st.textContent = `Importing (${i + 1}/${files.length}): ${f.name}...`;
       const stem = f.name.replace(/\.[^.]+$/, "");
       const q = new URLSearchParams({
-        filename: f.name,
+        ...Object.fromEntries(metadata),
         expected_format: fmt,
         session_id: `${fmt}_${Date.now()}_${i}`,
         scene: sceneVal || stem,
@@ -3636,8 +4922,7 @@ async function submitFormatFileUpload(fmt) {
       });
       const buf = await f.arrayBuffer();
       const res = await fetch(`/api/ingest?${q.toString()}`, { method: "POST", body: buf });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Import failed");
+      const data = await responseJson(res);
       lastArtId = data.summary?.artifact_id || lastArtId;
     }
     closeCaptureModal();
@@ -3656,30 +4941,74 @@ async function submitFormatFileUpload(fmt) {
 
 async function submitLiveDeviceCapture(fmt) {
   const st = document.getElementById("capModalStatus");
-  const endpoint = document.getElementById("capEndpoint")?.value.trim() || "usb";
+  const endpoint = document.getElementById("capEndpoint")?.value.trim();
+  if(!endpoint){st.textContent=t("请选择设备或输入目标地址","Choose a device or enter a target");return;}
   const scene = document.getElementById("capScene")?.value.trim() || "";
-  const app_version = document.getElementById("capVer")?.value.trim() || "0.1.0";
+  const app_version = document.getElementById("capVer")?.value.trim() || "";
   const pinned_baseline = !!document.getElementById("capPinned")?.checked;
 
   st.textContent = t(`正在连接真机 (${endpoint}) 并采集 .${fmt} 数据，请稍候...`, `Connecting to ${endpoint} and capturing .${fmt}...`);
   try {
-    let payload = { endpoint, scene, app_version, pinned_baseline };
+    const project=document.getElementById("capProject").value.trim();
+    let payload = { endpoint, scene, project, app_version, pinned_baseline, timeout_secs:document.getElementById("capTimeout").valueAsNumber };
+    for(const field of st.parentElement.querySelectorAll('input[type=number]')){
+      if(!field.reportValidity()){st.textContent="";return;}
+    }
     if (fmt === "raw") {
-      payload.frames = Number(document.getElementById("capRawFrames")?.value || 120);
-      payload.duration_secs = Number(document.getElementById("capRawDur")?.value || 10);
+      payload.frames = document.getElementById("capRawFrames").valueAsNumber;
+      payload.duration_secs = document.getElementById("capRawDur").valueAsNumber;
       payload.deep = !!document.getElementById("capRawDeep")?.checked;
       payload.alloc_stacks = !!document.getElementById("capRawAlloc")?.checked;
     } else if (fmt === "omem") {
       payload.include_references = !!document.getElementById("capOmemRefs")?.checked;
     } else {
-      payload.force_gc = !!document.getElementById("capSnapGc")?.checked;
+      payload.capture_flags = Number(document.getElementById("capSnapFlags").value);
     }
 
-    const res = await apiPost(`/api/capture/${fmt}`, payload);
+    const button=st.parentElement.querySelector('button[onclick^="submitLiveDeviceCapture"]');
+    if(button?.disabled)return;
+    const target=document.getElementById("capEndpoint");
+    const frozen=[...st.parentElement.querySelectorAll("input:enabled,select:enabled,.subtabs button,.chip,button[onclick^=submitLiveDeviceCapture]")];
+    target.dataset.running="1";
+    frozen.forEach(el=>el.disabled=true);
+    payload.job=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+    const stop=document.createElement("button");
+    stop.className="btn";
+    stop.textContent=t("停止并保存","Stop and save");
+    stop.disabled=true;
+    if(fmt==="raw")button.after(stop);
+    let pending=true;
+    stop.onclick=async()=>{
+      stop.disabled=true;
+      try{await apiPost("/api/capture/stop?job="+payload.job,{});}
+      catch(e){st.textContent=e.message;stop.disabled=false;}
+    };
+    const update=async()=>{
+      if(!pending||!st.isConnected)return;
+      try{
+        const job=await apiGet("/api/capture/progress?job="+payload.job);
+        if(!pending||!job.running)return;
+        stop.disabled=job.stopping;
+        st.textContent=fmt==="omem"&&job.count===0?t("正在等待 Unity 主线程帧推进，尚未请求对象采样","Waiting for Unity main-thread frames before sampling"):(job.stopping?"等待完整帧并保存":"正在采集")+" · "+omBytes(job.bytes)
+          +(fmt==="raw"?" · "+omInt(job.count??0)+" 帧":"");
+      }catch(e){if(pending)st.textContent="无法获取进度 · "+e.message;}
+      finally{if(pending&&st.isConnected)setTimeout(update,650);}
+    };
+    setTimeout(update,400);
+    const res = await apiPost(`/api/capture/${fmt}`, payload).finally(()=>{
+      pending=false;stop.remove();
+      delete target.dataset.running;
+      frozen.forEach(el=>el.disabled=false);
+      if(target.isConnected)updateCaptureEndpoint(target.value);
+    });
+    if(!st.isConnected||STATE.module!==fmt||document.getElementById("captureModal").style.display==="none"){
+      await refreshFormatArtifacts(fmt);return;
+    }
     closeCaptureModal();
     await refreshFormatArtifacts(fmt);
     resetArtifactLocalState(fmt);
-    STATE[fmt].view = fmt === "raw" ? "archive" : fmt === "snap" ? "summary" : "analyze";
+    if(fmt==="raw"&&res.artifact_id)return await navigateCpu("analyze",{id:res.artifact_id});
+    STATE[fmt].view = fmt === "snap" ? "summary" : "analyze";
     if (res.artifact_id) STATE[fmt].activeId = res.artifact_id;
     updateHeaderChrome();
     syncHash();
@@ -3722,10 +5051,10 @@ async function submitAltFileImport() {
     return;
   }
   try {
+    const metadata=importMetadata(f,"upAltFile");
     const buf = await f.arrayBuffer();
-    const res = await fetch("/api/lifetime/import", { method: "POST", body: buf });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Import failed");
+    const res = await fetch("/api/lifetime/import?"+metadata, { method: "POST", body: buf });
+    const data = await responseJson(res);
     closeCaptureModal();
     await refreshLifetimeSessions();
     resetArtifactLocalState("alt");
@@ -3739,19 +5068,35 @@ async function submitAltFileImport() {
   }
 }
 
-async function rpcAltStart(processId) {
+async function rpcAltStart(processId,registration) {
   const st = document.getElementById("capModalStatus");
   try {
-    const sid = "alt_" + Date.now();
-    await apiPost("/api/lifetime/start", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sid, scene_label: "RemoteSession" });
+    const scene=document.getElementById("capAltScene").value.trim();
+    if(!scene){st.textContent="请填写采集场景";return;}
+    const sid = "alt_" + crypto.randomUUID();
+    await apiPost("/api/lifetime/start", { registration, process_id: processId, command_id: "cmd_" + crypto.randomUUID(), session_id: sid, scene_label: scene });
     await refreshLifetimeSessions();
+    if(!st.isConnected||STATE.module!=="alt"||!st.getClientRects().length)return;
     STATE.alt.activeId = sid;
     STATE.alt.seq = null;
     STATE.alt.simReport = null;
     updateHeaderChrome();
     renderCaptureModalContent();
     const st2 = document.getElementById("capModalStatus");
-    if (st2) st2.textContent = `✅ StartTrace queued: ${sid}`;
+    st2.textContent = "已提交，等待 SDK 确认开始 · "+sid;
+    for(let i=0;i<20;i++){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      if(!st2.isConnected||STATE.module!=="alt"||!st2.getClientRects().length)return;
+      try{await refreshLifetimeSessions();}catch(e){st2.textContent=e.message;return;}
+      if(!st2.isConnected||STATE.module!=="alt")return;
+      const agent=STATE.alt.agents.find(a=>a.process_id===processId);
+      if(agent?.agent_state==="Recording"&&agent.active_session_id===sid){
+        renderCaptureModalContent();
+        document.getElementById("capModalStatus").textContent="正在录制 · "+sid;
+        return;
+      }
+    }
+    st2.textContent="SDK 未确认开始。请检查心跳和主线程 TickSafePoint，再刷新进程。";
   } catch (e) {
     if (st) st.textContent = "⚠ " + e.message;
   }
@@ -3761,27 +5106,35 @@ async function rpcAltMarker(sessionId) {
   const st = document.getElementById("capModalStatus");
   if (!sessionId) return;
   try {
-    const label = "WebMarker_" + new Date().toTimeString().slice(0, 8);
+    const label=document.getElementById("capAltMarker").value.trim();
+    if(!label){st.textContent="请填写 Marker 名称";return;}
     await apiPost("/api/lifetime/marker", { session_id: sessionId, label });
     await refreshLifetimeSessions();
-    if (st) st.textContent = `🚩 Inserted marker: ${label}`;
+    if (st) st.textContent = `🚩 已请求 SDK 标记 · ${label}`;
   } catch (e) {
     if (st) st.textContent = "⚠ " + e.message;
   }
 }
 
-async function rpcAltStop(processId, sessionId) {
+async function rpcAltStop(processId, sessionId,registration) {
   const st = document.getElementById("capModalStatus");
   try {
-    await apiPost("/api/lifetime/stop", { process_id: processId, command_id: "cmd_" + Date.now(), session_id: sessionId });
-    await refreshLifetimeSessions();
-    if (sessionId) STATE.alt.activeId = sessionId;
-    STATE.alt.seq = null;
-    updateHeaderChrome();
-    renderCaptureModalContent();
-    await renderApp();
-    const st2 = document.getElementById("capModalStatus");
-    if (st2) st2.textContent = `⏹ Stopped session: ${sessionId}`;
+    await apiPost("/api/lifetime/stop", { registration, process_id: processId, command_id: "cmd_" + crypto.randomUUID(), session_id: sessionId });
+    for(let attempt=0;attempt<45;attempt++){
+      if(!st.isConnected||STATE.module!=="alt"||document.getElementById("captureModal").style.display==="none")return;
+      await refreshLifetimeSessions();
+      if(!st.isConnected||STATE.module!=="alt"||document.getElementById("captureModal").style.display==="none")return;
+      const row=STATE.alt.sessions.find(r=>r.session_id===sessionId);
+      if(row?.status==="Complete"){
+        closeCaptureModal();
+        STATE.alt.seq=null;
+        return switchModuleView("overview",sessionId);
+      }
+      if(["Incomplete","Failed"].includes(row?.status))throw Error("SDK 未完整交付会话 · "+row.status);
+      st.textContent="已请求停止，等待 SDK 最后一批事件 · "+(row?.total_events??"—")+" 条已写入";
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    st.textContent="SDK 尚未确认结束。已保留记录，请在追踪列表核对状态。";
   } catch (e) {
     if (st) st.textContent = "⚠ " + e.message;
   }
@@ -3792,34 +5145,14 @@ async function renderAltWorkspace(app) {
   const sessions = as.sessions;
   const activeManifest = sessions.find(s => s.session_id === as.activeId);
 
-  const pickerHtml = (as.view !== "compare" && sessions.length) ? `
-    <div class="chip-row">
-      <span style="color:var(--muted);font-size:12px">${t("当前会话:", "Session:")}</span>
-      <select onchange="resetArtifactLocalState('alt');STATE.alt.activeId=this.value;syncHash();renderApp()" style="font-weight:600;min-width:240px">
-        ${sessions.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.activeId ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)} · ${s.total_events} ev)</option>`).join("")}
-      </select>
-      ${activeManifest ? `
-        <a class="btn" href="/api/lifetime/export?id=${encodeURIComponent(activeManifest.session_id)}&kind=alt" download="${esc(activeManifest.session_id)}.alt.json">⬇ .alt.json</a>
-        <a class="btn" href="/api/lifetime/export?id=${encodeURIComponent(activeManifest.session_id)}&kind=csv${as.seq != null ? '&seq=' + as.seq : ''}" download="${esc(activeManifest.session_id)}_diagnostics.csv">⬇ CSV</a>
-      ` : ""}
-    </div>` : `<div></div>`;
-
-  app.innerHTML = `
-    <div class="ws-bar">
-      <div class="subtabs">
-        <button class="${as.view === 'overview' ? 'active' : ''}" onclick="switchModuleView('overview')">📊 ${t("总览与三口径内存", "Overview")}</button>
-        <button class="${as.view === 'assets' ? 'active' : ''}" onclick="switchModuleView('assets')">🗂 ${t("资源因果检视", "Assets & Detail")}</button>
-        <button class="${as.view === 'owners' ? 'active' : ''}" onclick="switchModuleView('owners')">🏛 ${t("业务域与释放模拟", "Owners & Sim")}</button>
-        <button class="${as.view === 'bundles' ? 'active' : ''}" onclick="switchModuleView('bundles')">📦 Bundles</button>
-        <button class="${as.view === 'preload' ? 'active' : ''}" onclick="switchModuleView('preload')">⏱ ${t("预加载 MiB·s", "Preload")}</button>
-        <button class="${as.view === 'diagnostics' ? 'active' : ''}" onclick="switchModuleView('diagnostics')">🩺 ${t("证据诊断", "Diagnostics")}</button>
-        <button class="${as.view === 'compare' ? 'active' : ''}" onclick="switchModuleView('compare')">⚖ ${t("会话对比", "Compare")}</button>
-      </div>
-      ${pickerHtml}
-    </div>
-    <div id="altBody"></div>`;
-
-  const body = document.getElementById("altBody");
+  app.innerHTML='<div id="altBody"></div>';
+  const body=app.querySelector('#altBody');
+  if(as.view==="archive")return altArchive(body,sessions);
+  if(as.view==="trend"){
+    const chosen=sessions.filter(r=>!as.trendIds?.length||as.trendIds.includes(r.session_id));
+    body.innerHTML=`${trendHeader(chosen.length)}<div id="altSubView"></div>`;
+    return altTrend(body.querySelector("#altSubView"),chosen);
+  }
   if (!sessions.length) {
     body.innerHTML = `<div class="empty-hero">
       <div style="font-size:34px;margin-bottom:8px">🔗</div>
@@ -3833,44 +5166,26 @@ async function renderAltWorkspace(app) {
     return;
   }
 
-  if (as.view === "compare") {
-    await renderAltCompareView(body);
-    return;
+  if(!activeManifest&&as.view!=='compare'){body.innerHTML=archiveBack()+' 会话不可用';return;}
+  body.innerHTML=`<div class="chip-row alt-nav">${archiveBack()}
+    ${as.view==='compare'?'':`<strong>${esc(activeManifest.session_id)}</strong>
+    <a class="chip" href="/api/lifetime/export?id=${encodeURIComponent(as.activeId)}&kind=alt" download>导出 .alt</a>
+    <a class="chip" id="altCSV" href="/api/lifetime/export?id=${encodeURIComponent(as.activeId)}&kind=csv" download>CSV</a>
+    <select aria-label="其他分析工具" id="altMore">${Object.entries({overview:'选区分析',legacy:'原始统计',assets:'资源因果检视',owners:'业务域与释放模拟',bundles:'Bundles',preload:'预加载',diagnostics:'证据诊断'}).map(([key,label])=>`<option value="${key}" ${key===as.view?'selected':''}>${label}</option>`).join('')}</select>`}
+    </div><div id="altSubView"></div>`;
+
+  const more=body.querySelector('#altMore');
+  if(more)more.onchange=()=>{if(more.value==='overview')as.seq=null;switchModuleView(more.value,null,false);};
+  const sub=body.querySelector('#altSubView');
+  if(as.view==='compare'){
+    if(as.compLeft===as.compRight||![as.compLeft,as.compRight].every(id=>sessions.some(r=>r.session_id===id))){sub.textContent="请选择两份可用的独立会话";return;}
+    return renderAltCompareView(sub);
   }
-
-  // Unified global `asOfSeq` timeline scrubber bar across Overview / Assets / Owners / Bundles / Preload / Diagnostics!
-  const ov = await apiGet(`/api/lifetime/overview?id=${encodeURIComponent(as.activeId)}${as.seq != null ? '&seq=' + as.seq : ''}`);
-  const curSeq = ov.as_of_seq;
-
-  body.innerHTML = `
-    <div class="panel" style="padding:10px 14px">
-      <div class="panel-hdr" style="margin-bottom:6px">
-        <div class="chip-row">
-          <span class="badge ${ov.sync_prerequisite === 'VerifiedSync' ? 'b-ok' : 'b-warn'}">Sync: ${esc(ov.sync_prerequisite)}</span>
-          <span><strong id="altSeqLiveLabel">asOfSeq = ${curSeq} / ${ov.max_seq}</strong> (${(ov.as_of_time_ms / 1000).toFixed(2)}s · rev ${ov.data_revision})</span>
-          ${ov.graph_tainted_by_gap ? `<span class="badge b-crit">⚠ Gap (${ov.gap_count})</span>` : `<span class="badge b-ok">0 Gaps</span>`}
-        </div>
-        <div class="chip-row">
-          <button class="chip" onclick="setAltSeq(${ov.peak_unique_alloc_seq})">⚡ ${t("定位内存峰值", "Jump Peak")} (seq ${ov.peak_unique_alloc_seq}: ${fmtBytes(ov.peak_unique_alloc_bytes)})</button>
-          ${as.seq != null ? `<button class="chip active" onclick="setAltSeq(null)">↺ ${t("回到末尾最新状态", "Latest End Seq")}</button>` : ""}
-        </div>
-      </div>
-      ${(ov.markers || []).length ? `<div class="chip-row" style="max-height:54px;overflow-y:auto;padding:3px 0 6px;margin-bottom:4px;border-bottom:1px dashed rgba(148,163,184,0.2)">
-        <span style="font-size:11px;color:var(--muted);white-space:nowrap">${t("阶段路标:", "Phases:")}</span>
-        ${(ov.markers || []).map(mk => `<span class="chip ${curSeq === mk.seq ? 'active' : ''}" style="padding:2px 8px;font-size:11px;${mk.seq > curSeq ? 'opacity:0.68' : ''}" onclick="setAltSeq(${mk.seq})" title="seq=${mk.seq}">🚩 ${esc(mk.label)} <span style="opacity:0.65;font-size:10px">@${mk.seq}</span></span>`).join("")}
-      </div>` : ""}
-      <canvas id="cvAltTimeline" class="viz" height="104"></canvas>
-      <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
-        <span style="font-size:11px;color:var(--muted);white-space:nowrap">${t("时间游标 (Scrub seq):", "Scrub seq:")}</span>
-        <input id="altSeqRange" type="range" min="1" max="${Math.max(1, ov.max_seq)}" value="${curSeq}" style="flex:1;padding:0" oninput="const el=document.getElementById('altSeqLiveLabel');if(el)el.textContent='asOfSeq = '+this.value+' / ${ov.max_seq}';" onchange="setAltSeq(Number(this.value))" />
-      </div>
-    </div>
-    <div id="altSubView"></div>`;
-
-  drawAltTimelineCanvas(document.getElementById("cvAltTimeline"), ov);
-  const sub = document.getElementById("altSubView");
-
-  if (as.view === "overview") await renderAltOverviewSub(sub, ov);
+  if(as.view==='overview')return altDetail(sub,activeManifest);
+  const ov=await apiGet('/api/lifetime/overview?id='+encodeURIComponent(as.activeId)+(as.seq!=null?'&seq='+as.seq:''));
+  const curSeq=ov.as_of_seq;
+  body.querySelector('#altCSV').href+='&seq='+curSeq;
+  if(as.view==='legacy')await renderAltOverviewSub(sub,ov);
   else if (as.view === "assets") await renderAltAssetsSub(sub, curSeq);
   else if (as.view === "owners") await renderAltOwnersSub(sub, curSeq);
   else if (as.view === "bundles") await renderAltBundlesSub(sub, curSeq);
@@ -3890,86 +5205,6 @@ function jumpToAltAsset(runtimeIdStr, includeDestroyed) {
   if (includeDestroyed) STATE.alt.includeDestroyed = true;
   STATE.alt.selectedRuntimeId = String(runtimeIdStr);
   switchModuleView("assets");
-}
-
-function drawAltTimelineCanvas(cv, ov) {
-  if (!cv || !ov.timeline_buckets || !ov.timeline_buckets.length) return;
-  const { ctx, w, h } = setupHiDpiCanvas(cv, 104);
-  const bks = ov.timeline_buckets;
-  const fpVals = bks.map(b => b.process_footprint_bytes).filter(v => v != null && v > 0);
-  const hasFp = fpVals.length > 0;
-  const padL = 54, padR = hasFp ? 58 : 14, padT = 18, padB = 16;
-  const pw = w - padL - padR, ph = h - padT - padB;
-  const maxBytes = Math.max(64 * 1024, ...bks.map(b => b.max_unique_alloc_bytes));
-  const bw = pw / bks.length;
-
-  ctx.fillStyle = "#fbbf24"; ctx.font = "10px sans-serif";
-  ctx.fillText(fmtBytes(maxBytes), 3, padT + 7);
-  ctx.fillStyle = "#94a3b8";
-  ctx.fillText("0 B", 3, padT + ph);
-  ctx.fillStyle = "#fbbf24"; ctx.fillRect(padL, 4, 8, 8);
-  ctx.fillStyle = "#cbd5e1"; ctx.fillText("Unique Alloc", padL + 11, 11);
-
-  bks.forEach((b, i) => {
-    const x = padL + i * bw;
-    const hMax = (b.max_unique_alloc_bytes / maxBytes) * ph;
-    const hMin = (b.min_unique_alloc_bytes / maxBytes) * ph;
-    ctx.fillStyle = "rgba(251, 191, 36, 0.28)";
-    ctx.fillRect(x + 1, padT + ph - hMax, Math.max(2, bw - 2), Math.max(2, hMax));
-    ctx.fillStyle = "#fbbf24";
-    ctx.fillRect(x + 1, padT + ph - hMax, Math.max(2, bw - 2), Math.max(2, hMax - hMin + 2));
-    if (b.markers && b.markers.length) {
-      ctx.fillStyle = "#f472b6";
-      ctx.beginPath(); ctx.arc(x + bw / 2, padT + ph + 6, 2.8, 0, Math.PI * 2); ctx.fill();
-    }
-  });
-
-  if (hasFp) {
-    const minFp = Math.min(...fpVals) * 0.94;
-    const maxFp = Math.max(minFp + 1024 * 1024, Math.max(...fpVals) * 1.02);
-    ctx.fillStyle = "#38bdf8";
-    ctx.fillText(fmtBytes(maxFp), w - padR + 4, padT + 7);
-    ctx.fillText(fmtBytes(minFp), w - padR + 4, padT + ph);
-    ctx.fillRect(padL + 88, 7, 12, 2.5);
-    ctx.fillStyle = "#cbd5e1";
-    ctx.fillText("Process Footprint", padL + 104, 11);
-
-    ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2;
-    ctx.beginPath();
-    let started = false;
-    bks.forEach((b, i) => {
-      if (b.process_footprint_bytes == null) return;
-      const x = padL + i * bw + bw / 2;
-      const ratio = Math.max(0, Math.min(1, (b.process_footprint_bytes - minFp) / (maxFp - minFp)));
-      const y = padT + ph * (1 - ratio);
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-  }
-
-  // Draw active `as_of_seq` red vertical cursor
-  const curRatio = Math.max(0, Math.min(1, ov.as_of_seq / Math.max(1, ov.max_seq)));
-  const cx = padL + curRatio * pw;
-  ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(cx, 2); ctx.lineTo(cx, h - 2); ctx.stroke();
-
-  const bucketFromEv = ev => {
-    const r = cv.getBoundingClientRect();
-    const idx = Math.floor(((ev.clientX - r.left - padL) / pw) * bks.length);
-    return bks[Math.max(0, Math.min(bks.length - 1, idx))];
-  };
-  cv.onmousemove = ev => {
-    const b = bucketFromEv(ev);
-    if (!b) return hideTip();
-    const fpLine = b.process_footprint_bytes != null ? `\nProcess Footprint: ${fmtBytes(b.process_footprint_bytes)}` : "";
-    showTip(ev, `Seq ${b.start_seq}..${b.end_seq} (${(b.start_ms / 1000).toFixed(1)}s ~ ${(b.end_ms / 1000).toFixed(1)}s)\nUnique Alloc Min~Max: ${fmtBytes(b.min_unique_alloc_bytes)} ~ ${fmtBytes(b.max_unique_alloc_bytes)}${fpLine}\nLoads: ${b.load_events} · Releases: ${b.release_events}${b.markers.length ? "\n🚩 " + b.markers.join(", ") : ""}\n(Click to jump asOfSeq here)`);
-  };
-  cv.onmouseleave = hideTip;
-  cv.onclick = ev => {
-    hideTip();
-    const b = bucketFromEv(ev);
-    if (b) setAltSeq(b.end_seq);
-  };
 }
 
 function fmtAltWhyLayer(layer) {
@@ -4014,7 +5249,7 @@ async function renderAltOverviewSub(container, ov) {
         <table class="data">
           <thead><tr><th>Runtime / Content</th><th>Asset Name &amp; Type</th><th>Unique Alloc</th><th>First Trigger (History)</th><th>Current Root Owners</th><th>Mode</th><th>Why Not Unloaded</th></tr></thead>
           <tbody>
-            ${topAssets.slice(0, 50).map(a => `<tr class="clickable" onclick="jumpToAltAsset('${esc(a.runtime_id)}',false)">
+            ${topAssets.slice(0, 50).map(a => `<tr class="clickable" onclick="jumpToAltAsset(${eventValue(a.runtime_id)},false)">
               <td style="white-space:nowrap"><code>rt:${esc(a.runtime_id)}</code><div style="font-size:10px;color:var(--muted)">cid:${esc(a.content_id)}${a.duplicate_instance_count > 1 ? ` · <span style="color:#ef4444">&times;${a.duplicate_instance_count} dup</span>` : ""}</div></td>
               <td><strong>${esc(a.name)}</strong> <span style="color:var(--muted)">[${esc(a.asset_type)}]</span></td>
               <td style="white-space:nowrap">${fmtAltAssetAlloc(a)}</td>
@@ -4055,7 +5290,7 @@ async function renderAltAssetsSub(container, curSeq) {
           <table class="data" id="altAssetTable">
             <thead><tr><th>RT / CID</th><th>Asset</th><th>Alloc</th><th>Mode</th><th>Why Not Unloaded</th></tr></thead>
             <tbody>
-              ${rows.map(r => `<tr data-rt="${esc(r.runtime_id)}" class="clickable ${String(as.selectedRuntimeId) === String(r.runtime_id) ? 'selected-row' : ''}" onclick="inspectAltAsset('${esc(r.runtime_id)}',${curSeq})">
+              ${rows.map(r => `<tr data-rt="${esc(r.runtime_id)}" class="clickable ${String(as.selectedRuntimeId) === String(r.runtime_id) ? 'selected-row' : ''}" onclick="inspectAltAsset(${eventValue(r.runtime_id)},${curSeq})">
                 <td style="white-space:nowrap"><code>#${esc(r.runtime_id)}</code><div style="font-size:10px;color:var(--muted)">c:${esc(r.content_id)}${r.duplicate_instance_count > 1 ? ` &times;${r.duplicate_instance_count}` : ""}</div></td>
                 <td><strong class="cell-trunc" style="max-width:165px" title="${esc(r.asset_key)}">${esc(r.name)}</strong><div style="font-size:10.5px;color:var(--muted)">${esc(r.asset_type)}</div></td>
                 <td style="white-space:nowrap">${fmtAltAssetAlloc(r)}</td>
@@ -4104,13 +5339,13 @@ async function inspectAltAsset(runtimeIdStr, curSeq) {
     const nm = entNames[`${kind}:${id}`] || (kind === "RuntimeAsset" ? entNames[`Asset:${id}`] : "") || "";
     const labelHtml = nm ? `<strong>${esc(nm)}</strong> <span style="font-size:10.5px;opacity:0.8">(${esc(kind)}#${esc(id)})</span>` : `${esc(kind)}#${esc(id)}`;
     if (kind === "RuntimeAsset" || kind === "Asset") {
-      return `<a href="javascript:void(0)" style="color:#fbbf24;text-decoration:underline" onclick="STATE.alt.includeDestroyed=true;inspectAltAsset('${esc(id)}',${curSeq})" title="${t("点击检视该关联资源", "Click to inspect related asset")}">${labelHtml}</a>`;
+      return `<a href="javascript:void(0)" style="color:#fbbf24;text-decoration:underline" onclick="STATE.alt.includeDestroyed=true;inspectAltAsset(${eventValue(id)},${curSeq})" title="${t("点击检视该关联资源", "Click to inspect related asset")}">${labelHtml}</a>`;
     }
     if (kind === "Owner") {
-      return `<a href="javascript:void(0)" style="color:#38bdf8;text-decoration:underline" onclick="runAltOwnerSim('${esc(id)}',${curSeq},true)" title="${t("点击模拟释放该 Owner", "Click to simulate releasing this Owner")}">${labelHtml} 🧪</a>`;
+      return `<a href="javascript:void(0)" style="color:#38bdf8;text-decoration:underline" onclick="runAltOwnerSim(${eventValue(id)},${curSeq},true)" title="${t("点击模拟释放该 Owner", "Click to simulate releasing this Owner")}">${labelHtml} 🧪</a>`;
     }
     if (kind === "Bundle") {
-      return `<a href="javascript:void(0)" style="color:#34d399;text-decoration:underline" onclick="STATE.alt.highlightBundleId='${esc(id)}';switchModuleView('bundles')" title="${t("点击查看该 AssetBundle 容器", "Click to inspect this AssetBundle")}">${labelHtml} 📦</a>`;
+      return `<a href="javascript:void(0)" style="color:#34d399;text-decoration:underline" onclick="STATE.alt.highlightBundleId=${eventValue(id)};switchModuleView('bundles')" title="${t("点击查看该 AssetBundle 容器", "Click to inspect this AssetBundle")}">${labelHtml} 📦</a>`;
     }
     return labelHtml;
   };
@@ -4143,7 +5378,7 @@ async function inspectAltAsset(runtimeIdStr, curSeq) {
       <h3 class="panel-title">🔍 ${esc(o.name)} <span style="color:var(--muted);font-weight:400">[${esc(o.asset_type)}]</span></h3>
       <span class="badge b-pin">${esc(d.ownership_mode)} · ${esc(o.state)}</span>
     </div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">RuntimeId: <code>${esc(o.runtime_id)}</code> · ContentId: <code>${esc(o.content_id)}</code> · Sync: <code>${esc(o.sync_status)}</code>${d.duplicate_runtime_ids.length ? ` · <span style="color:#ef4444">${t("同源副本:", "Duplicate copies:")} ${d.duplicate_runtime_ids.map(rid => `<a href="javascript:void(0)" style="color:#f87171;text-decoration:underline" onclick="inspectAltAsset('${esc(rid)}',${curSeq})">rt:${esc(rid)}</a>`).join(", ")}</span>` : ""}</div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">RuntimeId: <code>${esc(o.runtime_id)}</code> · ContentId: <code>${esc(o.content_id)}</code> · Sync: <code>${esc(o.sync_status)}</code>${d.duplicate_runtime_ids.length ? ` · <span style="color:#ef4444">${t("同源副本:", "Duplicate copies:")} ${d.duplicate_runtime_ids.map(rid => `<a href="javascript:void(0)" style="color:#f87171;text-decoration:underline" onclick="inspectAltAsset(${eventValue(rid)},${curSeq})">rt:${esc(rid)}</a>`).join(", ")}</span>` : ""}</div>
 
     <div style="padding:8px 10px;background:#090e1a;border:1px solid var(--border);border-left:3px solid #38bdf8;border-radius:6px;margin-bottom:8px;font-size:12px">
       <div><strong>1. ${t("首次触发加载原因 (不可变历史事实)", "First Load Cause (Immutable History)")}:</strong></div>
@@ -4162,11 +5397,11 @@ async function inspectAltAsset(runtimeIdStr, curSeq) {
     </div>
 
     <div class="subtabs" style="margin-bottom:8px">
-      <button class="${tab === 'holds' ? 'active' : ''}" onclick="STATE.alt.detailTab='holds';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Holds (${d.current_incoming_holds.length})</button>
-      <button class="${tab === 'history' ? 'active' : ''}" onclick="STATE.alt.detailTab='history';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">History (${d.historical_holds.length})</button>
-      <button class="${tab === 'deps' ? 'active' : ''}" onclick="STATE.alt.detailTab='deps';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Deps (${d.outgoing_dependencies.length + d.catalog_dependencies.length})</button>
-      <button class="${tab === 'ops' ? 'active' : ''}" onclick="STATE.alt.detailTab='ops';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Ops (${d.related_operations.length})</button>
-      <button class="${tab === 'mem' ? 'active' : ''}" onclick="STATE.alt.detailTab='mem';inspectAltAsset('${esc(runtimeIdStr)}',${curSeq})">Allocs (${d.memory_bindings.length})</button>
+      <button class="${tab === 'holds' ? 'active' : ''}" onclick="STATE.alt.detailTab='holds';inspectAltAsset(${eventValue(runtimeIdStr)},${curSeq})">Holds (${d.current_incoming_holds.length})</button>
+      <button class="${tab === 'history' ? 'active' : ''}" onclick="STATE.alt.detailTab='history';inspectAltAsset(${eventValue(runtimeIdStr)},${curSeq})">History (${d.historical_holds.length})</button>
+      <button class="${tab === 'deps' ? 'active' : ''}" onclick="STATE.alt.detailTab='deps';inspectAltAsset(${eventValue(runtimeIdStr)},${curSeq})">Deps (${d.outgoing_dependencies.length + d.catalog_dependencies.length})</button>
+      <button class="${tab === 'ops' ? 'active' : ''}" onclick="STATE.alt.detailTab='ops';inspectAltAsset(${eventValue(runtimeIdStr)},${curSeq})">Ops (${d.related_operations.length})</button>
+      <button class="${tab === 'mem' ? 'active' : ''}" onclick="STATE.alt.detailTab='mem';inspectAltAsset(${eventValue(runtimeIdStr)},${curSeq})">Allocs (${d.memory_bindings.length})</button>
     </div>
     ${subHtml}`;
 }
@@ -4201,7 +5436,7 @@ async function renderAltOwnersSub(container, curSeq) {
                 <td style="white-space:nowrap">${o.reachable_assets_count} (direct ${o.direct_holds_count})</td>
                 <td style="white-space:nowrap"><strong style="color:#22c55e">${fmtBytes(o.exclusive_alloc_bytes)}</strong></td>
                 <td style="white-space:nowrap;color:#fbbf24">${fmtBytes(o.shared_alloc_bytes)}</td>
-                <td style="white-space:nowrap"><button class="chip ${String(STATE.alt.simOwnerId) === String(o.owner_id) ? 'active' : ''}" onclick="runAltOwnerSim('${esc(o.owner_id)}',${curSeq},false)">🧪 ${t("模拟释放", "Simulate")}</button></td>
+                <td style="white-space:nowrap"><button class="chip ${String(STATE.alt.simOwnerId) === String(o.owner_id) ? 'active' : ''}" onclick="runAltOwnerSim(${eventValue(o.owner_id)},${curSeq},false)">🧪 ${t("模拟释放", "Simulate")}</button></td>
               </tr>`).join("")}
             </tbody>
           </table>
@@ -4217,13 +5452,13 @@ async function renderAltOwnersSub(container, curSeq) {
           </div>
           <h4 style="margin:8px 0 5px;font-size:12px;color:#22c55e">✅ ${t("可彻底释放的独占资源 (点击查看因果详情)", "Unheld Assets (Click to inspect)")} (${sim.logically_unheld_assets.length})</h4>
           <div class="scroll-box" style="max-height:150px;margin-bottom:10px"><table class="data"><tbody>
-            ${sim.logically_unheld_assets.map(a => `<tr class="clickable" onclick="jumpToAltAsset('${esc(a.runtime_id)}',false)"><td><code>rt:${esc(a.runtime_id)}</code> <strong>${esc(a.name)}</strong> [${esc(a.asset_type)}]</td><td style="white-space:nowrap">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">${t("0 个资源完全失去持有", "0 assets become completely unheld")}</td></tr>`}
+            ${sim.logically_unheld_assets.map(a => `<tr class="clickable" onclick="jumpToAltAsset(${eventValue(a.runtime_id)},false)"><td><code>rt:${esc(a.runtime_id)}</code> <strong>${esc(a.name)}</strong> [${esc(a.asset_type)}]</td><td style="white-space:nowrap">${fmtBytes(a.unique_alloc_bytes || a.estimated_bytes)}</td></tr>`).join("") || `<tr><td style="color:var(--muted)">${t("0 个资源完全失去持有", "0 assets become completely unheld")}</td></tr>`}
           </tbody></table></div>
           <h4 style="margin:8px 0 5px;font-size:12px;color:#f59e0b">🔒 ${t("仍被其他共持根阻塞而无法回收的共享资源 (点击查看共持边)", "Still Blocked by Co-Owners (Click to inspect)")} (${sim.still_blocked_assets.length})</h4>
           <div class="scroll-box" style="max-height:150px"><table class="data"><tbody>
             ${sim.still_blocked_assets.map(([name, blockers]) => {
               const cleanName = String(name || "").replace(/\s*\[[^\]]+\]\s*$/, "");
-              return `<tr class="clickable" onclick="STATE.alt.assetSearch=${JSON.stringify(cleanName).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><strong>${esc(name)}</strong></td><td>${t("共持阻塞:", "Held by:")} <span style="color:#fcd34d">${esc(blockers.join(", "))}</span></td></tr>`;
+              return `<tr class="clickable" onclick="STATE.alt.assetSearch=${eventValue(cleanName)};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><strong>${esc(name)}</strong></td><td>${t("共持阻塞:", "Held by:")} <span style="color:#fcd34d">${esc(blockers.join(", "))}</span></td></tr>`;
             }).join("") || `<tr><td style="color:var(--muted)">${t("无其他共持根阻塞", "No shared blockers")}</td></tr>`}
           </tbody></table></div>
         ` : `<p style="color:var(--muted)">${t("← 点击左侧任意业务域的「🧪 模拟释放」，自动计算移除该业务域全部持有边后逻辑失持的资源与去重后的可释放唯一内存分配，并列出被其他模块共持阻塞的资源。", "← Click 'Simulate' on any Owner on the left.")}</p>`}
@@ -4265,7 +5500,7 @@ async function renderAltBundlesSub(container, curSeq) {
         <table class="data">
           <thead><tr><th>Bundle</th><th>Container Status</th><th>Container Size</th><th>Live Member Objects</th><th>External Blocking Owners</th></tr></thead>
           <tbody>
-            ${shown.map(b => `<tr class="clickable ${String(STATE.alt.highlightBundleId) === String(b.bundle_id) ? 'selected-row' : ''}" onclick="STATE.alt.assetSearch=${JSON.stringify(b.bundle_name).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')" title="${t("点击按 Bundle 名检索内部存活成员", "Click to filter live member assets")}">
+            ${shown.map(b => `<tr class="clickable ${String(STATE.alt.highlightBundleId) === String(b.bundle_id) ? 'selected-row' : ''}" onclick="STATE.alt.assetSearch=${eventValue(b.bundle_name)};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')" title="${t("点击按 Bundle 名检索内部存活成员", "Click to filter live member assets")}">
               <td><code>#${esc(b.bundle_id)}</code> <strong>${esc(b.bundle_name)}</strong></td>
               <td><span class="badge ${b.is_open ? 'b-ok' : (b.unloaded_with_false ? 'b-warn' : 'b-snap')}">${b.is_open ? "Open" : (b.unloaded_with_false ? "Closed via Unload(false)!" : "Unloaded(true)")}</span></td>
               <td style="white-space:nowrap">${fmtBytes(b.container_bytes)}</td>
@@ -4294,7 +5529,7 @@ async function renderAltPreloadSub(container, curSeq) {
         <table class="data">
           <thead><tr><th>Asset</th><th>Preload Owner</th><th>Status</th><th>Size</th><th>Ready &rarr; First Demand (Lead)</th><th>Exclusive Cost</th></tr></thead>
           <tbody>
-            ${pr.rows.map(r => `<tr class="clickable" onclick="jumpToAltAsset('${esc(r.runtime_id)}',true)">
+            ${pr.rows.map(r => `<tr class="clickable" onclick="jumpToAltAsset(${eventValue(r.runtime_id)},true)">
               <td><code>rt:${esc(r.runtime_id)}</code> <strong>${esc(r.name)}</strong> [${esc(r.asset_type)}]</td>
               <td>${esc(r.preload_owner)}</td>
               <td><span class="badge ${r.claim_status === 'Claimed' ? 'b-ok' : (r.claim_status === 'RightTruncated' ? 'b-warn' : 'b-crit')}">${esc(fmtClaimStatus(r.claim_status))}</span></td>
@@ -4329,8 +5564,8 @@ async function renderAltDiagnosticsSub(container, curSeq) {
                 <td><strong>${esc(t(d.title_zh, d.title_en || d.title_zh))}</strong><div style="font-size:11.5px;color:#fcd34d;margin-top:2px">${esc(d.evidence)}</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">💡 ${esc(t(d.recommendation_zh, d.recommendation_en || d.recommendation_zh))}</div></td>
                 <td style="white-space:nowrap"><strong>${fmtBytes(d.estimated_impact_bytes)}</strong></td>
                 <td style="white-space:nowrap" onclick="event.stopPropagation()">
-                  ${d.target_runtime_id ? `<button class="chip" onclick="jumpToAltAsset('${esc(d.target_runtime_id)}',true)">🔍 ${t("查资源", "Asset")}</button>` : ""}
-                  ${d.target_owner_id ? `<button class="chip" onclick="runAltOwnerSim('${esc(d.target_owner_id)}',${curSeq},true)">🧪 ${t("模拟释放", "Sim")}</button>` : ""}
+                  ${d.target_runtime_id ? `<button class="chip" onclick="jumpToAltAsset(${eventValue(d.target_runtime_id)},true)">🔍 ${t("查资源", "Asset")}</button>` : ""}
+                  ${d.target_owner_id ? `<button class="chip" onclick="runAltOwnerSim(${eventValue(d.target_owner_id)},${curSeq},true)">🧪 ${t("模拟释放", "Sim")}</button>` : ""}
                 </td>
               </tr>`;
             }).join("") || `<tr><td colspan="4" style="color:#22c55e;text-align:center;padding:24px">${t(`seq=${curSeq} 时未检测到因果泄漏或异常`, `No causal issues detected at seq=${curSeq}`)}</td></tr>`}
@@ -4342,24 +5577,9 @@ async function renderAltDiagnosticsSub(container, curSeq) {
 
 async function renderAltCompareView(container) {
   const as = STATE.alt;
-  const list = as.sessions;
-  if (!list.some(s => s.session_id === as.compLeft) && list.length) as.compLeft = list[0].session_id;
-  if (!list.some(s => s.session_id === as.compRight) && list.length) as.compRight = list[Math.min(1, list.length - 1)].session_id;
-
-  container.innerHTML = `
-    <div class="panel">
-      <div class="chip-row" style="gap:10px">
-        <label>Baseline A (.alt):</label>
-        <select id="selAltA" onchange="STATE.alt.compLeft=this.value;renderApp()">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compLeft ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
-        <label>Target B (.alt):</label>
-        <select id="selAltB" onchange="STATE.alt.compRight=this.value;renderApp()">${list.map(s => `<option value="${esc(s.session_id)}" ${s.session_id === as.compRight ? "selected" : ""}>${esc(s.session_id)} (${esc(s.scene_label)})</option>`).join("")}</select>
-        <button class="btn btn-primary" onclick="STATE.alt.compLeft=document.getElementById('selAltA').value;STATE.alt.compRight=document.getElementById('selAltB').value;renderApp()">${t("按 ContentId 对齐对比", "Compare Sessions")}</button>
-      </div>
-    </div>
-    <div id="altCompBox"></div>`;
-
+  container.innerHTML = '<div id="altCompBox"></div>';
   const cmp = await apiGet(`/api/lifetime/compare?left=${encodeURIComponent(as.compLeft)}&right=${encodeURIComponent(as.compRight)}`);
-  document.getElementById("altCompBox").innerHTML = `
+  container.querySelector("#altCompBox").innerHTML = `
     ${cmp.policy_warning ? `<div class="warn-banner">⚠ ${esc(cmp.policy_warning)}</div>` : ""}
     <div class="kpis">
       <div class="kpi"><div class="lbl">Peak Unique Alloc A &rarr; B</div><div class="val">${fmtBytes(cmp.peak_unique_bytes_a)} &rarr; ${fmtBytes(cmp.peak_unique_bytes_b)}</div><div class="sub">Delta: ${fmtSignedBytes(cmp.delta_peak_bytes)}</div></div>
@@ -4370,7 +5590,7 @@ async function renderAltCompareView(container) {
       <div class="scroll-box" style="max-height:380px"><table class="data"><thead><tr><th>ContentId</th><th>Asset</th><th>Live Copies (A&rarr;B)</th><th>Delta Bytes</th><th>First Trigger in B</th></tr></thead><tbody>
         ${cmp.content_diffs.map(c => {
           const targetSid = c.live_count_b > 0 ? as.compRight : as.compLeft;
-          return `<tr class="clickable" onclick="STATE.alt.activeId='${esc(targetSid)}';STATE.alt.seq=null;STATE.alt.includeDestroyed=true;STATE.alt.assetSearch=${JSON.stringify(c.name).replace(/"/g, '&quot;')};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><code>cid:${esc(c.content_id)}</code></td><td><strong>${esc(c.name)}</strong> [${esc(c.asset_type)}]</td><td style="white-space:nowrap">${c.live_count_a} &rarr; ${c.live_count_b}</td><td style="white-space:nowrap;font-weight:700;color:${c.delta_bytes > 0 ? '#ef4444' : '#22c55e'}">${fmtSignedBytes(c.delta_bytes)}</td><td>${esc(c.first_owner_b)}</td></tr>`;
+          return `<tr class="clickable" onclick="STATE.alt.activeId=${eventValue(targetSid)};STATE.alt.seq=null;STATE.alt.includeDestroyed=true;STATE.alt.assetSearch=${eventValue(c.name)};STATE.alt.selectedRuntimeId=null;switchModuleView('assets')"><td><code>cid:${esc(c.content_id)}</code></td><td><strong>${esc(c.name)}</strong> [${esc(c.asset_type)}]</td><td style="white-space:nowrap">${c.live_count_a} &rarr; ${c.live_count_b}</td><td style="white-space:nowrap;font-weight:700;color:${c.delta_bytes > 0 ? '#ef4444' : '#22c55e'}">${fmtSignedBytes(c.delta_bytes)}</td><td>${esc(c.first_owner_b)}</td></tr>`;
         }).join("") || `<tr><td colspan="5" style="text-align:center;color:#22c55e;padding:24px">${t("两份会话存活 ContentId 集合一致（0 差异）", "Zero ContentId residency differences")}</td></tr>`}
       </tbody></table></div>
     </div>`;
@@ -4470,7 +5690,7 @@ function drawBrushableFrameTimeline(cv, detail, rs=STATE.raw, onRange=setRawFram
     if(detail.reference!=null){
       const ry=y(detail.reference); ctx.strokeStyle="#e2e8f0";ctx.lineWidth=1;
       ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(L,ry);ctx.lineTo(w-R,ry);ctx.stroke();ctx.setLineDash([]);
-      ctx.fillStyle="#e2e8f0";ctx.fillText(detail.reference.toFixed(1),3,Math.min(h-B,Math.max(T+7,ry+3)));
+      ctx.fillStyle="#e2e8f0";ctx.fillText(detail.reference.toFixed(1),3,Math.min(h-B-13,Math.max(T+17,ry+3)));
     }
     ctx.fillStyle="#94a3b8";ctx.fillText("#"+timeline[first].frame_index,L,h-4);
     ctx.fillText("#"+timeline[first+span-1].frame_index,Math.max(L,w-R-42),h-4);
@@ -4617,6 +5837,7 @@ function treeMaxDepth(node) {
 function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, searchInp, onLeafOrDblClick, detail=null) {
   if (!cv || !rootNode) return;
   let stack = [rootNode];
+  const parents=new WeakMap();
   let boxes = [];
   let lastClickedNode = null;
   const rowH = 22, horizontal=detail?.horizontal===true, pad=horizontal?6:2;
@@ -4650,16 +5871,17 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
   const render = () => {
     updateCrumbs();
     const cur = stack[stack.length - 1];
-    const maxD = Math.min(26, treeMaxDepth(cur));
+    const maxD = stack.length-1+Math.min(26, treeMaxDepth(cur));
     const dynH = Math.max(210, maxD * (rowH + 2) + 14);
     const { ctx, w, h } = setupHiDpiCanvas(cv, dynH);
+    ctx.clearRect(0,0,w,h);
     boxes = [];
     plotW=Math.max(1,w-2*pad);
     if(horizontal){cv.dataset.xZoom=String(1/span);cv.dataset.xStart=String(start);cv.dataset.xPadding=String(pad);}
     const hl = isDiff ? "" : (STATE.raw.flameSearch || "").trim().toLowerCase();
     const totVal = n => isDiff ? Math.max(n.right_avg_ms, n.left_avg_ms, 0.0001) : Math.max(n.total_ms, 0.0001);
 
-    function walk(node, x, width, depth) {
+    function walk(node, x, width, depth, ancestor=false) {
       const y = depth * (rowH + 2) + 4;
       if (y > h || width < 1.2 || x+width<=pad || x>=w-pad) return;
       const drawX=Math.max(x,pad), pixelWidth=Math.min(x+width,w-pad)-drawX;
@@ -4675,15 +5897,19 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
         if (fit) ctx.fillText(fit, drawX + 4, y + 15);
       }
       boxes.push({ node, x:drawX, y, w:pixelWidth, sourceWidth:width, h: rowH });
+      if(ancestor)return;
       let cx = x;
       const pTot = totVal(node);
       for (const ch of (node.children || [])) {
         const childPx = Math.min(width - (cx - x), (totVal(ch) / pTot) * width);
-        if (childPx >= 1.2) walk(ch, cx, childPx, depth + 1);
+        if (childPx >= 1.2) {parents.set(ch,node);walk(ch, cx, childPx, depth + 1);}
         cx += childPx;
       }
     }
-    walk(cur, pad-start*plotW/span, plotW/span, 0);
+    ctx.globalAlpha=.58;
+    stack.slice(0,-1).forEach((n,i)=>walk(n,pad,plotW,i,true));
+    ctx.globalAlpha=1;
+    walk(cur, pad-start*plotW/span, plotW/span, stack.length-1);
   };
   render();
   window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
@@ -4740,7 +5966,9 @@ function mountInteractiveFlameCanvas(cv, rootNode, isDiff, crumbsEl, resetBtn, s
     if (!b) return;
     if (b.node !== rootNode) {lastClickedNode = b.node; detail?.onPick?.(b.node);}
     if (b.node !== stack[stack.length - 1] && b.node.children && b.node.children.length) {
-      stack.push(b.node);
+      stack=[];
+      for(let node=b.node;node;node=parents.get(node))stack.push(node);
+      stack.reverse();
       resetView();
       render();
     } else if (b.node !== rootNode && onLeafOrDblClick) {
@@ -4944,7 +6172,7 @@ function mountSwimlaneCanvas(cv, data, detail=null) {
   render();window.__canvasRedraws.push(()=>{if(cv.isConnected)render();});
 }
 
-function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick) {
+function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick, onGroup) {
   if (!cv || !root) return;
   let stack = [root], rects = [];
 
@@ -4980,18 +6208,8 @@ function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick) {
     if (!crumbsEl) return;
     crumbsEl.innerHTML = stack.map((n, i) => `<span class="crumb-item" data-idx="${i}">${esc(n.name)}</span>`).join(" / ");
     crumbsEl.querySelectorAll(".crumb-item").forEach(el => {
-      el.onclick = () => { hideTip(); stack = stack.slice(0, Number(el.dataset.idx) + 1); render(); };
+      el.onclick = () => { hideTip(); stack = stack.slice(0, Number(el.dataset.idx) + 1); render(); onGroup?.(stack.at(-1)); };
     });
-    const inspBtn = document.getElementById("snapTreeInspectBtn");
-    if (inspBtn && !isDiff) {
-      const cur = stack[stack.length - 1];
-      if (stack.length > 1 && cur && (cur.node_id != null || cur.type_name) && onLeafClick) {
-        inspBtn.style.display = "inline-flex";
-        inspBtn.onclick = () => onLeafClick(cur);
-      } else {
-        inspBtn.style.display = "none";
-      }
-    }
   };
 
   const render = () => {
@@ -5033,7 +6251,7 @@ function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick) {
   };
   render();
   window.__canvasRedraws.push(() => { if (cv.isConnected) render(); });
-  if (resetBtn) resetBtn.onclick = () => { hideTip(); stack = [root]; render(); };
+  if (resetBtn) resetBtn.onclick = () => { hideTip(); stack = [root]; render(); onGroup?.(root); };
 
   const hit = ev => {
     const b = cv.getBoundingClientRect();
@@ -5044,7 +6262,8 @@ function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick) {
     const r = hit(ev);
     if (!r) return hideTip();
     const n = r.node;
-    if (isDiff) showTip(ev, `${n.name} (${n.status || "Summary"})\nCount: ${n.count_a || 0} -> ${n.count_b || 0} (${(n.delta_count || 0) >= 0 ? '+' : ''}${n.delta_count || 0})\nSize: ${fmtBytes(n.bytes_a)} -> ${fmtBytes(n.bytes_b)}\nDelta: ${fmtSignedBytes(n.delta_bytes)}${onLeafClick ? "\n(Click to inspect in Target B)" : ""}`);
+    if(onGroup)showTip(ev,`${n.name}\nA ${fmtBytes(n.bytes_a)} · B ${fmtBytes(n.bytes_b)} · B−A ${fmtSignedBytes(n.delta_bytes)}`);
+    else if (isDiff) showTip(ev, `${n.name} (${n.status || "Summary"})\nCount: ${n.count_a || 0} -> ${n.count_b || 0} (${(n.delta_count || 0) >= 0 ? '+' : ''}${n.delta_count || 0})\nSize: ${fmtBytes(n.bytes_a)} -> ${fmtBytes(n.bytes_b)}\nDelta: ${fmtSignedBytes(n.delta_bytes)}${onLeafClick ? "\n(Click to inspect in Target B)" : ""}`);
     else showTip(ev, `${n.name}\nType: ${n.type_name}\nRetained: ${fmtBytes(n.retained_bytes)}\nShallow: ${fmtBytes(n.shallow_bytes)}${n.children && n.children.length ? "\n(Click to drill down)" : (onLeafClick ? "\n(Click to inspect node)" : "")}`);
   };
   cv.onmouseleave = hideTip;
@@ -5055,11 +6274,14 @@ function mountTreemapCanvas(cv, root, isDiff, crumbsEl, resetBtn, onLeafClick) {
     if (r.node.children && r.node.children.length) {
       stack.push(r.node);
       render();
+      if (onGroup)onGroup(r.node);
+      else if (!isDiff && r.node.node_id!=null) onLeafClick?.(r.node);
     } else if (onLeafClick) {
       onLeafClick(r.node);
     }
   };
-  cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); render(); } };
+  cv.oncontextmenu = ev => { ev.preventDefault(); hideTip(); if (stack.length > 1) { stack.pop(); render(); onGroup?.(stack.at(-1)); } };
+  return render;
 }
 
 function drawVirtualMemoryMap(cv, blocks) {
@@ -5214,7 +6436,7 @@ function applyHashToState() {
   if(!h) return false;
   const [qPath,qStr]=h.split("?");
   const parts=qPath.split("/").filter(Boolean), mod=parts[0];
-  if(!["raw","omem","snap","alt"].includes(mod)) return false;
+  if(!["raw","omem","snap","alt","native","android","simpleperf","system-trace","time-profiler"].includes(mod)) return false;
   const sp=new URLSearchParams(qStr);
   STATE.module=mod;
   if(mod==="raw"){
@@ -5231,12 +6453,29 @@ function applyHashToState() {
       rs.compShowUnchanged=sp.get("unchanged")==="1";
     }else if(rs.view==="trend"){
       cpuNavigation.trendFilters={...Object.fromEntries(cpuGroups.map(k=>[k,sp.getAll(k)])),time:sp.get("time")||"all",start:sp.get("start")||"",end:sp.get("end")||""};
+      cpuNavigation.trendSearch=sp.get("search")||"";
       cpuNavigation.trendExcluded=sp.getAll("exclude");
       cpuNavigation.metric=sp.get("metric")||"";
     }
     return true;
   }
-  if(parts[1]) STATE[mod].view=parts[1];
+  const state=STATE[mod];
+  if(state.cpuSource){
+    state.view=parts[1]==="report" && /^[a-f0-9]{32}$/.test(parts[2])?"report":"archive";
+    state.activeId=parts[2]||"";
+    state.filters=Object.fromEntries([...sp].filter(([k])=>["tid","utid","start_ns","end_ns"].includes(k)));
+    return true;
+  }
+  state.view=parts[1]||"archive";
+  if(mod!=="omem"){
+    if(state.view==="trend")state.trendIds=[...new Set(sp.getAll("id"))];
+    if(state.view==="compare"){
+      state.compLeft=sp.get("left")||"";
+      state.compRight=sp.get("right")||"";
+      if(mod==="snap"){state.compareSub=sp.has("ret")?"leak3":"diff";state.compRet=sp.get("ret")||"";}
+      if(!state.compLeft||!state.compRight||state.compLeft===state.compRight)state.view="archive";
+    }
+  }
   try { if(parts[2]) STATE[mod].activeId=decodeURIComponent(parts[2]); } catch(_){return false;}
   if(mod==="omem"){
     if(STATE.omem.view==="compare"){STATE.omem.compLeft=sp.get("left")||STATE.omem.compLeft;STATE.omem.compRight=sp.get("right")||STATE.omem.compRight;}
@@ -5253,7 +6492,9 @@ async function renderRestoredRoute(){
   if(applyHashToState()){
     updateHeaderChrome();
     await renderApp();
-    if(token===routeEventToken && STATE.module==="raw") requestAnimationFrame(()=>window.scrollTo(0,snap?.scrollY||0));
+    if(token===routeEventToken) requestAnimationFrame(()=>{
+      if(token===routeEventToken)window.scrollTo(0,snap?.scrollY??history.state?.scrollY??0);
+    });
   }
 }
 let routeEventPending=false;
@@ -5277,6 +6518,9 @@ window.addEventListener("resize", () => {
 });
 
 (async function boot() {
+  refreshOperations();
+  setInterval(refreshOperations,1800);
+  document.addEventListener("visibilitychange",refreshOperations);
   let collapsed=false;
   try { collapsed=localStorage.getItem("uprof.sidebarCollapsed")==="1"; } catch(_){}
   setSidebarCollapsed(collapsed);

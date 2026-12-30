@@ -147,7 +147,7 @@ impl SnapshotReader {
 
         let blocks_section_offset =
             read_u64_at(data, dir_pos + 8).ok_or(ReadError::CorruptedOffset("blocks_sec"))? as usize;
-        if blocks_section_offset + 8 > file_len {
+        if blocks_section_offset > file_len - 8 {
             return Err(ReadError::CorruptedOffset("blocks_section_offset out of range"));
         }
 
@@ -198,7 +198,12 @@ impl SnapshotReader {
                 0
             } else {
                 (total_bytes / chunk_size) + u64::from(total_bytes % chunk_size != 0)
-            } as usize;
+            };
+            if total_bytes > file_len as u64 || (total_bytes > 0 && chunk_size == 0)
+                || offset_count > ((file_len - bpos - 16) / 8) as u64 {
+                return Err(ReadError::CorruptedOffset("invalid chunk table"));
+            }
+            let offset_count = offset_count as usize;
 
             let mut chunk_offsets = Vec::with_capacity(offset_count);
             for c_idx in 0..offset_count {
@@ -238,17 +243,19 @@ impl SnapshotReader {
             let mut dynamic_offsets = Vec::new();
             if format == EntryFormat::DynamicSizeElementArray {
                 let n = entries_meta as usize;
-                let table_bytes = (n + 1)
-                    .checked_mul(8)
+                let table_bytes = n.checked_add(1).and_then(|v| v.checked_mul(8))
                     .ok_or(ReadError::CorruptedOffset("dynamic_offsets overflow"))?;
-                if cpos + 10 + table_bytes > file_len {
+                if table_bytes > file_len - cpos - 10 {
                     return Err(ReadError::CorruptedOffset("dynamic_offsets EOF"));
                 }
                 dynamic_offsets.reserve(n + 1);
                 for k in 0..=n {
                     let off = read_i64_at(data, cpos + 10 + k * 8)
                         .ok_or(ReadError::CorruptedOffset("dyn_offset"))?;
-                    dynamic_offsets.push(off.max(0) as u64);
+                    if off < 0 || off as u64 > file_len as u64 || dynamic_offsets.last().is_some_and(|prev| *prev > off as u64) {
+                        return Err(ReadError::CorruptedOffset("invalid dynamic interval"));
+                    }
+                    dynamic_offsets.push(off as u64);
                 }
             }
 
@@ -338,8 +345,10 @@ impl SnapshotReader {
                 .get(chunk_idx)
                 .ok_or(ReadError::CorruptedOffset("chunk_idx out of bounds"))?;
             let to_read = remaining.min(block.chunk_size - offset_in_chunk);
-            let phys_start = (chunk_file_off + offset_in_chunk) as usize;
-            let phys_end = phys_start + (to_read as usize);
+            let phys_start = chunk_file_off.checked_add(offset_in_chunk)
+                .and_then(|v| usize::try_from(v).ok()).ok_or(ReadError::CorruptedOffset("physical offset overflow"))?;
+            let phys_end = phys_start.checked_add(to_read as usize)
+                .ok_or(ReadError::CorruptedOffset("physical range overflow"))?;
             if phys_end > data.len() {
                 return Err(ReadError::CorruptedOffset("physical chunk slice out of file"));
             }
@@ -374,7 +383,7 @@ impl SnapshotReader {
                 let start = ch.dynamic_offsets[0];
                 let end = ch.dynamic_offsets[1];
                 let bytes =
-                    self.read_block_range(ch.block_index as usize, start, (end - start) as usize)?;
+                    self.read_block_range(ch.block_index as usize, start, end.checked_sub(start).ok_or(ReadError::CorruptedOffset("reversed interval"))? as usize)?;
                 Ok(Some(bytes))
             }
         }
@@ -599,4 +608,16 @@ fn read_u64_at(data: &[u8], offset: usize) -> Option<u64> {
 fn read_i64_at(data: &[u8], offset: usize) -> Option<i64> {
     let slice = data.get(offset..offset + 8)?;
     Cursor::new(slice).read_i64::<LittleEndian>().ok()
+}
+
+#[test]
+fn checks_block_and_chunk_table_sizes_before_allocating() {
+    let mut bytes = crate::build_synthetic_unity_snapshot(false);
+    let dir = read_i64_at(&bytes, bytes.len() - 12).unwrap() as usize;
+    let section = read_u64_at(&bytes, dir + 8).unwrap() as usize;
+    let header = read_i64_at(&bytes, section + 8).unwrap() as usize;
+    bytes[header + 8..header + 16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(SnapshotReader::from_bytes(bytes.clone()).is_err());
+    bytes[section + 4..section + 8].copy_from_slice(&i32::MAX.to_le_bytes());
+    assert!(SnapshotReader::from_bytes(bytes).is_err());
 }

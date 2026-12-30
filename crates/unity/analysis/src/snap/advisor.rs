@@ -711,24 +711,16 @@ pub fn analyze_optimizations(
     // -------------------------------------------------------------------------
     // Rule 7: Duplicate Managed Strings (`System.String`)
     // -------------------------------------------------------------------------
-    let mut str_groups: FxHashMap<&str, (usize, u64, u64)> = FxHashMap::default();
+    let mut str_groups: FxHashMap<&[u8], (&str, usize, u64, u64)> = FxHashMap::default();
     for m in &snap.graph.managed_objects {
-        if let Some(s) = m.string_preview.as_deref() {
-            if !s.is_empty() {
-                let entry = str_groups.entry(s).or_insert((0, m.size, m.address));
-                entry.0 += 1;
-            }
+        if let Some(bytes) = m.string_bytes(&snap.raw).filter(|v| !v.is_empty()) {
+            let entry = str_groups.entry(bytes).or_insert((m.string_preview.as_deref().unwrap_or_default(), 0, m.size, m.address));
+            entry.1 += 1;
         }
     }
-    let mut dup_strings: Vec<(&str, usize, u64, u64)> = str_groups
-        .into_iter()
-        .filter_map(|(s, (cnt, each, addr))| {
-            if cnt > 1 {
-                Some((s, cnt, each * ((cnt - 1) as u64), addr))
-            } else {
-                None
-            }
-        })
+    let mut dup_strings: Vec<_> = str_groups.into_values()
+        .filter(|(_,cnt,_,_)| *cnt > 1)
+        .map(|(s,cnt,each,addr)| (s,cnt,each * ((cnt - 1) as u64),addr))
         .collect();
     dup_strings.sort_by(|a, b| b.2.cmp(&a.2));
     let dup_str_wasted: u64 = dup_strings.iter().map(|x| x.2).sum();
