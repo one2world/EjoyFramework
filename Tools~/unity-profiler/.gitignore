@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target/
+
+# Reference packages & research documents (kept locally, ignored by version control)
+/refs/
+
+# Captured binary dumps, local repository stores & exported reports
+/captures/
+/.unity-profiler/
+/.ump-data/
+/samples/
+*.snap
+*.omem
+*.raw
+*.dot
+*.csv
+
+# OS metadata
+.DS_Store

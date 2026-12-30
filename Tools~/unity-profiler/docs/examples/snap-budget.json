@@ -1,0 +1,20 @@
+{
+  "projects": {
+    "ExampleProject": {
+      "platforms": {
+        "iOS": {
+          "example": {
+            "models": ["ExampleDevice"],
+            "limits": {"resident": 1024, "resident:Native": 256},
+            "scoring": {
+              "formula": "weighted_pass_rate",
+              "resident_over_cap": 59,
+              "weights": {"resident:Native": 1}
+            }
+          }
+        }
+      },
+      "record_devices": {}
+    }
+  }
+}

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Unity Profiler · Unity / Malloc Stack Log / Platform CPU</title>
+  <link rel="stylesheet" href="/styles.css?v=20261231cpu2" />
+</head>
+<body data-module="raw">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">UP</span>
+      <span id="brandTitle">Unity 性能分析套件</span>
+    </div>
+
+    <div class="top-actions">
+      <button id="operationStatus" class="btn" aria-haspopup="dialog" onclick="openOperations()">任务 · …</button>
+      <button class="btn btn-primary" onclick="openCaptureModal()" id="btnCaptureAction">🎥 采集 / 导入 .raw</button>
+      <button class="btn" onclick="toggleLang()" id="btnLang">切换英文 / EN</button>
+    </div>
+  </header>
+
+  <dialog id="operationDialog" class="modal">
+    <div class="panel-hdr"><h3 id="operationTitle">设备与采集任务</h3><button class="btn" onclick="this.closest('dialog').close()">关闭</button></div>
+    <p class="sub" id="operationScope"></p>
+    <div id="operationRows"></div><p class="sub" id="operationMessage" role="status"></p>
+    <div class="panel-hdr"><strong>设备与授权应用</strong><button id="operationRefresh" class="chip" onclick="refreshInventory()">刷新设备</button></div>
+    <div id="operationInventory" class="sub"></div>
+  </dialog>
+  <div class="module-frame">
+    <aside class="module-sidebar">
+      <button id="moduleNavToggle" class="btn" type="button" aria-controls="moduleNav" aria-label="切换模块栏 / Toggle modules" onclick="setSidebarCollapsed(this.getAttribute('aria-expanded')==='true')">‹</button>
+      <nav class="modulenav" id="moduleNav" aria-label="Profiler modules">
+        <button data-mod="raw" class="mod-btn mod-raw active" onclick="switchModule('raw')">
+          <span class="mod-dot"></span>
+          <span class="mod-compact" aria-hidden="true">CPU</span>
+          <span id="navRawLbl">⚡ CPU Profiler (.raw)</span>
+          <span class="mod-cnt" id="cntRaw">0</span>
+        </button>
+        <button data-mod="omem" class="mod-btn mod-omem" onclick="switchModule('omem')">
+          <span class="mod-dot"></span>
+          <span class="mod-compact" aria-hidden="true">OBJ</span>
+          <span id="navOmemLbl">🧩 Object Memory (.omem)</span>
+          <span class="mod-cnt" id="cntOmem">0</span>
+        </button>
+        <button data-mod="snap" class="mod-btn mod-snap" onclick="switchModule('snap')">
+          <span class="mod-dot"></span>
+          <span class="mod-compact" aria-hidden="true">MEM</span>
+          <span id="navSnapLbl">🔬 Memory Snapshot (.snap)</span>
+          <span class="mod-cnt" id="cntSnap">0</span>
+        </button>
+        <button data-mod="alt" class="mod-btn mod-alt" onclick="switchModule('alt')">
+          <span class="mod-dot"></span>
+          <span class="mod-compact" aria-hidden="true">ALT</span>
+          <span id="navAltLbl">🔗 Asset Lifetime (.alt)</span>
+          <span class="mod-cnt" id="cntAlt">0</span>
+        </button>
+        <hr class="module-divider">
+        <details class="native-modules" open>
+          <summary><span>Malloc Stack Log</span></summary>
+        <button data-mod="native" class="mod-btn mod-native" onclick="switchModule('native')">
+          <span class="mod-dot"></span>
+          <span class="mod-compact" aria-hidden="true">iOS</span>
+          <span id="navNativeLbl">🍎 iOS Malloc Stack Log</span>
+          <span class="mod-cnt" id="cntNative">0</span>
+        </button>
+        <button data-mod="android" class="mod-btn mod-android" onclick="switchModule('android')">
+          <span class="mod-dot"></span>
+          <span class="mod-compact" aria-hidden="true">AND</span>
+          <span id="navAndroidLbl">🤖 Android Malloc Stack Log</span>
+          <span class="mod-cnt" id="cntAndroid">0</span>
+        </button>
+        </details>
+        <hr class="module-divider">
+        <details class="native-modules" open>
+          <summary><span>Platform CPU</span></summary>
+          <button data-mod="simpleperf" class="mod-btn mod-platform" onclick="switchModule('simpleperf')">
+            <span class="mod-dot"></span><span class="mod-compact" aria-hidden="true">SP</span>
+            <span id="nav-simpleperf">Android Simpleperf</span><span class="mod-cnt" id="cnt-simpleperf">0</span>
+          </button>
+          <button data-mod="system-trace" class="mod-btn mod-platform" onclick="switchModule('system-trace')">
+            <span class="mod-dot"></span><span class="mod-compact" aria-hidden="true">SYS</span>
+            <span id="nav-system-trace">Android System Trace</span><span class="mod-cnt" id="cnt-system-trace">0</span>
+          </button>
+          <button data-mod="time-profiler" class="mod-btn mod-platform" onclick="switchModule('time-profiler')">
+            <span class="mod-dot"></span><span class="mod-compact" aria-hidden="true">TP</span>
+            <span id="nav-time-profiler">Apple Time Profiler</span><span class="mod-cnt" id="cnt-time-profiler">0</span>
+          </button>
+        </details>
+      </nav>
+    </aside>
+    <main id="app">
+      <div class="panel">Loading Unity Performance Suite...</div>
+    </main>
+  </div>
+
+  <div id="tooltip"></div>
+
+  <!-- Module-Exclusive Live Capture & Single-Format Import Modal -->
+  <div class="modal-backdrop" id="captureModal">
+    <div class="modal" id="captureModalBody"></div>
+  </div>
+
+  <script src="/app.js?v=20261231cpu2"></script>
+</body>
+</html>

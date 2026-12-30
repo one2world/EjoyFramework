@@ -1,0 +1,14 @@
+{
+    "name": "UnityProfiler.BdwgcAllocTracker",
+    "rootNamespace": "UnityProfiler.BdwgcAllocTracker",
+    "references": [],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}

@@ -1,0 +1,10 @@
+{
+  "name": "com.unityprofiler.bdwgc-alloc-tracker",
+  "version": "0.2.0",
+  "displayName": "Unity Profiler — BDWGC Exact Alloc/Free Tracker (Plan A & Plan B)",
+  "description": "Self-contained, zero-header-dependency exact malloc/free-style memory tracker for Unity IL2CPP BDWGC across iOS, Android, and Windows. Includes Plan A (unmodified engine source plugin via runtime symbol resolution & mark-bit liveness) and Plan B (BDWGC reclaim/disclaim/free source patch).",
+  "unity": "2021.3",
+  "author": {
+    "name": "Unity Profiler Contributors"
+  }
+}

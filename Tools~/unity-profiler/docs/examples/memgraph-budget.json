@@ -1,0 +1,67 @@
+{
+  "projects": {
+    "ExampleProject": {
+      "platforms": {
+        "iOS": {
+          "example-tier": {
+            "models": [
+              "ExampleModel"
+            ],
+            "source": "ios-xtools.memgraph",
+            "observation": "snapshot",
+            "domain": "malloc+vm",
+            "basis": "malloc+charged_vm",
+            "sampling": "stack_id_snapshot",
+            "rules": [
+              {
+                "label": "Named function",
+                "module": "ExampleImage",
+                "exact": "LoadTexture",
+                "ancestors": [
+                  "OpenScene"
+                ],
+                "metric": "bytes",
+                "limit": null
+              },
+              {
+                "label": "Worker family",
+                "module": "ExampleImage",
+                "prefix": "Worker::",
+                "metric": "count",
+                "limit": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    "dev.unityprofiler.probe": {
+      "platforms": {
+        "Android": {
+          "example-probe": {
+            "models": [
+              "ExampleModel"
+            ],
+            "source": "up.dev.checkpoints.v1",
+            "observation": "checkpoint",
+            "domain": "dev.requested",
+            "basis": "requested",
+            "sampling": "instrumented",
+            "rules": [
+              {
+                "label": "Probe heap",
+                "module": "dev.unityprofiler.probe",
+                "exact": "heap",
+                "ancestors": [
+                  "onStart"
+                ],
+                "metric": "bytes",
+                "limit": null
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

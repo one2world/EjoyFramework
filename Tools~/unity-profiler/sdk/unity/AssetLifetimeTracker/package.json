@@ -1,0 +1,10 @@
+{
+  "name": "com.unityprofiler.asset-lifetime-tracker",
+  "version": "0.2.0",
+  "displayName": "Unity Profiler — Asset Lifetime Tracker SDK",
+  "description": "Zero-retention causal asset lifetime ledger, scoped LoadContext, and server transport SDK for synchronous-prerequisite Unity builds.",
+  "unity": "2021.3",
+  "author": {
+    "name": "Unity Profiler Contributors"
+  }
+}
