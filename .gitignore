@@ -69,3 +69,6 @@ obj/
 # Local online service state
 /Server~/Online/state/
 /state/
+
+# Reusable local test, review and temporary outputs
+/Artifacts~/
