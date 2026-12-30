@@ -1,6 +1,6 @@
 # Profiler
 
-命令行程序沿用 `unity-profiler`。底层诊断工具位于 [X-Tools](X-Tools/README.md)。
+命令行程序沿用 `unity-profiler`。底层诊断工具位于 [x-tools](x-tools/README.md)。
 
 基于 Rust 构建的模块化 **Unity 与跨平台性能采集、深度诊断、对比及回归门禁套件**。底层以通用 USB（iOS `usbmuxd` / Android `adb`）与局域网组播设备连接层（`profiler-transport`）为底座，对 **Development Build** 真机实现**零 C# 脚本直连采集**（`.raw` / `.omem` / `.snap`），同时配套资源生命周期因果追踪引擎与轻量 C# SDK（`.alt`），并在 CLI 与单二进制可部署 Web 工作台中按四大独立性能域闭环呈现：
 

@@ -1,8 +1,8 @@
 [简体中文](README.md) | **English**
 
-# X-Tools
+# x-tools
 
-`X-Tools` is a pure-Rust, cross-platform iOS / macOS memory profiling, symbol-server, and offline `.memgraph` analysis suite. It reimplements Apple's offline `.memgraph` memory analysis toolchain without any Apple private framework dependencies, alongside a native cross-platform iOS DVT memory-graph collector and a standardized symbol store builder:
+`x-tools` is a pure-Rust, cross-platform iOS / macOS memory profiling, symbol-server, and offline `.memgraph` analysis suite. It reimplements Apple's offline `.memgraph` memory analysis toolchain without any Apple private framework dependencies, alongside a native cross-platform iOS DVT memory-graph collector and a standardized symbol store builder:
 
 ```text
 xmalloc_history   xheap   xleaks   xvmmap   xfootprint   xsymbols   xmsl-collector

@@ -1,4 +1,4 @@
-//! Local schema-v1 adapter. Call tree construction belongs to X-Tools.
+//! Local schema-v1 adapter. Call tree construction belongs to x-tools.
 use super::{json_ok, HttpRequest};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};

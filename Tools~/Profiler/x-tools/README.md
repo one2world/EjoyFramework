@@ -1,8 +1,8 @@
 **简体中文** | [English](README.en.md)
 
-# X-Tools
+# x-tools
 
-`X-Tools` 是一套使用纯 Rust 实现的跨平台 iOS / macOS 内存性能采集、符号服务与离线分析工具集。它在不依赖 Apple 私有框架的前提下完整实现了 `.memgraph` 内存快照的离线解析能力，并提供跨平台直连 iOS 真机的原生 DVT 内存图采集器与标准符号库工具：
+`x-tools` 是一套使用纯 Rust 实现的跨平台 iOS / macOS 内存性能采集、符号服务与离线分析工具集。它在不依赖 Apple 私有框架的前提下完整实现了 `.memgraph` 内存快照的离线解析能力，并提供跨平台直连 iOS 真机的原生 DVT 内存图采集器与标准符号库工具：
 
 ```text
 xmalloc_history   xheap   xleaks   xvmmap   xfootprint   xsymbols   xmsl-collector
