@@ -1,4 +1,4 @@
-"""Build a local-only adapter against the adjacent ios-xtools source checkout."""
+"""Build a local-only adapter against the bundled ios-xtools sources."""
 import json
 import os
 from pathlib import Path
@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parents[2]
-xtools = Path(os.environ.get("IOS_XTOOLS_ROOT", root.parent / "ios-xtools")).resolve()
+xtools = Path(os.environ.get("IOS_XTOOLS_ROOT", root / "ios-xtools")).resolve()
 parser = xtools / "crates/xmalloc-history"
 build = root / "target/memgraph-adapter"
 build.mkdir(parents=True, exist_ok=True)

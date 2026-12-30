@@ -4,7 +4,7 @@
 
 工作台按工程 → 平台 → 档位 → 精确机型匹配。iOS 使用原始 .memgraph，Android 可导入离线报告。请在本机或获准的私有工作台运行，原始图可能含私有内存和路径。默认使用 127.0.0.1，公网部署不在本次范围内。
 
-同级目录 ios-xtools 的 xmalloc-history 是独立 Rust 二进制包。可用 IOS_XTOOLS_ROOT 指定其本地 checkout。运行 `python3 tools/memgraph/build.py`，再运行 `cargo run -p unity-profiler -- serve --bind 127.0.0.1:8080`。release 构建时两条命令都加 --release。将生成的 up-memgraph-export 与 unity-profiler 放在同一目录。适配器直接调用解析器 build_tree 和 totals，不依赖终端缩进、四舍五入的大小文本或 Profiler/ios-tools 的 HTML 页面。适配器依赖上游内部 Rust 模块，更新 ios-xtools 后需重建、复核 schema 和根节点总量。
+子目录 ios-xtools 的 xmalloc-history 是独立 Rust 二进制包。可用 IOS_XTOOLS_ROOT 指定其本地 checkout。运行 `python3 tools/memgraph/build.py`，再运行 `cargo run -p unity-profiler -- serve --bind 127.0.0.1:8080`。release 构建时两条命令都加 --release。将生成的 up-memgraph-export 与 unity-profiler 放在同一目录。适配器直接调用解析器 build_tree 和 totals，不依赖终端缩进、四舍五入的大小文本或 Profiler/ios-tools 的 HTML 页面。适配器依赖上游内部 Rust 模块，更新 ios-xtools 后需重建、复核 schema 和根节点总量。
 
 POST /api/memgraph/import 接收原始文件体。数据目录 memgraphs 下按内容摘要保存 .memgraph 原件、.json 派生树和 .summary 摘要。GET /api/memgraph/list、summary?id=、children?id=&pa=0 分别取列表、单份摘要和直接子节点。对比在 children 加 b 和 pb，缺侧省略对应父索引。schema 1 的每行包含 parent、symbol、module、uuid、offset、named、bytes、count、self_bytes、self_count。Total 为含子分支整数，Self 从 Total 扣除直接子节点，逐节点校验。计算范围是有栈 malloc 大小及 VM 计费大小（dirty + swapped out 减 volatile purgable，饱和减法）。无栈 malloc、无栈 VM、无法映射 VM 和未符号化节点独立报告。Footprint 仅在原图明确提供时显示。完整构建 UUID、硬件机型和口径一致才可对齐，按父路径、镜像 UUID、偏移与可用符号匹配。无 UUID 或重复身份不猜配。采集时刻来自 processDescriptionString 的 Date/Time，缺失时不借用上传时间。
 
