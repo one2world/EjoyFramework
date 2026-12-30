@@ -23,7 +23,7 @@ The completion sink runs after despawn processing. Application capture must fini
 
 Options are immutable. Peer/window counts, poll events/data, and per-peer decode work are bounded. Byte budgets must fit one maximum configured legal frame. Unauthorized/unknown data consumes global poll resources but is dropped before codec execution or inbox allocation. Quotas reset once per server frame, not per packet.
 
-`IBudgetedNetTransport` is mandatory. Both Loopback and UDP can discard an individual message larger than a positive poll byte budget, including reliable messages. Size the budget for the largest legal frame. UDP callers must consume the borrowed segment synchronously. See [UDP transport and validation](UdpTransportValidation.md) for prewarming, strict capacity and real socket allocation measurements. Callback cost and application retention remain the caller's responsibility.
+`IBudgetedNetTransport` is mandatory. Both Loopback and UDP can discard an individual message larger than a positive poll byte budget, including reliable messages. Size the budget for the largest legal frame. UDP callers must consume the borrowed segment synchronously. Callback cost and application retention remain the caller's responsibility.
 
 
 Use the World and transport exclusively. Do not simultaneously drive them with a legacy server, `NetcodeRunner`, `EcsWorldComponent`, another loop or an external poll. Systems are registered before Start. This is not an IO sandbox or a general rollback coordinator.

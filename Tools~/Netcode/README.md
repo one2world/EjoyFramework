@@ -19,7 +19,7 @@ dotnet test Tools~/Netcode/EjoyFramework.GamePlay.Netcode.Session.Tests.csproj -
 dotnet run --project Tools~/Netcode/EjoyFramework.Udp.ProcessProbe.csproj -c Release -- alloc 1800
 ```
 
-See [UDP transport and validation](../../docs/UdpTransportValidation.md) for buffer profiles, Unity Player instrumentation, the weak-network matrix and platform limits. The tick-authoritative profile is opt-in. It leaves legacy `NetcodeServer` input handling unchanged.
+The tick-authoritative profile is opt-in. It leaves legacy `NetcodeServer` input handling unchanged.
 
 Related contracts include [NetcodeTickProtocol](../../docs/NetcodeTickProtocol.md), [TickCommandAdmission](../../docs/TickCommandAdmission.md) and [TickAuthoritativeSession](../../docs/TickAuthoritativeSession.md).
 

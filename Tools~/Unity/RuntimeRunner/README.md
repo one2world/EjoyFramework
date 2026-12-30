@@ -1,6 +1,6 @@
 # Diagnostic Player runner (UTF 1.6)
 
-This is a temporary diagnostic path for the macOS Player test-scene deserialization failure recorded in `docs/UnityRegression-2026-10-25.md`. It executes the discovered `EjoyFramework.Tests.PlayMode` cases through Unity Test Framework 1.6, including coroutine handling and NUnit assertions. It creates the UTF controller at runtime rather than serializing its settings into the build scene. It uses UTF private types by reflection and explicitly retains their linker metadata; this is not a supported public UTF integration or evidence that the default Player test launcher works.
+This is a temporary diagnostic path for the macOS Player test-scene deserialization failure. It executes the discovered `EjoyFramework.Tests.PlayMode` cases through Unity Test Framework 1.6, including coroutine handling and NUnit assertions. It creates the UTF controller at runtime rather than serializing its settings into the build scene. It uses UTF private types by reflection and explicitly retains their linker metadata; this is not a supported public UTF integration or evidence that the default Player test launcher works.
 
 Copy this directory into `Assets/RuntimeRunner` of an isolated Unity project referencing the package with `testables: ["com.ejoy.framework"]`. Use the same package dependencies and Editor version. Do not copy a Library directory. Generated scenes, builds, logs and XML belong under the host's ignored TestResults directory.
 

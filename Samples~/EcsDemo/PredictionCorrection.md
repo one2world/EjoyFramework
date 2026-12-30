@@ -46,4 +46,4 @@ Standalone regression tests are included by the ECS test project and cover no-ch
 
 ## Current group coordinator
 
-For a runnable multiplayer example use [PredictionGroupScenario](PredictionGroupScenario.cs) with [PredictionGroupScenarioTests](../../Tools~/Netcode/PredictionGroupScenarioTests.cs). The example creates one local World per client and binds every runner before admitting a complete snapshot. See [registration, lifecycle and performance](../../docs/TickPredictionValidation.md) for integrating a new game.
+For a runnable multiplayer example use [PredictionGroupScenario](PredictionGroupScenario.cs) with [PredictionGroupScenarioTests](../../Tools~/Netcode/PredictionGroupScenarioTests.cs). The example creates one local World per client and binds every runner before admitting a complete snapshot.

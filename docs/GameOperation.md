@@ -4,7 +4,7 @@
 
 项目接入时在 Packages/manifest.json 中将 com.ejoy.framework 指向 `https://github.com/one2world/EjoyFramework.git#<完整提交 SHA>`。解析后核对 Packages/packages-lock.json 的 hash，重新编译所有调用方。回退时恢复原依赖和对应的调用方代码。
 
-[分支历史 CPU、分配与回归记录](GameOperationCosts.md) · [原 Task 接口到 GameOperation的签名变化](GameOperationMigration.csv)
+[原 Task 接口到 GameOperation的签名变化](GameOperationMigration.csv)
 
 ## 适用范围
 
@@ -133,7 +133,7 @@ static async SingleUseOperation Preload(ResourceScope scope, ITimerManager timer
 
 ## 单消费者性能探针
 
-下方历史数字及 Release 记录对应上一轮分支验收，基于 69e03aa 及之前的实现。本轮数据见 [A/B 复测](GameOperationCosts.md)。
+下方历史数字及 Release 记录对应上一轮分支验收，基于 69e03aa 及之前的实现。
 
 在独立验证进程执行，探针会手动驱动计时器。
 
